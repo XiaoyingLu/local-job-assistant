@@ -164,8 +164,10 @@ def tailor(job_id: int):
     evidence_text = []
     for row in evidence:
         item = serialize_experience(row)
-        # Verified evidence is prioritized, but unverified records remain visible as
-        # leads for review rather than being silently treated as confirmed facts.
+        # Only verified records may influence generated resume content. Unverified
+        # records remain stored in the library for the user to validate later.
+        if not item["verified"]:
+            continue
         evidence_text.append(
             f"Company: {item['company']} | Project: {item['project']} | "
             f"Role: {item['role']} | Category: {item['category']} | "
