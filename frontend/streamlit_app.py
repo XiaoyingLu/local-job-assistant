@@ -7,6 +7,11 @@ st.set_page_config(page_title="Local AI Job Assistant", page_icon="🧭", layout
 st.title("Local AI Job Assistant")
 st.caption("Private, local-first resume tailoring. Review every suggested change.")
 
+CATEGORIES = [
+    "Backend Engineering", "Cloud & Data Engineering", "Applied AI",
+    "Automation & Reliability", "Leadership & Collaboration", "Other"
+]
+
 def show_error(response):
     try:
         detail = response.json().get("detail", response.text)
@@ -74,36 +79,96 @@ with experience_tab:
     if items:
         st.caption(f"{len(items)} evidence record(s) saved")
         for item in items:
-            label = f"{'✓' if item['verified'] else '○'} {item['category']} — {item['project'] or item['company'] or 'Experience'}"
+            label = (
+                f"{'✓' if item['verified'] else '○'} "
+                f"{item['category']} — {item['project'] or item['company'] or 'Experience'}"
+            )
             with st.expander(label):
-                st.write(item["content"])
-                st.caption(
-                    f"Company: {item['company'] or '—'} · Role: {item['role'] or '—'} · "
-                    f"Dates: {(item['start_date'] or '—')} – {(item['end_date'] or '—')}"
-                )
-                st.write("Skills:", ", ".join(item["skills"]) or "—")
-                if item["evidence_note"]:
-                    st.caption("Evidence note: " + item["evidence_note"])
-                st.caption("Verification: " + ("Verified" if item["verified"] else "Not verified"))
-                if st.button("Delete record", key=f"delete_exp_{item['id']}"):
-                    try:
-                        response = requests.delete(f"{API}/experience/{item['id']}", timeout=20)
-                        if response.status_code == 204:
-                            st.success("Record deleted. Rerun the page to refresh.")
+                editing_key = f"editing_{item['id']}"
+                if st.session_state.get(editing_key):
+                    # Edit form pre-populated with current values
+                    with st.form(f"edit_form_{item['id']}"):
+                        e_category = st.selectbox(
+                            "Experience category", CATEGORIES,
+                            index=CATEGORIES.index(item["category"]) if item["category"] in CATEGORIES else len(CATEGORIES) - 1
+                        )
+                        e_company = st.text_input("Company", value=item["company"])
+                        e_project = st.text_input("Project / product", value=item["project"])
+                        e_role = st.text_input("Your role", value=item["role"])
+                        col1, col2 = st.columns(2)
+                        with col1:
+                            e_start = st.text_input("Start date", value=item["start_date"])
+                        with col2:
+                            e_end = st.text_input("End date", value=item["end_date"])
+                        e_content = st.text_area(
+                            "Achievement / responsibility (facts only)",
+                            value=item["content"], height=130
+                        )
+                        e_skills = st.text_input(
+                            "Skills / technologies (comma-separated)",
+                            value=", ".join(item["skills"])
+                        )
+                        e_note = st.text_input("Evidence note", value=item["evidence_note"])
+                        e_verified = st.checkbox("I have verified these details", value=item["verified"])
+                        save_col, cancel_col = st.columns(2)
+                        with save_col:
+                            save_edit = st.form_submit_button("Save changes", type="primary")
+                        with cancel_col:
+                            cancel_edit = st.form_submit_button("Cancel")
+                    if save_edit:
+                        payload = {
+                            "category": e_category, "company": e_company,
+                            "project": e_project, "role": e_role,
+                            "start_date": e_start, "end_date": e_end,
+                            "content": e_content,
+                            "skills": [s.strip() for s in e_skills.split(",") if s.strip()],
+                            "evidence_note": e_note, "verified": e_verified
+                        }
+                        try:
+                            resp = requests.put(f"{API}/experience/{item['id']}", json=payload, timeout=20)
+                            if resp.ok:
+                                st.session_state[editing_key] = False
+                                st.success("Record updated.")
+                                st.rerun()
+                            else:
+                                show_error(resp)
+                        except requests.RequestException as exc:
+                            st.error(str(exc))
+                    if cancel_edit:
+                        st.session_state[editing_key] = False
+                        st.rerun()
+                else:
+                    # Read-only view
+                    st.write(item["content"])
+                    st.caption(
+                        f"Company: {item['company'] or '—'} · Role: {item['role'] or '—'} · "
+                        f"Dates: {(item['start_date'] or '—')} – {(item['end_date'] or '—')}"
+                    )
+                    st.write("Skills:", ", ".join(item["skills"]) or "—")
+                    if item["evidence_note"]:
+                        st.caption("Evidence note: " + item["evidence_note"])
+                    st.caption("Verification: " + ("Verified" if item["verified"] else "Not verified"))
+                    act_col1, act_col2 = st.columns(2)
+                    with act_col1:
+                        if st.button("Edit record", key=f"edit_btn_{item['id']}"):
+                            st.session_state[editing_key] = True
                             st.rerun()
-                        else:
-                            show_error(response)
-                    except requests.RequestException as exc:
-                        st.error(str(exc))
+                    with act_col2:
+                        if st.button("Delete record", key=f"delete_exp_{item['id']}"):
+                            try:
+                                response = requests.delete(f"{API}/experience/{item['id']}", timeout=20)
+                                if response.status_code == 204:
+                                    st.success("Record deleted.")
+                                    st.rerun()
+                                else:
+                                    show_error(response)
+                            except requests.RequestException as exc:
+                                st.error(str(exc))
 
     st.markdown("#### Add an experience record")
     with st.form("experience_form", clear_on_submit=True):
-        category = st.selectbox(
-            "Experience category",
-            ["Backend Engineering", "Cloud & Data Engineering", "Applied AI",
-             "Automation & Reliability", "Leadership & Collaboration", "Other"]
-        )
-        company = st.text_input("Company", "Avanade")
+        category = st.selectbox("Experience category", CATEGORIES)
+        company = st.text_input("Company")
         project = st.text_input("Project / product")
         role = st.text_input("Your role")
         date_col1, date_col2 = st.columns(2)
@@ -177,8 +242,37 @@ with job_tab:
                     st.session_state["analysis"] = response.json()
                 else:
                     show_error(response)
-            if st.session_state.get("analysis"):
-                st.json(st.session_state["analysis"])
+            analysis = st.session_state.get("analysis")
+            if analysis:
+                if analysis.get("role_summary"):
+                    st.markdown("**Role summary**")
+                    st.write(analysis["role_summary"])
+
+                requirements = analysis.get("requirements", [])
+                if requirements:
+                    st.markdown("**Requirements**")
+                    importance_color = {
+                        "must-have": ":red[must-have]",
+                        "important": ":orange[important]",
+                        "nice-to-have": ":green[nice-to-have]",
+                    }
+                    for req in requirements:
+                        level = req.get("importance", "").lower()
+                        badge = importance_color.get(level, level)
+                        keywords = ", ".join(req.get("keywords", []))
+                        st.markdown(
+                            f"- {badge} &nbsp; **{req.get('requirement', '')}**"
+                            + (f" `{keywords}`" if keywords else "")
+                        )
+
+                baseline = analysis.get("baseline_match", {})
+                if baseline:
+                    overlap = baseline.get("keyword_overlap", 0)
+                    st.markdown("**Keyword overlap with your resume**")
+                    st.progress(overlap / 100, text=f"{overlap}% match")
+                    gaps = baseline.get("potential_gaps", [])
+                    if gaps:
+                        st.caption("Missing keywords: " + ", ".join(gaps[:20]))
     except requests.RequestException:
         st.info("Start the backend to load saved jobs.")
 
@@ -199,19 +293,28 @@ with draft_tab:
     draft = st.session_state.get("draft")
     if draft:
         st.warning("Review every statement. The model can still make mistakes.")
+
         st.markdown("### Proposed summary")
-        st.write(draft.get("summary", ""))
+        summary = draft.get("summary", "")
+        st.write(summary)
+        st.code(summary, language=None)
+
         st.markdown("### Suggested bullets")
         for index, item in enumerate(draft.get("suggested_bullets", [])):
-            with st.expander(item.get("proposed_bullet", f"Suggestion {index + 1}")):
-                st.write("Original context:", item.get("original_context", ""))
-                st.write("Evidence used:", item.get("evidence_used", ""))
-                st.text_area(
-                    "Editable draft", item.get("proposed_bullet", ""),
-                    key=f"bullet_{index}"
-                )
-        st.markdown("### Gaps to investigate")
-        for gap in draft.get("gaps", []):
-            st.write(f"- {gap}")
-        st.markdown("### Supported keywords")
-        st.write(", ".join(draft.get("keywords_to_consider", [])))
+            bullet = item.get("proposed_bullet", f"Suggestion {index + 1}")
+            with st.expander(bullet[:120] + ("…" if len(bullet) > 120 else "")):
+                st.write("**Original context:**", item.get("original_context", ""))
+                st.write("**Evidence used:**", item.get("evidence_used", ""))
+                st.markdown("**Copy-ready bullet:**")
+                st.code(bullet, language=None)
+
+        gaps = draft.get("gaps", [])
+        if gaps:
+            st.markdown("### Gaps to investigate")
+            for gap in gaps:
+                st.warning(gap)
+
+        keywords = draft.get("keywords_to_consider", [])
+        if keywords:
+            st.markdown("### Supported keywords")
+            st.info(", ".join(keywords))
