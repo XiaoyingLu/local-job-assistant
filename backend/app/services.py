@@ -45,7 +45,7 @@ JOB DESCRIPTION:
         raise RuntimeError(f"Invalid job analysis JSON: {raw}") from exc
 
 def tailor_resume(job_description: str, resume_text: str, evidence: list[str]) -> dict:
-    evidence_block = "\\n".join(f"- {item}" for item in evidence) or "(No separate evidence records)"
+    evidence_block = "\n".join(f"- {item}" for item in evidence) or "(No separate evidence records)"
     prompt = f"""
 Tailor the resume for the target job. Use only facts explicitly present in the source
 resume or evidence. Do not add facts or upgrade seniority. Preserve employer names,
