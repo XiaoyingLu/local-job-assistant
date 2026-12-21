@@ -7,6 +7,7 @@ def connect():
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 def init_db():
@@ -29,8 +30,32 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             category TEXT NOT NULL,
             content TEXT NOT NULL,
-            skills TEXT DEFAULT '',
+            skills TEXT DEFAULT '[]',
             evidence_note TEXT DEFAULT '',
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            company TEXT DEFAULT '',
+            project TEXT DEFAULT '',
+            role TEXT DEFAULT '',
+            start_date TEXT DEFAULT '',
+            end_date TEXT DEFAULT '',
+            verified INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
         """)
+        # Upgrade databases created by earlier versions without losing existing evidence.
+        existing = {
+            row["name"] for row in conn.execute("PRAGMA table_info(experience_items)")
+        }
+        migrations = {
+            "company": "TEXT DEFAULT ''",
+            "project": "TEXT DEFAULT ''",
+            "role": "TEXT DEFAULT ''",
+            "start_date": "TEXT DEFAULT ''",
+            "end_date": "TEXT DEFAULT ''",
+            "verified": "INTEGER NOT NULL DEFAULT 0",
+            "updated_at": "TEXT DEFAULT CURRENT_TIMESTAMP",
+        }
+        for column, definition in migrations.items():
+            if column not in existing:
+                conn.execute(f"ALTER TABLE experience_items ADD COLUMN {column} {definition}")
+        # Normalize legacy comma-separated skills into JSON-compatible text on read.
