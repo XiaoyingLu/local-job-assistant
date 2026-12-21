@@ -1,15 +1,25 @@
+import json
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_text
-from backend.app.schemas import JobCreate
+from backend.app.schemas import JobCreate, ExperienceItemInput
 from backend.app.services import analyze_job, baseline_match, tailor_resume
 from backend.app.ollama_client import generate
 
-app = FastAPI(title="Local AI Job Assistant", version="0.1.0")
+app = FastAPI(title="Local AI Job Assistant", version="0.2.0")
 
 @app.on_event("startup")
 def startup():
     init_db()
+
+def serialize_experience(row):
+    item = dict(row)
+    try:
+        item["skills"] = json.loads(item.get("skills") or "[]")
+    except (json.JSONDecodeError, TypeError):
+        item["skills"] = [s.strip() for s in (item.get("skills") or "").split(",") if s.strip()]
+    item["verified"] = bool(item.get("verified", 0))
+    return item
 
 @app.get("/health")
 def health():
@@ -40,6 +50,64 @@ def latest_resume():
     if not row:
         raise HTTPException(status_code=404, detail="No resume uploaded yet")
     return dict(row)
+
+@app.get("/experience")
+def list_experience():
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM experience_items ORDER BY verified DESC, updated_at DESC, id DESC"
+        ).fetchall()
+    return [serialize_experience(row) for row in rows]
+
+@app.post("/experience", status_code=201)
+def create_experience(item: ExperienceItemInput):
+    values = item.model_dump()
+    with connect() as conn:
+        cur = conn.execute(
+            """INSERT INTO experience_items
+            (category, content, skills, evidence_note, company, project, role,
+             start_date, end_date, verified)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                values["category"], values["content"], json.dumps(values["skills"]),
+                values["evidence_note"], values["company"], values["project"],
+                values["role"], values["start_date"], values["end_date"],
+                int(values["verified"])
+            )
+        )
+        row = conn.execute(
+            "SELECT * FROM experience_items WHERE id=?", (cur.lastrowid,)
+        ).fetchone()
+    return serialize_experience(row)
+
+@app.put("/experience/{item_id}")
+def update_experience(item_id: int, item: ExperienceItemInput):
+    values = item.model_dump()
+    with connect() as conn:
+        cur = conn.execute(
+            """UPDATE experience_items SET category=?, content=?, skills=?,
+            evidence_note=?, company=?, project=?, role=?, start_date=?, end_date=?,
+            verified=?, updated_at=CURRENT_TIMESTAMP WHERE id=?""",
+            (
+                values["category"], values["content"], json.dumps(values["skills"]),
+                values["evidence_note"], values["company"], values["project"],
+                values["role"], values["start_date"], values["end_date"],
+                int(values["verified"]), item_id
+            )
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Experience item not found")
+        row = conn.execute(
+            "SELECT * FROM experience_items WHERE id=?", (item_id,)
+        ).fetchone()
+    return serialize_experience(row)
+
+@app.delete("/experience/{item_id}", status_code=204)
+def delete_experience(item_id: int):
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM experience_items WHERE id=?", (item_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Experience item not found")
 
 @app.post("/jobs")
 def create_job(job: JobCreate):
@@ -88,13 +156,26 @@ def tailor(job_id: int):
             "SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1"
         ).fetchone()
         evidence = conn.execute(
-            "SELECT content FROM experience_items ORDER BY id"
+            """SELECT company, project, role, category, content, skills, evidence_note,
+            verified FROM experience_items ORDER BY verified DESC, id"""
         ).fetchall()
     if not resume:
         raise HTTPException(status_code=400, detail="Upload a resume first")
-    try:
-        return tailor_resume(
-            job["description"], resume["raw_text"], [r["content"] for r in evidence]
+    evidence_text = []
+    for row in evidence:
+        item = serialize_experience(row)
+        # Only verified records may influence generated resume content. Unverified
+        # records remain stored in the library for the user to validate later.
+        if not item["verified"]:
+            continue
+        evidence_text.append(
+            f"Company: {item['company']} | Project: {item['project']} | "
+            f"Role: {item['role']} | Category: {item['category']} | "
+            f"Details: {item['content']} | Skills: {', '.join(item['skills'])} | "
+            f"Verification: {'verified' if item['verified'] else 'unverified'} | "
+            f"Evidence note: {item['evidence_note']}"
         )
+    try:
+        return tailor_resume(job["description"], resume["raw_text"], evidence_text)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))

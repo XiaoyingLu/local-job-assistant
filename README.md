@@ -28,19 +28,30 @@ streamlit run frontend/streamlit_app.py
 ## MVP features
 - Import PDF, DOCX or TXT resume
 - Store resume and job descriptions locally in SQLite
+- Maintain a structured experience knowledge base with project, role, dates, skills, evidence notes and verification status
+- Create, list and delete experience records from Streamlit; update records through the API
 - Analyze job requirements with Ollama
-- Generate evidence-grounded resume suggestions
+- Generate resume suggestions using the master resume and experience evidence
 - Review suggested summary and bullets in Streamlit
+
+## Experience API
+- `GET /experience` — list evidence records
+- `POST /experience` — create an evidence record
+- `PUT /experience/{id}` — update an evidence record
+- `DELETE /experience/{id}` — delete an evidence record
+
+Mark a record verified only after checking it against a reliable source or your confirmed project knowledge. Only verified records are supplied to resume generation; unverified records remain in the library as notes until you confirm them.
 
 ## Important limitations
 - Scanned PDFs need OCR; not included yet.
 - Original document formatting is not preserved.
 - Keyword overlap is a simple baseline, not an ATS score.
-- Always verify generated content before using it. The model must not invent tools, dates, metrics or responsibilities.
+- Generated content must be reviewed; the model can still make mistakes.
+- The experience library is local SQLite data. Back up the database file if you need to preserve it.
 
 ## Next milestones
-1. Experience evidence editor and structured resume sections.
-2. Per-claim provenance and deterministic factual validation.
-3. DOCX export with selectable ATS templates.
-4. Optional local embeddings for semantic retrieval.
-5. Evaluation dataset and regression tests.
+1. Add edit-in-place controls in the Streamlit experience library.
+2. Add per-claim evidence references and deterministic factual validation.
+3. Add DOCX export with selectable ATS templates.
+4. Add optional local embeddings for semantic retrieval.
+5. Add an evaluation dataset and regression tests.

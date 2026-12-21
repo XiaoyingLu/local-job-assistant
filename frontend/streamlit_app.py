@@ -14,6 +14,11 @@ def show_error(response):
         detail = response.text
     st.error(f"API error ({response.status_code}): {detail}")
 
+def api_get(path):
+    response = requests.get(f"{API}{path}", timeout=20)
+    response.raise_for_status()
+    return response.json()
+
 with st.sidebar:
     st.write("Backend:", API)
     if st.button("Check backend and Ollama"):
@@ -22,8 +27,8 @@ with st.sidebar:
         except requests.RequestException as exc:
             st.error(str(exc))
 
-resume_tab, job_tab, draft_tab = st.tabs(
-    ["1. Master resume", "2. Job description", "3. Tailored draft"]
+resume_tab, experience_tab, job_tab, draft_tab = st.tabs(
+    ["1. Master resume", "2. Experience library", "3. Job description", "4. Tailored draft"]
 )
 
 with resume_tab:
@@ -54,6 +59,87 @@ with resume_tab:
     if st.session_state.get("resume_text"):
         st.text_area("Extracted text", st.session_state["resume_text"], height=320, disabled=True)
 
+with experience_tab:
+    st.subheader("Build your experience knowledge base")
+    st.write(
+        "Capture achievements and project facts once. Reuse them across tailored resumes. "
+        "Only mark an item verified after checking that its details are accurate."
+    )
+    try:
+        items = api_get("/experience")
+    except requests.RequestException:
+        items = []
+        st.warning("Cannot load experience records. Make sure the FastAPI backend is running.")
+
+    if items:
+        st.caption(f"{len(items)} evidence record(s) saved")
+        for item in items:
+            label = f"{'✓' if item['verified'] else '○'} {item['category']} — {item['project'] or item['company'] or 'Experience'}"
+            with st.expander(label):
+                st.write(item["content"])
+                st.caption(
+                    f"Company: {item['company'] or '—'} · Role: {item['role'] or '—'} · "
+                    f"Dates: {(item['start_date'] or '—')} – {(item['end_date'] or '—')}"
+                )
+                st.write("Skills:", ", ".join(item["skills"]) or "—")
+                if item["evidence_note"]:
+                    st.caption("Evidence note: " + item["evidence_note"])
+                st.caption("Verification: " + ("Verified" if item["verified"] else "Not verified"))
+                if st.button("Delete record", key=f"delete_exp_{item['id']}"):
+                    try:
+                        response = requests.delete(f"{API}/experience/{item['id']}", timeout=20)
+                        if response.status_code == 204:
+                            st.success("Record deleted. Rerun the page to refresh.")
+                            st.rerun()
+                        else:
+                            show_error(response)
+                    except requests.RequestException as exc:
+                        st.error(str(exc))
+
+    st.markdown("#### Add an experience record")
+    with st.form("experience_form", clear_on_submit=True):
+        category = st.selectbox(
+            "Experience category",
+            ["Backend Engineering", "Cloud & Data Engineering", "Applied AI",
+             "Automation & Reliability", "Leadership & Collaboration", "Other"]
+        )
+        company = st.text_input("Company", "Avanade")
+        project = st.text_input("Project / product")
+        role = st.text_input("Your role")
+        date_col1, date_col2 = st.columns(2)
+        with date_col1:
+            start_date = st.text_input("Start date", placeholder="e.g. Jun 2022")
+        with date_col2:
+            end_date = st.text_input("End date", placeholder="e.g. Present")
+        content = st.text_area(
+            "Achievement / responsibility (facts only)",
+            height=130,
+            placeholder="Describe what you built, your contribution, technologies used and measurable impact."
+        )
+        skills_text = st.text_input("Skills / technologies (comma-separated)")
+        evidence_note = st.text_input(
+            "Evidence note (optional)",
+            placeholder="e.g. Project documentation, metric report, personal confirmation"
+        )
+        verified = st.checkbox("I have verified these details")
+        submitted = st.form_submit_button("Save experience record")
+    if submitted:
+        payload = {
+            "category": category, "company": company, "project": project, "role": role,
+            "start_date": start_date, "end_date": end_date, "content": content,
+            "skills": [s.strip() for s in skills_text.split(",") if s.strip()],
+            "evidence_note": evidence_note, "verified": verified
+        }
+        try:
+            response = requests.post(f"{API}/experience", json=payload, timeout=20)
+            if response.status_code == 201:
+                st.success("Experience record saved.")
+                st.rerun()
+            else:
+                show_error(response)
+        except requests.RequestException as exc:
+            st.error(str(exc))
+
 with job_tab:
     st.subheader("Add a target opportunity")
     with st.form("job_form"):
@@ -76,7 +162,7 @@ with job_tab:
         except requests.RequestException as exc:
             st.error(str(exc))
     try:
-        jobs = requests.get(f"{API}/jobs", timeout=10).json()
+        jobs = api_get("/jobs")
         if jobs:
             labels = {
                 f"#{j['id']} — {j['title']} ({j['company']})": j["id"] for j in jobs
@@ -121,8 +207,7 @@ with draft_tab:
                 st.write("Original context:", item.get("original_context", ""))
                 st.write("Evidence used:", item.get("evidence_used", ""))
                 st.text_area(
-                    "Editable draft",
-                    item.get("proposed_bullet", ""),
+                    "Editable draft", item.get("proposed_bullet", ""),
                     key=f"bullet_{index}"
                 )
         st.markdown("### Gaps to investigate")
