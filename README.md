@@ -40,7 +40,7 @@ streamlit run frontend/streamlit_app.py
 - `PUT /experience/{id}` — update an evidence record
 - `DELETE /experience/{id}` — delete an evidence record
 
-Mark a record verified only after checking it against a reliable source or your confirmed project knowledge. Unverified records are passed to the drafting workflow with their status clearly labelled.
+Mark a record verified only after checking it against a reliable source or your confirmed project knowledge. Only verified records are supplied to resume generation; unverified records remain in the library as notes until you confirm them.
 
 ## Important limitations
 - Scanned PDFs need OCR; not included yet.
