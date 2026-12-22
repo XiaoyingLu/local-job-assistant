@@ -131,7 +131,8 @@ def recheck_reports(paths: list[Path], cases: list[dict]) -> dict:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mock", action="store_true", help="use recorded responses, no Ollama")
-    parser.add_argument("--case", help="run only the case with this name")
+    parser.add_argument("--case", metavar="NAMES",
+                        help="run only these cases (comma-separated names)")
     parser.add_argument("--model", help="Ollama model to evaluate (default: OLLAMA_TAILOR_MODEL or OLLAMA_MODEL)")
     parser.add_argument("--compare", metavar="MODELS",
                         help="comma-separated Ollama models to run one after another and compare")
@@ -152,7 +153,10 @@ def main(argv=None) -> int:
             f"{kind} {counts[kind]}" for kind in FLAG_KINDS))
         return 0
 
-    cases = [c for c in load_cases() if not args.case or c["name"] == args.case]
+    wanted = {name.strip() for name in (args.case or "").split(",") if name.strip()}
+    cases = [c for c in load_cases() if not wanted or c["name"] in wanted]
+    if wanted - {c["name"] for c in cases}:
+        parser.error(f"unknown case: {', '.join(sorted(wanted - {c['name'] for c in cases}))}")
     if args.mock:
         skipped = [c["name"] for c in cases if "mock_response" not in c]
         cases = [c for c in cases if "mock_response" in c]
@@ -240,6 +244,9 @@ def summarize(model: str, results: list[dict]) -> dict:
         "bullets": bullets,
         "cite_rate": round(sum(r["bullets_with_evidence"] for r in ok) / bullets, 2) if bullets else 0,
         "flag_rate": round(sum(r["bullets_needing_review"] for r in ok) / bullets, 2) if bullets else 0,
+        # Forbidden terms the model wrote, caught or not: measures the model (and
+        # prompt) rather than the checks.
+        "forbidden_claims": sum(len(r["forbidden_term_hits"]) for r in ok),
         "unflagged_forbidden": sum(len(r["unflagged_forbidden_terms"]) for r in ok),
         "gaps_found": sum(r["gap_found"] for r in ok),
     }
@@ -249,7 +256,8 @@ def print_comparison(summaries: list[dict]) -> None:
     columns = [
         ("model", "Model"), ("passed", "Passed"), ("errors", "Errors"),
         ("avg_seconds", "Avg s/case"), ("bullets", "Bullets"), ("cite_rate", "Cite rate"),
-        ("flag_rate", "Flag rate"), ("unflagged_forbidden", "Unflagged forbidden"),
+        ("flag_rate", "Flag rate"), ("forbidden_claims", "Forbidden claims"),
+        ("unflagged_forbidden", "Unflagged forbidden"),
         ("gaps_found", "Gaps found"),
     ]
     if any(s["runs"] > 1 for s in summaries):
@@ -266,8 +274,9 @@ def print_comparison(summaries: list[dict]) -> None:
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths)) for row in rows
     ))
     print(
-        "\nUnflagged forbidden: claims of skills the candidate lacks that no check caught"
-        " (lower is better). Flag rate counts bullets a reviewer must check."
+        "\nForbidden claims: terms the case says the candidate must not claim that the model"
+        " wrote anyway. Unflagged forbidden: those that no check caught (lower is better)."
+        " Flag rate counts bullets a reviewer must check."
     )
     for s in summaries:
         if s["unstable_cases"]:
