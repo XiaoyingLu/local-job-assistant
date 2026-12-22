@@ -185,3 +185,4 @@ Both models passed, and no false skill claim got past the checks. qwen3 upgraded
 1. Capture several real cases and tune the checks against them with `--recheck` (false flags vs. misses).
 2. Run `--compare qwen3:latest,gemma4:latest --repeat 3` and pick a default tailor model from the result (gemma4 led on one run).
 3. Catch embellishment written as a main clause ("I coordinated the transition"), not only as an added outcome clause.
+4. Get cover letters to the requested length: qwen3 ignores the length instruction (about 120 words). Options: a "letter is short" note in the UI, or a second request that expands the letter from unused source facts.
