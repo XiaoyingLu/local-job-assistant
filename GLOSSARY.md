@@ -8,6 +8,14 @@ Tailoring one user's resume and cover letters to a job, without claiming anythin
 The master resume or a verified evidence record: the only places a fact about the user may come from.
 _Avoid_: Background, context
 
+**Evidence record**:
+One piece of the user's work, study or volunteering: one project or occasion with one main activity.
+_Avoid_: Experience item, story
+
+**Verified record**:
+An evidence record the user did themselves and can tie to a named occasion, worded so that someone who was there would agree, with a known origin for every number. The user's own memory is enough; no document is required.
+_Avoid_: Proven, documented
+
 **Target role**:
 The job title being applied for. It is never by itself a description of the user.
 _Avoid_: New role, desired title
