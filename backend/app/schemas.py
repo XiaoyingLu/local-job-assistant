@@ -71,3 +71,12 @@ class AcceptedTermsInput(BaseModel):
 
 class DraftRecheck(BaseModel):
     draft: dict
+
+class LetterRecheck(BaseModel):
+    letter: dict
+
+class LetterExport(BaseModel):
+    paragraphs: list[str] = Field(min_length=1)
+    greeting: str = Field(default="Dear Hiring Manager,", max_length=200)
+    closing: str = Field(default="Sincerely,", max_length=200)
+    include_contact: bool = True

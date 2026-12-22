@@ -158,3 +158,56 @@ def build_resume_docx(
     buffer = io.BytesIO()
     doc.save(buffer)
     return buffer.getvalue()
+
+
+def build_cover_letter_docx(
+    paragraphs: list[str],
+    profile: dict | None = None,
+    job_title: str = "",
+    company: str = "",
+    greeting: str = "Dear Hiring Manager,",
+    closing: str = "Sincerely,",
+    date_text: str = "",
+) -> bytes:
+    """Build a plain single-column cover letter in the classic template's style.
+
+    The contact block appears when a profile is given; the signature uses the
+    profile's name when there is one.
+    """
+    style = TEMPLATES["classic"]
+    profile = profile or {}
+    doc = Document()
+    for section in doc.sections:
+        section.left_margin = section.right_margin = Inches(style.margin)
+        section.top_margin = section.bottom_margin = Inches(0.8)
+    normal = doc.styles["Normal"]
+    normal.font.name = style.font
+    normal.font.size = Pt(style.size)
+    normal.paragraph_format.space_after = Pt(8)
+    doc.styles["Heading 1"].font.name = style.font
+
+    name = profile.get("full_name", "").strip()
+    if name:
+        doc.add_heading(name, level=1)
+        contact = [profile.get(k, "").strip() for k in ("email", "phone", "location")]
+        contact += [link.strip() for link in profile.get("links", []) if link.strip()]
+        if any(contact):
+            doc.add_paragraph(" | ".join(c for c in contact if c))
+    if date_text.strip():
+        doc.add_paragraph(date_text.strip())
+    target = " at ".join(part for part in (job_title.strip(), company.strip()) if part)
+    if target:
+        doc.add_paragraph(f"Re: {target}")
+    if greeting.strip():
+        doc.add_paragraph(greeting.strip())
+    for text in paragraphs:
+        if text.strip():
+            doc.add_paragraph(text.strip())
+    if closing.strip():
+        doc.add_paragraph(closing.strip())
+    if name:
+        doc.add_paragraph(name)
+
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    return buffer.getvalue()

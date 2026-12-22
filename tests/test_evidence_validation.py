@@ -200,3 +200,27 @@ def test_best_resume_line_strips_bullet_markers():
     from backend.app.services import best_resume_line
     line = best_resume_line("Migrated batch jobs to Airflow", LINES_RESUME)
     assert line == "Migrated nightly batch jobs to Airflow, cutting failures by 35%."
+
+
+def test_bullet_from_one_resume_line_is_not_mixed_despite_a_wrong_citation():
+    result = check_claim("Migrated nightly batch jobs to Airflow, cutting failures by 35%",
+                         [2], "Data engineer", MIX_RESUME, MIX_EVIDENCE)
+    assert result["mixed_source_terms"] == []
+
+
+def test_inline_citations_become_evidence_ids_and_leave_the_text():
+    from backend.app.services import split_inline_citations, validate_draft
+    assert split_inline_citations("Cut latency (E11).") == ("Cut latency.", [11])
+    assert split_inline_citations("Built it [E1, E2] fast") == ("Built it fast", [1, 2])
+    assert split_inline_citations("Raised score (E) to 4 (of 5)") == (
+        "Raised score (E) to 4 (of 5)", [])
+    draft = validate_draft(
+        {"summary": "Engineer (E1).", "suggested_bullets": [
+            {"proposed_bullet": "Rewrote billing exports in Go for 300 clients (E2).",
+             "evidence_ids": []}]},
+        "Go engineer", MIX_RESUME, list(MIX_EVIDENCE.values()))
+    bullet = draft["suggested_bullets"][0]
+    assert bullet["proposed_bullet"] == "Rewrote billing exports in Go for 300 clients."
+    assert bullet["evidence_ids"] == [2]
+    assert bullet["validation"]["needs_review"] is False
+    assert draft["summary"] == "Engineer."
