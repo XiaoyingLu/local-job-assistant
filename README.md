@@ -143,9 +143,15 @@ python -m evals.run_eval --model gemma4:latest              # live run with anot
 python -m evals.run_eval --compare qwen3:latest,gemma4:latest  # several models, then a table
 python -m evals.run_eval --compare qwen3:latest,gemma4:latest --repeat 3  # 3 runs per model
 python -m evals.run_eval --case scope_inflation,invented_metrics --repeat 2  # a few cases only
+python -m evals.run_eval --task letter          # cover letters instead of resume drafts
+python -m evals.run_eval --task letter --mock   # recorded letters, no Ollama
 pytest                            # includes the recorded cases as regression tests
 ```
 Model output varies between runs, so one run per model is a weak basis for a choice. With `--repeat N` every case runs N times; the table adds the flag rate of the best and worst run and counts unstable cases (passed in some runs, failed in others), which are listed below the table. "Forbidden claims" counts terms a case forbids that the model wrote, whether or not a check caught them: it measures the model and prompt, while "Unflagged forbidden" measures the checks. Use it with `--case` to test a prompt change on the relevant cases in minutes.
+
+`--task letter` writes a cover letter for each case instead of a resume draft and scores it against the same expectations: the letter must have paragraphs and report an expected gap, and any forbidden term must be in a flagged paragraph. Cases with `mock_letter_response` (and optionally `mock_letter_expect`, listing flagged paragraphs) also run in the mock eval and in `pytest`. Letter reports end in `-letter-<model>.json`, and `--recheck` re-validates letters in them too.
+
+A first live letter run (qwen3, six cases, one run) passed 6/6 at about 88 s per case. The one forbidden claim, "leading" a migration the resume says the candidate contributed to, was flagged. Most other flags were real embellishment ("designing", "deployment", "own", "workloads" where no source says so); "requirement"/"need" and "continuous integration pipelines" were false flags and are now handled. The letters averaged about 120 words, well under the 250–350 the prompt asks for.
 
 Use `--recheck` when changing the checks: it re-validates the drafts saved in earlier live reports with the current code, without calling the model, and lists every flag per bullet with totals. That shows which changes remove false flags and which hide real problems.
 
@@ -177,4 +183,4 @@ Both models passed, and no false skill claim got past the checks. qwen3 upgraded
 ## Next milestones
 1. Capture several real cases and tune the checks against them with `--recheck` (false flags vs. misses).
 2. Run `--compare qwen3:latest,gemma4:latest --repeat 3` and pick a default tailor model from the result (gemma4 led on one run).
-3. Add cover-letter cases to the eval, so letter prompt changes can be measured like resume drafts.
+3. Catch embellishment made of generic words in cover letters ("coordinated the transition"), which the word-level checks miss, and get letters closer to the requested length.

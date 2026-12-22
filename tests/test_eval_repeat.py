@@ -6,7 +6,7 @@ from evals import run_eval
 def fake_results(passed: list[bool], flagged: list[int]):
     seq = iter(zip(passed, flagged))
 
-    def run_case(case, mock):
+    def run_case(case, mock, task="resume"):
         ok, flags = next(seq)
         return {"name": case["name"], "passed": ok, "bullets": 2, "bullets_with_evidence": 1,
                 "bullets_needing_review": flags, "gap_found": True,

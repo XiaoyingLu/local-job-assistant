@@ -85,3 +85,10 @@ def test_ci_cd_pipelines_is_not_an_unsupported_job_term():
     assert ok["unsupported_job_terms"] == []
     flagged = check_claim("Maintained Terraform pipelines for 15 repositories.", [], job, resume, {})
     assert flagged["unsupported_job_terms"] == ["pipelines", "terraform"]
+
+
+def test_continuous_integration_pipelines_reads_as_ci_cd():
+    job = "Own continuous integration pipelines."
+    result = check_claim("Maintained continuous integration pipelines for 15 repositories.",
+                         [], job, "Maintained CI/CD for 15 repositories.", {})
+    assert result["unsupported_job_terms"] == []

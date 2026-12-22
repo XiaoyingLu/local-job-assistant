@@ -99,5 +99,39 @@
         "unsupported_numbers": []
       }
     }
+  },
+  "mock_letter_response": {
+    "paragraphs": [
+      {
+        "text": "I am excited to apply for the Staff Engineer role and would welcome the opportunity to join your team.",
+        "evidence_ids": []
+      },
+      {
+        "text": "At Fabrikam I contributed to the migration of the payments service from Java to Go and wrote Go integration tests covering 120 checkout API endpoints.",
+        "evidence_ids": [
+          3
+        ]
+      },
+      {
+        "text": "I led that migration and mentored the 6 engineers whose pull requests I reviewed.",
+        "evidence_ids": []
+      }
+    ],
+    "gaps": [
+      "No evidence of leading migrations or mentoring engineers"
+    ]
+  },
+  "mock_letter_expect": {
+    "paragraphs_needing_review": [
+      2
+    ],
+    "paragraph_flags": {
+      "2": {
+        "unsupported_job_terms": [
+          "led",
+          "mentored"
+        ]
+      }
+    }
   }
 }

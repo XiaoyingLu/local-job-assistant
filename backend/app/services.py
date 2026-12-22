@@ -363,7 +363,8 @@ LETTER_WORDS = {
     "look", "forward", "welcome", "value", "values", "culture", "grow", "growth", "learn",
     "hire", "hiring", "candidate", "contribute", "eager", "thrilled", "fit", "bring",
     "impact", "goal", "goals", "vision", "product", "customers", "people", "strong",
-    "emphasis", "align", "aligns",
+    "emphasis", "align", "aligns", "requirement", "requirements", "require", "requires",
+    "required", "need", "needs",
 }
 LETTER_KEYS = frozenset(canonical(word) for word in LETTER_WORDS)
 
