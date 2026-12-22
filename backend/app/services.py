@@ -448,9 +448,15 @@ def unsupported_actions(text: str, cited_texts: list[str], resume_text: str,
                 missing.add(verb.lower())
     return sorted(missing)
 
+# Self-praise that no source states. Letters report it even when the job description
+# does not use the word, unlike other job terms (always_check in check_claim).
+PRAISE_KEYS = frozenset(canonical(w) for w in (
+    "expert", "expertise", "proficient", "proficiency", "robust"))
+
 def check_claim(text: str, cited_ids: list[int], job_description: str, resume_text: str,
                 evidence_by_id: dict[int, dict], check_mixing: bool = True,
-                ignore_keys: frozenset[str] | set[str] = frozenset()) -> dict:
+                ignore_keys: frozenset[str] | set[str] = frozenset(),
+                always_check: frozenset[str] | set[str] = frozenset()) -> dict:
     """Deterministic checks for one generated statement.
 
     - invalid_evidence_ids: cited ids that were not supplied to the model
@@ -466,7 +472,8 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
       statement's own source does not use (see unsupported_actions)
 
     ignore_keys are canonical keys never reported as unsupported job terms (used for
-    cover-letter phrasing such as "join" or "opportunity").
+    cover-letter phrasing such as "join" or "opportunity"). always_check are keys
+    reported when no source has them, even if the job description does not either.
     """
     valid_ids = [i for i in cited_ids if i in evidence_by_id]
     cited_text = " ".join(
@@ -481,7 +488,8 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
     source_keys = key_set(all_sources, terms(all_sources))
     unsupported_terms = {
         word for key, word in keyed_terms(text, terms(text)).items()
-        if key in job_keys and key not in source_keys and key not in ignore_keys
+        if (key in job_keys or key in always_check)
+        and key not in source_keys and key not in ignore_keys
         and (key not in GENERIC_KEYS or key in SCOPE_KEYS)
     }
     # Words already reported as job terms are not repeated as outcomes.
@@ -625,6 +633,7 @@ LETTER_WORDS = {
     "impact", "goal", "goals", "vision", "product", "customers", "people", "strong",
     "emphasis", "align", "aligns", "requirement", "requirements", "require", "requires",
     "required", "need", "needs", "demonstrate", "reflect", "ability", "hands-on",
+    "makes", "allow", "further", "furthermore", "closely", "well", "intersection",
 }
 LETTER_KEYS = frozenset(canonical(word) for word in LETTER_WORDS)
 
@@ -636,10 +645,37 @@ EMPLOYER_PHRASE_RE = re.compile(
     r"\byour\b(?:(?!\b(?:I|my|me|mine|myself|because|since|having|while|whereas|where|so)\b)"
     r"(?:[^.;!?]|[.,](?=\d)))*", re.IGNORECASE)
 
-def without_employer_phrases(text: str) -> str:
+# The rest of a phrase that names what the employer does, without "your". It ends
+# where an employer phrase does, and also at words that lead back to the candidate's
+# own work ("contribute to the platform with my Kafka skills", "... by running Kafka").
+EMPLOYER_REST = (
+    r"(?:(?!\b(?:I|my|me|mine|myself|because|since|having|while|whereas|where|so|"
+    r"with|by|as|using|through|given|drawing|bringing|leveraging|applying|after)\b)"
+    r"(?:[^.;!?]|[.,](?=\d)))*")
+
+# What the candidate hopes to contribute to: "interested in contributing to the
+# services that ...". Only wishes count: "I contributed to ..." and "my experience
+# contributing to ..." are claims.
+PROSPECT_RE = re.compile(
+    r"\b(?:interested in|excited (?:to|about)|eager to|keen to|opportunity to|"
+    r"look(?:ing)? forward to|(?:allow|enable) me to)\s+(?:\w+ly\s+)?"
+    r"contribut(?:e|ing)\s+(?:\w+ly\s+)?to\b" + EMPLOYER_REST, re.IGNORECASE)
+
+# Set phrases of a letter whose words mean something else elsewhere: "I am writing
+# to" (not writing documentation), "my background" (not background jobs).
+LETTER_PHRASE_RE = re.compile(
+    r"(?<=\bI am )writing(?= to\b)|(?<=\bmy )background\b"
+    r"(?!\s+(?:jobs?|process\w*|tasks?|workers?|threads?|queues?)\b)", re.IGNORECASE)
+
+def without_employer_phrases(text: str, company: str = "") -> str:
     """Text with phrases describing the employer removed: restating what the job
-    asks for claims nothing about the candidate."""
-    return EMPLOYER_PHRASE_RE.sub(" ", text)
+    asks for claims nothing about the candidate. With a company name, phrases such
+    as "Acme's mission of ..." are removed too."""
+    text = PROSPECT_RE.sub(" ", EMPLOYER_PHRASE_RE.sub(" ", text))
+    if company and company.strip():
+        text = re.sub(rf"(?<!\w){re.escape(company.strip())}['’]s?(?!\w)" + EMPLOYER_REST,
+                      " ", text, flags=re.IGNORECASE)
+    return text
 
 LETTER_RULES = """\
 1. Keep the strength of each source verb. If the source says contributed to, helped,
@@ -832,12 +868,13 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
         item["text"], inline_ids = split_inline_citations(str(item.get("text", "")))
         item["evidence_ids"] = parse_evidence_ids(
             parse_evidence_ids(item.get("evidence_ids")) + inline_ids)
-        checked = without_employer_phrases(item["text"])
+        checked = LETTER_PHRASE_RE.sub(
+            " ", without_employer_phrases(item["text"], company))
         for name in names:
             checked = re.sub(re.escape(name), " ", checked, flags=re.IGNORECASE)
         item["validation"] = apply_accepted(check_claim(
             checked, item["evidence_ids"], job_description, resume_text, evidence_by_id,
-            check_mixing=False, ignore_keys=LETTER_KEYS,
+            check_mixing=False, ignore_keys=LETTER_KEYS, always_check=PRAISE_KEYS,
         ), accepted)
         paragraphs.append(item)
     letter["paragraphs"] = paragraphs

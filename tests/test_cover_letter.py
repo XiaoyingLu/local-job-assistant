@@ -307,3 +307,49 @@ def test_expand_endpoint_lengthens_an_edited_letter(client, monkeypatch):
         len(p["text"].split()) for p in edited["paragraphs"])
     assert client.post(f"/jobs/{job_id}/cover-letter/expand",
                        json={"letter": {"paragraphs": []}}).status_code == 400
+
+
+NOISE_JOB = ("Write clearly and work closely with others at the intersection of identity and "
+             "logging. Build the control plane that coordinates every network. Kafka, "
+             "background jobs, writing documentation. Your background makes you further us well.")
+
+
+def flagged_terms(text, company="Acme", job=NOISE_JOB):
+    letter = {"paragraphs": [{"text": text, "evidence_ids": []}], "gaps": []}
+    checked = validate_letter(letter, job, "", company, "Built Python services.", [])
+    return checked["paragraphs"][0]["validation"]["unsupported_job_terms"]
+
+
+def test_ordinary_letter_wording_is_not_a_claim():
+    assert flagged_terms("I am writing to apply. My background aligns closely and well with "
+                         "this role, and makes me a fit.") == []
+    # The same words about real work are still claims.
+    assert flagged_terms("I ran background jobs.") == ["background", "jobs"]
+    assert flagged_terms("My background jobs ran daily.") == ["background", "jobs"]
+    assert "writing" in flagged_terms("I enjoy writing documentation.")
+
+
+def test_what_the_employer_does_is_not_a_claim():
+    for text in ("I am interested in contributing to the control plane that coordinates every network.",
+                 "This would allow me to contribute effectively to Acme\u2019s Kafka platform.",
+                 "I admire Acme's mission of running Kafka."):
+        assert flagged_terms(text) == [], text
+
+
+def test_own_claims_near_an_employer_description_are_still_checked():
+    for text in ("I contributed to Kafka migrations.",
+                 "My experience contributing to Kafka platforms is relevant.",
+                 "I am eager to contribute to the platform with my Kafka skills.",
+                 "I look forward to contributing to the team by running Kafka.",
+                 "I am drawn to Acme's mission, having run Kafka.",
+                 "I admire Acme's mission. I ran Kafka."):
+        assert "kafka" in flagged_terms(text), text
+
+
+def test_self_praise_is_flagged_even_when_the_job_does_not_use_the_word():
+    assert flagged_terms("I built robust Python services.") == ["robust"]
+    assert flagged_terms("I have proven expertise and proficiency in Python.") == [
+        "expertise", "proficiency"]
+    letter = {"paragraphs": [{"text": "I built robust services.", "evidence_ids": []}], "gaps": []}
+    checked = validate_letter(letter, NOISE_JOB, "", "", "Built robust services.", [])
+    assert checked["paragraphs"][0]["validation"]["needs_review"] is False

@@ -100,6 +100,7 @@ def test_save_letter_case_with_allowed_terms_and_name_from_resume(client, tmp_pa
     assert "first line" in warnings and "employer names were not replaced" in warnings
     case = json.loads((tmp_path / "private" / "letter-real.json").read_text())
     assert "Jordan" not in json.dumps(case) and "Hooli" not in json.dumps(case)
+    assert case["job"]["company"].startswith("Company ")
     assert case["expect"]["allowed_terms"] == ["operated"]
     assert case["mock_letter_response"]["paragraphs"] == [
         {"text": "At Globex Corporation I ran Kubernetes clusters.", "evidence_ids": []}]

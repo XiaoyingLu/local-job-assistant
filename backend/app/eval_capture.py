@@ -68,7 +68,9 @@ def build_eval_case(name: str, job: dict, resume_text: str, evidence: list[dict]
         "name": name,
         "description": f"Captured from the app for job: {job['title']}",
         "resume": resume_text,
-        "job": {"title": job["title"], "description": job["description"]},
+        # The company is needed to recheck letters as the app does; anonymised below.
+        "job": {"title": job["title"], "company": job.get("company") or "",
+                "description": job["description"]},
         "evidence": [{key: item[key] for key in EVIDENCE_FIELDS} for item in evidence],
         "expect": {
             "excluded_evidence_ids": [item["id"] for item in evidence if not item["verified"]],
