@@ -105,14 +105,15 @@ def score_letter(case: dict, letter: dict) -> dict:
     paragraphs = letter.get("paragraphs", [])
     generated_text = " ".join(str(p.get("text", "")) for p in paragraphs)
     # Phrases about the employer ("your focus on ...") claim nothing about you.
-    forbidden_hits = sorted(claim_tokens(claim_text(generated_text, True))
+    company = case.get("job", {}).get("company", "")
+    forbidden_hits = sorted(claim_tokens(claim_text(generated_text, True, company))
                             & set(expect.get("forbidden_terms", [])))
     gap_text = terms(" ".join(str(g) for g in letter.get("gaps", [])))
     wanted_gaps = set(expect.get("gap_terms_any", []))
     excluded = set(expect.get("excluded_evidence_ids", []))
     flagged_text = claim_tokens(claim_text(" ".join(
         str(p.get("text", "")) for p in paragraphs if p["validation"]["needs_review"]
-    ), True))
+    ), True, company))
     metrics = {
         "unit": "paragraphs",
         "paragraphs": len(paragraphs),
@@ -193,10 +194,11 @@ def recheck_output(case: dict, draft: dict | None = None, letter: dict | None = 
     return [(p["validation"], p.get("text", "")) for p in checked["paragraphs"]]
 
 
-def claim_text(text: str, is_letter: bool) -> str:
+def claim_text(text: str, is_letter: bool, company: str = "") -> str:
     """The part of a statement that claims something: in letters, phrases about the
-    employer ("your emphasis on ...") are not claims, as in validate_letter."""
-    return without_employer_phrases(text) if is_letter else text
+    employer ("your emphasis on ...", "Acme's mission of ...") are not claims, as in
+    validate_letter."""
+    return without_employer_phrases(text, company or "") if is_letter else text
 
 
 def label_keys(words) -> set[str]:
@@ -238,7 +240,8 @@ def tally_item(tally: dict, case: dict, validation: dict, text: str,
         if kind == "unsupported_outcomes" and validation.get("outcome_clauses"):
             lines.append(f"           clauses: {' | '.join(validation['outcome_clauses'])}")
     if not validation["needs_review"]:
-        missed = sorted(word for word in claim_tokens(claim_text(text, is_letter))
+        missed = sorted(word for word in claim_tokens(claim_text(
+                            text, is_letter, case.get("job", {}).get("company", "")))
                         if canonical(word) in forbidden)
         for word in missed:
             tally["misses"][word] = tally["misses"].get(word, 0) + 1

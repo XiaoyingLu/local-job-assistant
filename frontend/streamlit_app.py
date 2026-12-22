@@ -55,7 +55,7 @@ def validation_messages(validation):
         )
     if validation.get("unsupported_job_terms"):
         messages.append(
-            "Job-description terms not found in any of your sources: "
+            "Job-description terms or self-praise not found in any of your sources: "
             + ", ".join(validation["unsupported_job_terms"])
         )
     return messages
