@@ -50,6 +50,68 @@ def validation_messages(validation):
 FLAG_LABELS = {"unsupported_job_terms": "job term", "mixed_source_terms": "from another source"}
 
 
+def confirm_words(validation, key, on_confirm):
+    """Let the user confirm flagged words as accurate, save them, then re-check."""
+    acceptable = [(word, kind) for kind in FLAG_LABELS for word in validation.get(kind, [])]
+    if acceptable:
+        chosen = st.multiselect(
+            "Confirm words that are accurate for your work",
+            list(range(len(acceptable))),
+            format_func=lambda i, a=acceptable: f"{a[i][0]} ({FLAG_LABELS[a[i][1]]})",
+            key=f"accept_{key}",
+            help="Confirmed words are not flagged again in any draft or letter. "
+                 "Manage them in the Experience library tab.",
+        )
+        if st.button("Confirm and re-check", key=f"accept_btn_{key}", disabled=not chosen):
+            for kind in FLAG_LABELS:
+                words = [acceptable[i][0] for i in chosen if acceptable[i][1] == kind]
+                if words:
+                    requests.post(f"{API}/accepted-terms",
+                                  json={"words": words, "kind": kind}, timeout=20)
+            on_confirm()
+    if validation.get("accepted_terms"):
+        st.caption("Confirmed by you: " + ", ".join(validation["accepted_terms"]))
+
+
+def retrieval_caption(retrieval):
+    if retrieval.get("mode") == "semantic":
+        st.caption(
+            f"Used the {retrieval['used']} most relevant of {retrieval['considered']} "
+            f"verified records (ranked with {retrieval['model']})."
+        )
+    elif retrieval:
+        st.caption(f"Used all {retrieval.get('used', 0)} verified record(s).")
+    if retrieval.get("note"):
+        st.caption(retrieval["note"])
+
+
+def letter_with_edits(letter, version):
+    paragraphs = [
+        {**item, "text": st.session_state.get(f"letter_p_{version}_{index}", item.get("text", ""))}
+        for index, item in enumerate(letter.get("paragraphs", []))
+    ]
+    return {**letter, "paragraphs": paragraphs}
+
+
+def recheck_letter(job_id, letter, version):
+    """Re-run the checks on the edited letter and show the result."""
+    try:
+        response = requests.post(
+            f"{API}/jobs/{job_id}/cover-letter/recheck",
+            json={"letter": letter_with_edits(letter, version)}, timeout=30,
+        )
+    except requests.RequestException as exc:
+        st.error(str(exc))
+        return
+    if not response.ok:
+        show_error(response)
+        return
+    st.session_state["letter"] = response.json()
+    st.session_state["letter_version"] = version + 1
+    st.session_state.pop("letter_file", None)
+    st.rerun()
+
+
 def draft_with_edits(draft, version):
     """The draft with the user's current edits to summary, bullets and placement."""
     edited = {**draft, "summary": st.session_state.get(f"summary_{version}", draft.get("summary", ""))}
@@ -97,8 +159,9 @@ with st.sidebar:
         except requests.RequestException as exc:
             st.error(str(exc))
 
-resume_tab, experience_tab, job_tab, draft_tab = st.tabs(
-    ["1. Master resume", "2. Experience library", "3. Job description", "4. Tailored draft"]
+resume_tab, experience_tab, job_tab, draft_tab, letter_tab = st.tabs(
+    ["1. Master resume", "2. Experience library", "3. Job description", "4. Tailored draft",
+     "5. Cover letter"]
 )
 
 with resume_tab:
@@ -568,16 +631,7 @@ with draft_tab:
         if draft_job_id != st.session_state.get("job_id"):
             st.info(f"This draft was generated for job #{draft_job_id}. Generate again for the selected job.")
         st.warning("Review every statement. The model can still make mistakes.")
-        retrieval = draft.get("retrieval", {})
-        if retrieval.get("mode") == "semantic":
-            st.caption(
-                f"Used the {retrieval['used']} most relevant of {retrieval['considered']} "
-                f"verified records (ranked with {retrieval['model']})."
-            )
-        elif retrieval:
-            st.caption(f"Used all {retrieval.get('used', 0)} verified record(s).")
-        if retrieval.get("note"):
-            st.caption(retrieval["note"])
+        retrieval_caption(draft.get("retrieval") or {})
         stats = draft.get("validation_summary")
         if stats and stats.get("bullets_needing_review"):
             st.error(
@@ -614,29 +668,10 @@ with draft_tab:
             with st.expander("Review and edit", expanded=bool(messages)):
                 for message in messages:
                     st.warning(message)
-                validation = item.get("validation") or {}
-                acceptable = [
-                    (word, kind) for kind in FLAG_LABELS for word in validation.get(kind, [])
-                ]
-                if acceptable:
-                    chosen = st.multiselect(
-                        "Confirm words that are accurate for your work",
-                        list(range(len(acceptable))),
-                        format_func=lambda i, a=acceptable: f"{a[i][0]} ({FLAG_LABELS[a[i][1]]})",
-                        key=f"accept_{version}_{index}",
-                        help="Confirmed words are not flagged again in any draft. "
-                             "Manage them in the Experience library tab.",
-                    )
-                    if st.button("Confirm and re-check", key=f"accept_btn_{version}_{index}",
-                                 disabled=not chosen):
-                        for kind in FLAG_LABELS:
-                            words = [acceptable[i][0] for i in chosen if acceptable[i][1] == kind]
-                            if words:
-                                requests.post(f"{API}/accepted-terms",
-                                              json={"words": words, "kind": kind}, timeout=20)
-                        recheck_draft(draft_job_id, draft, version)
-                if validation.get("accepted_terms"):
-                    st.caption("Confirmed by you: " + ", ".join(validation["accepted_terms"]))
+                confirm_words(
+                    item.get("validation") or {}, f"{version}_{index}",
+                    lambda: recheck_draft(draft_job_id, draft, version),
+                )
                 st.write("**Original context:**", item.get("original_context", ""))
                 st.write("**Evidence used:**", item.get("evidence_used", ""))
                 cited = item.get("evidence_ids", [])
@@ -763,3 +798,104 @@ with draft_tab:
                         show_error(response)
                 except requests.RequestException as exc:
                     st.error(str(exc))
+
+with letter_tab:
+    st.subheader("Draft a cover letter")
+    st.caption(
+        "Written from your resume and verified evidence for the selected job, with the same "
+        "checks as resume drafts. The greeting, closing and contact details are added at export."
+    )
+    if st.button("Generate cover letter", type="primary",
+                 disabled=not st.session_state.get("job_id")):
+        try:
+            with st.spinner("Writing with your local Ollama model..."):
+                response = requests.post(
+                    f"{API}/jobs/{st.session_state['job_id']}/cover-letter", timeout=LLM_TIMEOUT
+                )
+            if response.ok:
+                st.session_state["letter"] = response.json()
+                st.session_state["letter_job_id"] = st.session_state["job_id"]
+                st.session_state["letter_version"] = st.session_state.get("letter_version", 0) + 1
+                st.session_state.pop("letter_file", None)
+            else:
+                show_error(response)
+        except requests.RequestException as exc:
+            st.error(str(exc))
+    letter = st.session_state.get("letter")
+    if letter:
+        version = st.session_state.get("letter_version", 0)
+        letter_job_id = st.session_state.get("letter_job_id")
+        if letter_job_id != st.session_state.get("job_id"):
+            st.info(f"This letter was written for job #{letter_job_id}. Generate again for the selected job.")
+        st.warning("Review every statement. The model can still make mistakes.")
+        retrieval_caption(letter.get("retrieval") or {})
+        stats = letter.get("validation_summary") or {}
+        if stats.get("paragraphs_needing_review"):
+            st.error(
+                f"{stats['paragraphs_needing_review']} of {stats['paragraphs']} paragraph(s) "
+                "contain claims the checks could not trace to your sources."
+            )
+        evidence_index = letter.get("evidence_index", {})
+        for index, item in enumerate(letter.get("paragraphs", [])):
+            messages = validation_messages(item.get("validation"))
+            st.text_area(
+                ("⚠️ " if messages else "") + f"Paragraph {index + 1}", item.get("text", ""),
+                height=140, key=f"letter_p_{version}_{index}",
+            )
+            for message in messages:
+                st.warning(message)
+            if messages or (item.get("validation") or {}).get("accepted_terms"):
+                confirm_words(
+                    item.get("validation") or {}, f"letter_{version}_{index}",
+                    lambda: recheck_letter(letter_job_id, letter, version),
+                )
+            cited = item.get("evidence_ids", [])
+            st.caption("Cited records: " + (", ".join(
+                f"E{i} ({evidence_index.get(str(i), 'not supplied')})" for i in cited
+            ) or "none (resume only)"))
+
+        if letter.get("gaps"):
+            st.markdown("### Gaps to investigate")
+            for gap in letter["gaps"]:
+                st.warning(gap)
+
+        if st.button("Re-check edited letter",
+                     help="Runs the evidence checks again on your edited paragraphs. "
+                          "Does not call the model."):
+            recheck_letter(letter_job_id, letter, version)
+
+        st.markdown("### Export")
+        g_col, c_col, i_col = st.columns([2, 2, 1])
+        with g_col:
+            greeting = st.text_input("Greeting", "Dear Hiring Manager,")
+        with c_col:
+            closing = st.text_input("Closing", "Sincerely,")
+        with i_col:
+            letter_contact = st.checkbox("Include contact details", value=True,
+                                         key="letter_contact")
+        edited = letter_with_edits(letter, version)["paragraphs"]
+        if st.button("Build cover letter DOCX", disabled=not letter_job_id):
+            try:
+                response = requests.post(
+                    f"{API}/jobs/{letter_job_id}/cover-letter/export",
+                    json={"paragraphs": [p["text"] for p in edited], "greeting": greeting,
+                          "closing": closing, "include_contact": letter_contact},
+                    timeout=60,
+                )
+                if response.ok:
+                    disposition = response.headers.get("content-disposition", "")
+                    match = re.search(r'filename="([^"]+)"', disposition)
+                    st.session_state["letter_file"] = (
+                        match.group(1) if match else "cover-letter.docx", response.content,
+                    )
+                else:
+                    show_error(response)
+            except requests.RequestException as exc:
+                st.error(str(exc))
+        letter_file = st.session_state.get("letter_file")
+        if letter_file:
+            st.download_button(
+                "Download cover letter", data=letter_file[1], file_name=letter_file[0],
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                type="primary",
+            )

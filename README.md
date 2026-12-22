@@ -37,6 +37,7 @@ streamlit run frontend/streamlit_app.py
 - Review suggested summary and bullets in Streamlit: keep or drop each bullet and edit its wording
 - Store your contact details, education and work history (positions) once, or pre-fill them from the imported resume
 - Export the reviewed draft as a single-column, ATS-safe DOCX in one of three templates, with each bullet placed under the position it belongs to
+- Draft a cover letter from the same sources, checked the same way, and export it as DOCX
 
 ## Experience API
 - `GET /experience` — list evidence records
@@ -83,14 +84,22 @@ Every position is listed so the work history is complete; tailored bullets go un
 
 Mark a record verified only after checking it against a reliable source or your confirmed project knowledge. Only verified records are supplied to resume generation; unverified records remain in the library as notes until you confirm them.
 
+## Cover letters
+The "Cover letter" tab writes 3–4 paragraphs for the selected job from your resume and verified evidence (`POST /jobs/{id}/cover-letter`, using the tailor model). The prompt (`LETTER_RULES`) applies the same rules as resume drafts, and every paragraph gets the evidence checks below, with two differences: naming the role and the company, and application phrasing such as "join", "opportunity" or "excited", are not flagged as job terms; and the mixed-source check is off, since a paragraph naturally connects several pieces of work. Confirmed words apply to letters too.
+
+Edit the paragraphs, then "Re-check edited letter" (`POST /jobs/{id}/cover-letter/recheck` with `{"letter": ...}`, no model call). Export (`POST /jobs/{id}/cover-letter/export`) builds a plain single-column DOCX with your contact details, the date, a "Re:" line with the role, your greeting, the paragraphs, your closing and your name:
+```json
+{"paragraphs": ["..."], "greeting": "Dear Hiring Manager,", "closing": "Sincerely,", "include_contact": true}
+```
+
 ## Evidence checks
 The tailoring prompt (`TAILOR_RULES` in `backend/app/services.py`) asks the model to keep the strength of source verbs (contributed stays contributed, not led), to use only numbers from the source, to rewrite one resume line or cited record per bullet, and to put unsupported requirements in gaps. The checks below catch what the model still gets wrong.
 
 Each verified record is sent to the model labelled `[E<id>]`, and every suggested bullet must list the ids it relies on (`evidence_ids`). After generation the backend checks each bullet and the summary without using the model:
-- **Invalid evidence ids**: the bullet cites a record that was not supplied, such as an unverified one.
+- **Invalid evidence ids**: the bullet cites a record that was not supplied, such as an unverified one. Citations the model writes into the text, such as "(E11)", are moved into `evidence_ids`, so they are not exported or read as numbers.
 - **Unsupported numbers**: a number appears that is in neither your resume nor the cited records.
 - **Unsupported job terms**: a word from the job description appears that is in none of your sources, which often means a requirement was copied into the claim.
-- **Mixed sources**: a specific word or number that is not in the bullet's own source but is in another one. This catches two separate facts merged into one bullet, such as one project's metric attached to another project, or a skill from your skills line attached to work that did not use it. A bullet's own source is the records it cites; for a bullet that cites none, it is the resume line it most likely rewrites (the line sharing the most specific words and numbers). If no line shares at least two, the bullet is not checked for mixing rather than guessed at. Common resume words (built, improved, team, data, …) are ignored.
+- **Mixed sources**: a specific word or number that is not in the bullet's own source but is in another one. This catches two separate facts merged into one bullet, such as one project's metric attached to another project, or a skill from your skills line attached to work that did not use it. A bullet's own source is the records it cites; for a bullet that cites none, it is the resume line it most likely rewrites (the line sharing the most specific words and numbers). If no line shares at least two, the bullet is not checked for mixing rather than guessed at. A bullet whose specific words all come from one resume line is not flagged, even if it cites a record by mistake. Common resume words (built, improved, team, data, …) are ignored.
 
 The job-term check also ignores those common words, except verbs that claim scope (owned, led, managed, designed, architected, mentored): a bullet that says "designed" where your source says "built" is flagged.
 
@@ -161,9 +170,11 @@ Both models passed, and no false skill claim got past the checks. qwen3 upgraded
 - Original document formatting is not preserved.
 - Keyword overlap is a simple baseline, not an ATS score.
 - Generated content must be reviewed; the model can still make mistakes.
+- The checks look for specific words and numbers. Embellishment in generic words ("coordinated the transition", "improved performance") is not flagged, which matters most in cover letters.
 - Reasoning models such as qwen3 can take minutes per request. Raise `OLLAMA_TIMEOUT` (seconds, default 600) if requests time out.
 - The experience library is local SQLite data. Back up the database file if you need to preserve it.
 
 ## Next milestones
 1. Capture several real cases and tune the checks against them with `--recheck` (false flags vs. misses).
 2. Run `--compare qwen3:latest,gemma4:latest --repeat 3` and pick a default tailor model from the result (gemma4 led on one run).
+3. Add cover-letter cases to the eval, so letter prompt changes can be measured like resume drafts.

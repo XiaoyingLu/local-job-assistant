@@ -5,17 +5,19 @@ from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
     AcceptedTermsInput, DraftRecheck, EvalCaseCapture, JobCreate, ExperienceItemInput, ExportRequest, ProfileImport, ProfileInput,
-    PositionInput
+    LetterExport, LetterRecheck, PositionInput
 )
+from datetime import date
 from pathlib import Path
 from backend.app.anonymize import anonymize, build_replacements
 from backend.app.config import settings
-from backend.app.exporter import build_resume_docx
+from backend.app.exporter import build_cover_letter_docx, build_resume_docx
 from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
 from backend.app.matching import canonical
 from backend.app.services import (
-    analyze_job, baseline_match, suggest_positions, tailor_resume, validate_draft
+    analyze_job, baseline_match, suggest_positions, tailor_resume, validate_draft,
+    validate_letter, write_cover_letter
 )
 from backend.app.ollama_client import generate
 
@@ -386,24 +388,11 @@ def job_analysis(job_id: int):
 @app.post("/jobs/{job_id}/tailor")
 def tailor(job_id: int):
     job = fetch_job(job_id)
-    with connect() as conn:
-        resume = conn.execute(
-            "SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        # Only verified records may influence generated resume content. Unverified
-        # records remain stored in the library for the user to validate later.
-        rows = conn.execute(
-            "SELECT * FROM experience_items WHERE verified=1 ORDER BY id"
-        ).fetchall()
-        if not resume:
-            raise HTTPException(status_code=400, detail="Upload a resume first")
-        evidence, retrieval = select_evidence(
-            conn, [serialize_experience(row) for row in rows], job["description"]
-        )
+    # Only verified records may influence generated content. Unverified records
+    # remain stored in the library for the user to validate later.
+    resume_text, evidence, retrieval = load_sources(job["description"])
     try:
-        draft = tailor_resume(
-            job["description"], resume["raw_text"], evidence, load_accepted_keys()
-        )
+        draft = tailor_resume(job["description"], resume_text, evidence, load_accepted_keys())
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
@@ -419,22 +408,10 @@ def recheck_draft(job_id: int, request: DraftRecheck):
     draft = request.draft
     if not isinstance(draft.get("suggested_bullets"), list):
         raise HTTPException(status_code=400, detail="Draft has no suggested_bullets")
-    with connect() as conn:
-        resume = conn.execute(
-            "SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        rows = conn.execute(
-            "SELECT * FROM experience_items WHERE verified=1 ORDER BY id"
-        ).fetchall()
-    if not resume:
-        raise HTTPException(status_code=400, detail="Upload a resume first")
-    used = set(draft.get("evidence_index") or {})
-    evidence = [
-        serialize_experience(row) for row in rows if not used or str(row["id"]) in used
-    ]
-    return validate_draft(
-        draft, job["description"], resume["raw_text"], evidence, load_accepted_keys()
+    resume_text, evidence, _ = load_sources(
+        job["description"], set(draft.get("evidence_index") or {})
     )
+    return validate_draft(draft, job["description"], resume_text, evidence, load_accepted_keys())
 
 def load_accepted_keys() -> dict[str, set[str]]:
     with connect() as conn:
@@ -472,3 +449,77 @@ def delete_accepted_term(term_id: int):
         cur = conn.execute("DELETE FROM accepted_terms WHERE id=?", (term_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Accepted term not found")
+
+
+def load_sources(job_description: str, used_ids: set[str] | None = None):
+    """The latest resume text and the verified evidence for a job.
+
+    With used_ids (a draft's evidence_index keys), only those records, if still
+    verified; otherwise the records retrieval selects for the job description.
+    Returns (resume_text, evidence, retrieval).
+    """
+    with connect() as conn:
+        resume = conn.execute(
+            "SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if not resume:
+            raise HTTPException(status_code=400, detail="Upload a resume first")
+        rows = conn.execute(
+            "SELECT * FROM experience_items WHERE verified=1 ORDER BY id"
+        ).fetchall()
+        records = [serialize_experience(row) for row in rows]
+        if used_ids is not None:
+            evidence = [r for r in records if not used_ids or str(r["id"]) in used_ids]
+            return resume["raw_text"], evidence, None
+        evidence, retrieval = select_evidence(conn, records, job_description)
+    return resume["raw_text"], evidence, retrieval
+
+@app.post("/jobs/{job_id}/cover-letter")
+def cover_letter(job_id: int):
+    job = fetch_job(job_id)
+    resume_text, evidence, retrieval = load_sources(job["description"])
+    try:
+        letter = write_cover_letter(
+            job["description"], job["title"], job["company"] or "", resume_text, evidence,
+            load_accepted_keys(),
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    letter["retrieval"] = retrieval
+    return letter
+
+@app.post("/jobs/{job_id}/cover-letter/recheck")
+def recheck_cover_letter(job_id: int, request: LetterRecheck):
+    """Re-run the checks on an edited letter without calling the model."""
+    job = fetch_job(job_id)
+    letter = request.letter
+    if not isinstance(letter.get("paragraphs"), list):
+        raise HTTPException(status_code=400, detail="Letter has no paragraphs")
+    resume_text, evidence, _ = load_sources(
+        job["description"], set(letter.get("evidence_index") or {})
+    )
+    return validate_letter(
+        letter, job["description"], job["title"], job["company"] or "", resume_text,
+        evidence, load_accepted_keys(),
+    )
+
+@app.post("/jobs/{job_id}/cover-letter/export")
+def export_cover_letter(job_id: int, request: LetterExport):
+    job = fetch_job(job_id)
+    if not any(p.strip() for p in request.paragraphs):
+        raise HTTPException(status_code=400, detail="Nothing to export: the letter is empty")
+    content = build_cover_letter_docx(
+        paragraphs=request.paragraphs,
+        profile=load_profile() if request.include_contact else None,
+        job_title=job["title"],
+        company=job["company"] or "",
+        greeting=request.greeting,
+        closing=request.closing,
+        date_text=f"{date.today():%B} {date.today().day}, {date.today():%Y}",
+    )
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", job["title"]).strip("-").lower() or "letter"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="cover-letter-{slug}-{job_id}.docx"'},
+    )

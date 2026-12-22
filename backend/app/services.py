@@ -130,6 +130,15 @@ def numbers(text: str) -> set[str]:
     """Numeric facts in text, normalized so 1,200 and 1200 compare equal."""
     return {match.replace(",", "") for match in NUMBER_RE.findall(text or "")}
 
+# Citations the model sometimes writes into the text itself: "(E11)", "[E3, E4]".
+INLINE_CITATION_RE = re.compile(r"\s*[\[(]\s*E\d+(?:\s*[,;]\s*E?\d+)*\s*[\])]")
+
+def split_inline_citations(text: str) -> tuple[str, list[int]]:
+    """Remove inline evidence citations from text and return them as ids, so "(E11)"
+    is neither exported nor read as the number 11."""
+    ids = [int(i) for match in INLINE_CITATION_RE.findall(text) for i in re.findall(r"\d+", match)]
+    return INLINE_CITATION_RE.sub("", text).strip(), ids
+
 def parse_evidence_ids(value) -> list[int]:
     """Accept ids as ints or strings such as 'E12' or '12'."""
     if not isinstance(value, list):
@@ -172,18 +181,22 @@ def mixed_source_terms(text: str, valid_ids: list[int], resume_text: str,
     in another source: a sign that facts from different work were combined.
 
     The own source is the cited records when the statement cites any; otherwise
-    the resume line it most likely rewrites (see best_resume_line). Generic resume
-    words ("improved", "team") are ignored.
+    the resume line it most likely rewrites (see best_resume_line). A statement
+    whose specific words all come from one resume line is not mixed, even if it
+    cites a record by mistake. Generic resume words ("improved", "team") are ignored.
     """
+    line = best_resume_line(text, resume_text)
+    if line is not None and specific_keys(text) <= specific_keys(line):
+        return []
     if valid_ids:
         own_text = " ".join(evidence_source_text(evidence_by_id[i]) for i in valid_ids)
         other_text = resume_text
     else:
-        own_text = best_resume_line(text, resume_text)
-        if own_text is None:
+        if line is None:
             return []
+        own_text = line
         other_text = "\n".join(
-            line for line in resume_text.splitlines() if line.strip(" \t-•*·") != own_text
+            l for l in resume_text.splitlines() if l.strip(" \t-•*·") != own_text
         )
     other_text += " " + " ".join(
         evidence_source_text(item) for i, item in evidence_by_id.items() if i not in valid_ids
@@ -198,7 +211,8 @@ def mixed_source_terms(text: str, valid_ids: list[int], resume_text: str,
     return sorted(mixed)
 
 def check_claim(text: str, cited_ids: list[int], job_description: str, resume_text: str,
-                evidence_by_id: dict[int, dict], check_mixing: bool = True) -> dict:
+                evidence_by_id: dict[int, dict], check_mixing: bool = True,
+                ignore_keys: frozenset[str] | set[str] = frozenset()) -> dict:
     """Deterministic checks for one generated statement.
 
     - invalid_evidence_ids: cited ids that were not supplied to the model
@@ -208,6 +222,9 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
       resume words such as "team" or "service" are ignored)
     - mixed_source_terms: specific words found only in sources other than the
       statement's own (see mixed_source_terms)
+
+    ignore_keys are canonical keys never reported as unsupported job terms (used for
+    cover-letter phrasing such as "join" or "opportunity").
     """
     valid_ids = [i for i in cited_ids if i in evidence_by_id]
     cited_text = " ".join(
@@ -222,7 +239,7 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
     source_keys = key_set(all_sources, terms(all_sources))
     unsupported_terms = {
         word for key, word in keyed_terms(text, terms(text)).items()
-        if key in job_keys and key not in source_keys
+        if key in job_keys and key not in source_keys and key not in ignore_keys
         and (key not in GENERIC_KEYS or key in SCOPE_KEYS)
     }
     result = {
@@ -259,6 +276,15 @@ def apply_accepted(validation: dict, accepted: dict[str, set[str]] | None) -> di
     validation["needs_review"] = any(validation[kind] for kind in FLAG_KINDS)
     return validation
 
+def evidence_index(evidence: list[dict]) -> dict[str, str]:
+    """Short labels for the supplied records, keyed by id, for display and recheck."""
+    return {
+        str(item["id"]): " — ".join(
+            p for p in (item["project"] or item["company"], item["role"]) if p
+        ) or item["category"]
+        for item in evidence
+    }
+
 def validate_draft(draft: dict, job_description: str, resume_text: str,
                    evidence: list[dict], accepted: dict[str, set[str]] | None = None) -> dict:
     """Normalize evidence references and attach validation results to the draft.
@@ -270,24 +296,23 @@ def validate_draft(draft: dict, job_description: str, resume_text: str,
     for item in draft.get("suggested_bullets", []):
         if not isinstance(item, dict):
             item = {"proposed_bullet": str(item)}
-        item["evidence_ids"] = parse_evidence_ids(item.get("evidence_ids"))
+        item["proposed_bullet"], inline_ids = split_inline_citations(
+            str(item.get("proposed_bullet", "")))
+        item["evidence_ids"] = parse_evidence_ids(
+            parse_evidence_ids(item.get("evidence_ids")) + inline_ids)
         item["validation"] = apply_accepted(check_claim(
-            str(item.get("proposed_bullet", "")), item["evidence_ids"],
+            item["proposed_bullet"], item["evidence_ids"],
             job_description, resume_text, evidence_by_id
         ), accepted)
         bullets.append(item)
     draft["suggested_bullets"] = bullets
     # The summary may draw on any supplied record, so check it against all of them.
+    draft["summary"] = split_inline_citations(str(draft.get("summary", "")))[0]
     draft["summary_validation"] = apply_accepted(check_claim(
         str(draft.get("summary", "")), sorted(evidence_by_id), job_description, resume_text,
         evidence_by_id, check_mixing=False
     ), accepted)
-    draft["evidence_index"] = {
-        str(item["id"]): " — ".join(
-            p for p in (item["project"] or item["company"], item["role"]) if p
-        ) or item["category"]
-        for item in evidence
-    }
+    draft["evidence_index"] = evidence_index(evidence)
     draft["validation_summary"] = {
         "bullets": len(bullets),
         "bullets_needing_review": sum(b["validation"]["needs_review"] for b in bullets),
@@ -328,3 +353,119 @@ def suggest_positions(draft: dict, evidence: list[dict], positions: list[dict]) 
         if candidates:
             bullet["suggested_position_id"] = candidates[0]["id"]
     return draft
+
+
+# Words a cover letter uses to talk about the application itself. Job descriptions
+# often contain them too, but in a letter they claim no skill or scope.
+LETTER_WORDS = {
+    "join", "opportunity", "mission", "role", "position", "company", "team", "excited",
+    "excite", "passion", "passionate", "apply", "interest", "interested", "believe",
+    "look", "forward", "welcome", "value", "values", "culture", "grow", "growth", "learn",
+    "hire", "hiring", "candidate", "contribute", "eager", "thrilled", "fit", "bring",
+    "impact", "goal", "goals", "vision", "product", "customers", "people", "strong",
+    "emphasis", "align", "aligns",
+}
+LETTER_KEYS = frozenset(canonical(word) for word in LETTER_WORDS)
+
+LETTER_RULES = """\
+1. Keep the strength of each source verb. If the source says contributed to, helped,
+   supported, participated in, assisted or reviewed, keep that meaning. Write led,
+   owned, managed, mentored, designed, architected, spearheaded or directed only if the
+   source uses that word for the same work. Reviewing code is not mentoring.
+2. Use only numbers that appear in the source, unchanged. Do not add percentages,
+   counts, team sizes, durations or years of experience that the source does not state.
+3. Describe each achievement as it happened in its own job or record; do not merge
+   facts from different work into one achievement.
+4. Do not claim a job requirement the source does not show, even as familiarity or
+   eagerness to use it. List it in gaps instead.
+5. Rewording is fine (choose the job's terms where they mean the same thing), but it
+   must not add skills, tools, scope or seniority."""
+
+def write_cover_letter(job_description: str, job_title: str, company: str,
+                       resume_text: str, evidence: list[dict],
+                       accepted: dict[str, set[str]] | None = None) -> dict:
+    """Draft a cover letter body from the resume and verified evidence records.
+
+    Returns paragraphs (each with evidence_ids and a validation) and gaps. The
+    greeting, closing and contact details are added at export.
+    """
+    if evidence:
+        evidence_block = "\n".join(format_evidence(item) for item in evidence)
+        valid_ids = ", ".join(str(item["id"]) for item in evidence)
+        id_rule = f"The only valid evidence ids are: {valid_ids}. Never cite any other id."
+    else:
+        evidence_block = "(No separate evidence records)"
+        id_rule = "There are no evidence records, so evidence_ids must always be []."
+    target = " at ".join(part for part in (job_title.strip(), company.strip()) if part)
+    prompt = f"""
+Write the body of a cover letter for the role{f" of {target}" if target else ""}.
+Use only facts explicitly present in the source resume or evidence. Say what the
+company does only as the job description states it; do not invent reasons, products
+or values. Each evidence record starts with an id such as [E12]. {id_rule}
+
+Write 3 or 4 short paragraphs, 250 to 350 words in total, in the first person:
+an opening that names the role, one or two paragraphs that connect specific source
+facts to the job's main requirements, and a short closing. No greeting, sign-off,
+name or contact details: they are added later.
+
+Rules for every paragraph:
+{LETTER_RULES}
+
+Return JSON with:
+- paragraphs: array of objects with text and evidence_ids (array of the integer ids
+  of the evidence records the paragraph relies on; empty if only the resume)
+- gaps: array of job requirements the sources do not show
+
+JOB DESCRIPTION:
+{job_description}
+
+SOURCE RESUME:
+{resume_text}
+
+EXPERIENCE EVIDENCE:
+{evidence_block}
+"""
+    raw = generate(prompt, json_mode=True, model=settings.model_for("tailor"))
+    try:
+        data = json.loads(raw)
+        if not isinstance(data.get("paragraphs"), list) or not data["paragraphs"]:
+            raise ValueError("paragraphs must be a non-empty array")
+    except (json.JSONDecodeError, ValueError, TypeError, AttributeError) as exc:
+        raise RuntimeError(f"Invalid cover letter JSON: {raw}") from exc
+    letter = {"paragraphs": data["paragraphs"], "gaps": data.get("gaps") or []}
+    return validate_letter(letter, job_description, job_title, company, resume_text,
+                           evidence, accepted)
+
+def validate_letter(letter: dict, job_description: str, job_title: str, company: str,
+                    resume_text: str, evidence: list[dict],
+                    accepted: dict[str, set[str]] | None = None) -> dict:
+    """Attach validation to each paragraph of a cover letter.
+
+    Paragraphs naturally combine several facts, so the mixed-source check is off;
+    the role title and company name are removed before checking, since naming
+    them claims nothing.
+    """
+    evidence_by_id = {item["id"]: item for item in evidence}
+    names = [n.strip() for n in (job_title, company) if n and n.strip()]
+    paragraphs = []
+    for item in letter.get("paragraphs", []):
+        if not isinstance(item, dict):
+            item = {"text": str(item)}
+        item["text"], inline_ids = split_inline_citations(str(item.get("text", "")))
+        item["evidence_ids"] = parse_evidence_ids(
+            parse_evidence_ids(item.get("evidence_ids")) + inline_ids)
+        checked = item["text"]
+        for name in names:
+            checked = re.sub(re.escape(name), " ", checked, flags=re.IGNORECASE)
+        item["validation"] = apply_accepted(check_claim(
+            checked, item["evidence_ids"], job_description, resume_text, evidence_by_id,
+            check_mixing=False, ignore_keys=LETTER_KEYS,
+        ), accepted)
+        paragraphs.append(item)
+    letter["paragraphs"] = paragraphs
+    letter["evidence_index"] = evidence_index(evidence)
+    letter["validation_summary"] = {
+        "paragraphs": len(paragraphs),
+        "paragraphs_needing_review": sum(p["validation"]["needs_review"] for p in paragraphs),
+    }
+    return letter
