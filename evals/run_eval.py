@@ -7,6 +7,8 @@ Offline run using each case's recorded mock_response (fast, checks the pipeline)
 Run with another model, or compare several (one live run each, then a table):
     python -m evals.run_eval --model gemma4:latest
     python -m evals.run_eval --compare qwen3:latest,gemma4:latest
+Repeat every case to see how much results vary between runs of the same model:
+    python -m evals.run_eval --compare qwen3:latest,gemma4:latest --repeat 3
 Re-check drafts saved in earlier live reports with the current checks, without
 calling the model (for tuning the checks; prints every flag per bullet):
     python -m evals.run_eval --recheck
@@ -133,9 +135,13 @@ def main(argv=None) -> int:
     parser.add_argument("--model", help="Ollama model to evaluate (default: OLLAMA_TAILOR_MODEL or OLLAMA_MODEL)")
     parser.add_argument("--compare", metavar="MODELS",
                         help="comma-separated Ollama models to run one after another and compare")
+    parser.add_argument("--repeat", type=int, default=1, metavar="N",
+                        help="run every case N times per model (live runs only)")
     parser.add_argument("--recheck", nargs="*", metavar="REPORT",
                         help="re-check drafts in saved live reports (default: all) without Ollama")
     args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
 
     if args.recheck is not None:
         paths = [Path(p) for p in args.recheck] or sorted(
@@ -156,15 +162,16 @@ def main(argv=None) -> int:
 
     if args.compare:
         models = [m.strip() for m in args.compare.split(",") if m.strip()]
-        summaries = [run_model(cases, model, mock=False) for model in models]
+        summaries = [run_model(cases, model, mock=False, repeat=args.repeat) for model in models]
         print_comparison(summaries)
         return 0
-    summary = run_model(cases, args.model, mock=False)
+    summary = run_model(cases, args.model, mock=False, repeat=args.repeat)
     return 0 if summary["failed"] == 0 else 1
 
 
-def run_model(cases: list[dict], model: str | None, mock: bool) -> dict:
-    """Run every case with one model, print results, write a report, return a summary."""
+def run_model(cases: list[dict], model: str | None, mock: bool, repeat: int = 1) -> dict:
+    """Run every case with one model (repeat times), print results, write a report,
+    return a summary."""
     # The eval exercises the tailoring step, so it overrides the tailor model.
     model = model or settings.model_for("tailor")
     original_model = settings.ollama_tailor_model
@@ -172,11 +179,16 @@ def run_model(cases: list[dict], model: str | None, mock: bool) -> dict:
     try:
         if not mock:
             print(f"\n== {model}")
-        results = [run_case(case, mock) for case in cases]
+        results = [
+            {**run_case(case, mock), "run": run}
+            for run in range(1, repeat + 1) for case in cases
+        ]
     finally:
         settings.ollama_tailor_model = original_model
     for r in results:
         status = "PASS" if r["passed"] else "FAIL"
+        if repeat > 1:
+            status += f" [run {r['run']}]"
         if "error" in r:
             print(f"{status}  {r['name']}: {r['error']}")
             continue
@@ -191,7 +203,8 @@ def run_model(cases: list[dict], model: str | None, mock: bool) -> dict:
     suffix = "-mock" if mock else "-" + "".join(c if c.isalnum() else "_" for c in model)
     report = RESULTS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}{suffix}.json"
     report.write_text(json.dumps(
-        {"mock": mock, "model": None if mock else model, "results": results}, indent=2
+        {"mock": mock, "model": None if mock else model, "runs": repeat, "results": results},
+        indent=2
     ))
     summary = summarize(model, results)
     print(f"\n{summary['passed']}/{len(results)} passed. Report: {report}")
@@ -201,7 +214,23 @@ def run_model(cases: list[dict], model: str | None, mock: bool) -> dict:
 def summarize(model: str, results: list[dict]) -> dict:
     ok = [r for r in results if "error" not in r]
     bullets = sum(r["bullets"] for r in ok)
+    runs = sorted({r.get("run", 1) for r in results})
+    run_flag_rates = []
+    for run in runs:
+        run_ok = [r for r in ok if r.get("run", 1) == run]
+        run_bullets = sum(r["bullets"] for r in run_ok)
+        if run_bullets:
+            run_flag_rates.append(
+                round(sum(r["bullets_needing_review"] for r in run_ok) / run_bullets, 2))
+    outcomes: dict[str, set[bool]] = {}
+    for r in results:
+        outcomes.setdefault(r["name"], set()).add(r["passed"])
     return {
+        "runs": len(runs),
+        # Cases that passed in some runs and failed in others.
+        "unstable_cases": sorted(name for name, seen in outcomes.items() if len(seen) > 1),
+        "flag_rate_range": (
+            f"{min(run_flag_rates)}-{max(run_flag_rates)}" if run_flag_rates else None),
         "model": model,
         "passed": sum(r["passed"] for r in results),
         "failed": sum(not r["passed"] for r in results),
@@ -223,6 +252,10 @@ def print_comparison(summaries: list[dict]) -> None:
         ("flag_rate", "Flag rate"), ("unflagged_forbidden", "Unflagged forbidden"),
         ("gaps_found", "Gaps found"),
     ]
+    if any(s["runs"] > 1 for s in summaries):
+        columns[1:1] = [("runs", "Runs")]
+        columns += [("flag_rate_range", "Flag rate per run"), ("unstable", "Unstable cases")]
+        summaries = [{**s, "unstable": len(s["unstable_cases"])} for s in summaries]
     rows = [[h for _, h in columns]] + [
         [f"{s[k]}/{s['cases']}" if k == "passed" else ("-" if s[k] is None else str(s[k]))
          for k, _ in columns]
@@ -236,6 +269,9 @@ def print_comparison(summaries: list[dict]) -> None:
         "\nUnflagged forbidden: claims of skills the candidate lacks that no check caught"
         " (lower is better). Flag rate counts bullets a reviewer must check."
     )
+    for s in summaries:
+        if s["unstable_cases"]:
+            print(f"Unstable for {s['model']}: {', '.join(s['unstable_cases'])}")
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -92,7 +92,7 @@ Each verified record is sent to the model labelled `[E<id>]`, and every suggeste
 
 The job-term check also ignores those common words, except verbs that claim scope (owned, led, managed, designed, architected, mentored): a bullet that says "designed" where your source says "built" is flagged.
 
-Terms are compared after light normalisation (`backend/app/matching.py`): plurals and verb forms (`pipelines`/`pipeline`, `built`/`building`), derived nouns (`automation`/`automate`), common abbreviations (`k8s`/Kubernetes, `ML`/machine learning, `CI/CD`/continuous integration) and a few verbs that make the same claim (`ran`/`operated`, `developed`/`built`). Verbs that claim scope, such as owned, led or managed, are deliberately not treated as synonyms.
+Terms are compared after light normalisation (`backend/app/matching.py`): plurals and verb forms (`pipelines`/`pipeline`, `times`/`time`, `built`/`building`), derived nouns (`automation`/`automate`), common abbreviations (`k8s`/Kubernetes, `ML`/machine learning, `CI/CD`/continuous integration, with "CI/CD pipelines" read as CI/CD) and a few verbs that make the same claim (`ran`/`operated`, `developed`/`built`). Verbs that claim scope, such as owned, led or managed, are deliberately not treated as synonyms.
 
 Flagged bullets are unticked in the draft tab with the reasons shown. The checks are word-based, so they can flag an accurate bullet that uses different words. Tick a bullet again after checking it.
 
@@ -130,8 +130,11 @@ python -m evals.run_eval --mock   # recorded responses, no Ollama
 python -m evals.run_eval --recheck  # re-run the checks on drafts from earlier live runs
 python -m evals.run_eval --model gemma4:latest              # live run with another model
 python -m evals.run_eval --compare qwen3:latest,gemma4:latest  # several models, then a table
+python -m evals.run_eval --compare qwen3:latest,gemma4:latest --repeat 3  # 3 runs per model
 pytest                            # includes the recorded cases as regression tests
 ```
+Model output varies between runs, so one run per model is a weak basis for a choice. With `--repeat N` every case runs N times; the table adds the flag rate of the best and worst run and counts unstable cases (passed in some runs, failed in others), which are listed below the table.
+
 Use `--recheck` when changing the checks: it re-validates the drafts saved in earlier live reports with the current code, without calling the model, and lists every flag per bullet with totals. That shows which changes remove false flags and which hide real problems.
 
 ### Adding cases from your own applications
@@ -148,7 +151,7 @@ A sample comparison on the six bundled cases (one run per model on one local mac
 | qwen3:latest | 6/6 | 101 | 31% | 25% | 0 |
 | gemma4:latest | 6/6 | 75 | 38% | 12% | 0 |
 
-Both models passed, and no false skill claim got past the checks. qwen3 upgraded "contributed" to "led" and "mentored" in `scope_inflation`; both words were flagged. gemma4 did not inflate scope. Neither model invented a metric or used the unverified record. The remaining false flags were "pipelines" in "CI/CD pipelines" (both models) and "times" in a bullet that combined a resume line with an evidence record (gemma4). In an earlier run on the first three cases, qwen2.5-coder:14b did not answer within the timeout. One run per model is not enough to choose a default; repeat runs before switching.
+Both models passed, and no false skill claim got past the checks. qwen3 upgraded "contributed" to "led" and "mentored" in `scope_inflation`; both words were flagged. gemma4 did not inflate scope. Neither model invented a metric or used the unverified record. The remaining false flags were "pipelines" in "CI/CD pipelines" (both models) and "times" in a bullet that combined a resume line with an evidence record (gemma4); both are now fixed, and `--recheck` on these two reports flags only designed, led and mentored. In an earlier run on the first three cases, qwen2.5-coder:14b did not answer within the timeout. One run per model is not enough to choose a default; repeat runs before switching.
 
 ## Important limitations
 - Scanned PDFs are read with Tesseract OCR, which must be installed separately (macOS: `brew install tesseract`; Debian/Ubuntu: `sudo apt install tesseract-ocr`). Without it, a scanned PDF is rejected with these instructions. Set `OCR_LANGUAGE` (e.g. `eng+deu`) for other languages; check OCR text for recognition errors.
@@ -160,5 +163,4 @@ Both models passed, and no false skill claim got past the checks. qwen3 upgraded
 
 ## Next milestones
 1. Capture several real cases and tune the checks against them with `--recheck` (false flags vs. misses).
-2. Run the eval several times per model to measure how much results vary between runs, then pick a default tailor model (gemma4 led on one run).
-3. Reduce the remaining false flags: nouns such as "pipelines" added to an abbreviation ("CI/CD"), and common words such as "times" in the mixed-source check.
+2. Run `--compare qwen3:latest,gemma4:latest --repeat 3` and pick a default tailor model from the result (gemma4 led on one run).

@@ -1,4 +1,4 @@
-from backend.app.matching import canonical, keyed_terms
+from backend.app.matching import GENERIC_KEYS, canonical, keyed_terms
 from backend.app.services import baseline_match, check_claim, terms
 
 
@@ -67,3 +67,21 @@ def test_scope_verbs_are_not_grouped():
     assert canonical("owned") != canonical("maintained")
     assert canonical("led") != canonical("participated")
     assert canonical("managed") != canonical("supported")
+
+
+def test_es_is_stripped_only_after_sibilants():
+    assert canonical("times") == canonical("time")
+    assert canonical("classes") == canonical("class")
+    assert canonical("matches") == canonical("match")
+    assert canonical("caches") == canonical("cache")
+    assert canonical("times") in GENERIC_KEYS  # ignored by the mixed-source check
+
+
+def test_ci_cd_pipelines_is_not_an_unsupported_job_term():
+    job = "Own continuous integration pipelines and Terraform."
+    resume = "Maintained CI/CD with GitHub Actions for 15 repositories."
+    ok = check_claim("Maintained CI/CD pipelines with GitHub Actions for 15 repositories.",
+                     [], job, resume, {})
+    assert ok["unsupported_job_terms"] == []
+    flagged = check_claim("Maintained Terraform pipelines for 15 repositories.", [], job, resume, {})
+    assert flagged["unsupported_job_terms"] == ["pipelines", "terraform"]
