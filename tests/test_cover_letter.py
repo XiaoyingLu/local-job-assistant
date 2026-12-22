@@ -63,6 +63,27 @@ def test_accepted_words_apply_to_letters():
     assert "kafka" not in validation["unsupported_job_terms"]
 
 
+
+def test_phrases_about_the_employer_are_not_claims():
+    letter = {"paragraphs": [
+        {"text": "This matches your emphasis on Kafka and mentoring engineers.", "evidence_ids": []},
+        {"text": "Given your focus on Kafka, I ran Kafka clusters.", "evidence_ids": []},
+    ], "gaps": []}
+    first, second = check(letter)["paragraphs"]
+    assert first["validation"]["needs_review"] is False
+    # The candidate's own claim after the comma is still checked.
+    assert second["validation"]["unsupported_job_terms"] == ["kafka"]
+
+
+def test_agentic_matches_agent_in_the_sources():
+    job = "Build agentic workflows and lead an agentic-first approach."
+    resume = "Built an enterprise LLM agent backend with FastAPI."
+    letter = {"paragraphs": [{"text": "I built agentic workflows with FastAPI.",
+                              "evidence_ids": []}], "gaps": []}
+    checked = validate_letter(letter, job, "", "", resume, [])
+    assert checked["paragraphs"][0]["validation"]["needs_review"] is False
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(config.settings, "database_path", str(tmp_path / "t.sqlite3"))

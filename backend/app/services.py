@@ -163,16 +163,51 @@ def specific_keys(text: str) -> set[str]:
     """Canonical keys of the non-generic words in text, plus its numbers."""
     return (key_set(text, terms(text)) - GENERIC_KEYS) | numbers(text)
 
+BULLET_MARKS = " \t-•*·∗‣▪◦●"
+BULLET_START_RE = re.compile(r"^\s*[-•*·∗‣▪◦●](?:\s|$)")
+
+def is_heading(line: str) -> bool:
+    letters = re.sub(r"[^A-Za-z]", "", line)
+    return len(letters) >= 4 and letters.isupper()
+
+def resume_lines(resume_text: str) -> list[str]:
+    """The resume's logical lines: one per bullet, heading or paragraph.
+
+    Text extracted from PDFs wraps one bullet over several lines, sometimes with
+    the bullet mark on a line of its own. A line continues the previous one
+    unless it starts with a bullet mark, follows a blank line, follows a line
+    ending a sentence (. ! ? : ;) without itself starting in lower case or with a
+    digit, or either line is an upper-case heading such as WORK EXPERIENCE."""
+    units: list[str] = []
+    current = ""
+    for raw in resume_text.splitlines():
+        if not raw.strip():
+            if current:
+                units.append(current)
+            current = ""
+            continue
+        marked = bool(BULLET_START_RE.match(raw))
+        text = raw.strip(BULLET_MARKS)
+        if not current:
+            current = text
+        elif (marked or is_heading(text) or is_heading(current)
+              or (current.rstrip().endswith((".", "!", "?", ":", ";"))
+                  and not re.match(r"[a-z0-9]", text))):
+            units.append(current)
+            current = text
+        else:
+            current = f"{current} {text}".strip()
+    if current:
+        units.append(current)
+    return [u for u in units if u]
+
 def best_resume_line(text: str, resume_text: str, min_shared: int = 2) -> str | None:
     """The resume line a statement most likely rewrites, by shared specific words
     and numbers. None when no line shares at least min_shared, since then the
     source cannot be identified with any confidence."""
     wanted = specific_keys(text)
     best, best_score = None, 0
-    for line in resume_text.splitlines():
-        line = line.strip(" \t-•*·")
-        if not line:
-            continue
+    for line in resume_lines(resume_text):
         score = len(wanted & specific_keys(line))
         if score > best_score:
             best, best_score = line, score
@@ -198,9 +233,7 @@ def mixed_source_terms(text: str, valid_ids: list[int], resume_text: str,
         if line is None:
             return []
         own_text = line
-        other_text = "\n".join(
-            l for l in resume_text.splitlines() if l.strip(" \t-•*·") != own_text
-        )
+        other_text = "\n".join(l for l in resume_lines(resume_text) if l != own_text)
     other_text += " " + " ".join(
         evidence_source_text(item) for i, item in evidence_by_id.items() if i not in valid_ids
     )
@@ -430,9 +463,20 @@ LETTER_WORDS = {
     "hire", "hiring", "candidate", "contribute", "eager", "thrilled", "fit", "bring",
     "impact", "goal", "goals", "vision", "product", "customers", "people", "strong",
     "emphasis", "align", "aligns", "requirement", "requirements", "require", "requires",
-    "required", "need", "needs",
+    "required", "need", "needs", "demonstrate", "reflect", "ability", "hands-on",
 }
 LETTER_KEYS = frozenset(canonical(word) for word in LETTER_WORDS)
+
+# A phrase about the employer: "your emphasis on security and auditability",
+# "your mission of empowering institutions". It runs to the end of the sentence,
+# or to a comma followed by I/my/me, where the candidate's own claim resumes.
+EMPLOYER_PHRASE_RE = re.compile(
+    r"\byour\b(?:[^.;!?,]|,(?!\s+(?:I|my|me)\b)|[.,](?=\d))*", re.IGNORECASE)
+
+def without_employer_phrases(text: str) -> str:
+    """Text with phrases describing the employer removed: restating what the job
+    asks for claims nothing about the candidate."""
+    return EMPLOYER_PHRASE_RE.sub(" ", text)
 
 LETTER_RULES = """\
 1. Keep the strength of each source verb. If the source says contributed to, helped,
@@ -512,8 +556,8 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
     """Attach validation to each paragraph of a cover letter.
 
     Paragraphs naturally combine several facts, so the mixed-source check is off;
-    the role title and company name are removed before checking, since naming
-    them claims nothing.
+    the role title, the company name and phrases about the employer ("your focus
+    on ...") are removed before checking, since they claim nothing about you.
     """
     evidence_by_id = {item["id"]: item for item in evidence}
     names = [n.strip() for n in (job_title, company) if n and n.strip()]
@@ -524,7 +568,7 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
         item["text"], inline_ids = split_inline_citations(str(item.get("text", "")))
         item["evidence_ids"] = parse_evidence_ids(
             parse_evidence_ids(item.get("evidence_ids")) + inline_ids)
-        checked = item["text"]
+        checked = without_employer_phrases(item["text"])
         for name in names:
             checked = re.sub(re.escape(name), " ", checked, flags=re.IGNORECASE)
         item["validation"] = apply_accepted(check_claim(

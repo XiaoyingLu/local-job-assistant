@@ -36,6 +36,11 @@ ALIASES = {
     "react.js": "react",
     "vuejs": "vue",
     "vue.js": "vue",
+    # "Agentic workflows" are workflows built from agents; the job's term for a
+    # resume that says "LLM agents".
+    "agentic": "agent",
+    # Adjective and noun make the same claim ("reliable systems", "reliability").
+    "reliable": "reliability",
 }
 
 # Multi-word phrases found in the text add their canonical key.

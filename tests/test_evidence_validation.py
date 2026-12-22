@@ -2,7 +2,7 @@ import json
 from fastapi.testclient import TestClient
 from backend.app import config, main, retrieval, services
 from backend.app.db import init_db
-from backend.app.services import check_claim, numbers, parse_evidence_ids, terms
+from backend.app.services import check_claim, mixed_source_terms, numbers, parse_evidence_ids, terms
 
 EVIDENCE = {
     3: {"id": 3, "company": "Acme", "project": "Search", "role": "Engineer", "category": "AI",
@@ -224,3 +224,48 @@ def test_inline_citations_become_evidence_ids_and_leave_the_text():
     assert bullet["evidence_ids"] == [2]
     assert bullet["validation"]["needs_review"] is False
     assert draft["summary"] == "Engineer."
+
+
+# Text as PDF extraction gives it: each bullet wrapped over several lines, the
+# bullet mark alone on a line, headings in capitals.
+WRAPPED_RESUME = """Sam Park
+WORK EXPERIENCE
+Contoso Ltd.
+Consultant
+Jun 2022 – Present
+•
+Built a cloud-native ingestion platform processing 1,000+ daily file transfers across SFTP and REST
+sources, reducing manual intervention by 90%; implemented a Strategy-pattern architecture using
+Dataproc and Pub/Sub.
+•
+Designed workload orchestration for high-throughput pipelines, implementing job throttling and
+exponential backoff, reducing job failures by 35%.
+SIDE PROJECTS
+∗
+Built an agent backend with FastAPI; implemented OAuth 2.0 delegated authorization with Entra ID, MSAL, and
+PKCE to keep agents within the user's permissions.
+"""
+
+
+def test_resume_lines_join_pdf_wrapped_bullets():
+    from backend.app.services import resume_lines
+    lines = resume_lines(WRAPPED_RESUME)
+    assert "WORK EXPERIENCE" in lines and "SIDE PROJECTS" in lines
+    assert any(l.startswith("Built a cloud-native") and l.endswith("Dataproc and Pub/Sub.")
+               for l in lines)
+    assert any(l.startswith("Built an agent backend") and "PKCE to keep" in l for l in lines)
+
+
+def test_verbatim_wrapped_bullets_are_not_flagged_as_mixed():
+    bullets = [
+        "Built a cloud-native ingestion platform processing 1,000+ daily file transfers across "
+        "SFTP and REST sources, reducing manual intervention by 90%; implemented a "
+        "Strategy-pattern architecture using Dataproc and Pub/Sub.",
+        "Built an agent backend with FastAPI; implemented OAuth 2.0 delegated authorization "
+        "with Entra ID, MSAL, and PKCE.",
+    ]
+    for bullet in bullets:
+        assert mixed_source_terms(bullet, [], WRAPPED_RESUME, {}) == [], bullet
+    # Facts from two bullets are still caught.
+    merged = "Built a cloud-native ingestion platform with SFTP sources, reducing job failures by 35%."
+    assert "35" in mixed_source_terms(merged, [], WRAPPED_RESUME, {})

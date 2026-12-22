@@ -84,3 +84,57 @@ def test_save_eval_case_is_anonymised_and_runnable(client, tmp_path):
     assert again.status_code == 409
     bad_name = client.post(f"/jobs/{job_id}/eval-case", json={"name": "../escape", "draft": draft})
     assert bad_name.status_code == 422
+
+
+def test_save_letter_case_with_allowed_terms_and_name_from_resume(client, tmp_path):
+    client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})
+    job_id = client.post("/jobs", json={"title": "Platform Engineer", "company": "Hooli",
+        "description": "Operate Kubernetes clusters at Hooli for our platform teams."}).json()["id"]
+    letter = {"paragraphs": [{"text": "At Globex Corporation I ran Kubernetes clusters.",
+                              "evidence_ids": [], "validation": {"needs_review": True}}],
+              "gaps": []}
+    response = client.post(f"/jobs/{job_id}/eval-case", json={
+        "name": "letter-real", "letter": letter, "allowed_terms": ["Operated", "operated"]})
+    assert response.status_code == 201, response.text
+    warnings = " ".join(response.json()["warnings"])
+    assert "first line" in warnings and "employer names were not replaced" in warnings
+    case = json.loads((tmp_path / "private" / "letter-real.json").read_text())
+    assert "Jordan" not in json.dumps(case) and "Hooli" not in json.dumps(case)
+    assert case["expect"]["allowed_terms"] == ["operated"]
+    assert case["mock_letter_response"]["paragraphs"] == [
+        {"text": "At Globex Corporation I ran Kubernetes clusters.", "evidence_ids": []}]
+    assert "mock_response" not in case
+    assert client.post(f"/jobs/{job_id}/eval-case", json={"name": "empty-case"}).status_code == 400
+
+
+def test_resume_name_only_accepts_a_name_like_first_line():
+    from backend.app.eval_capture import resume_name
+    assert resume_name("\n  Sam (Lee) Park\nEngineer") == "Sam (Lee) Park"
+    assert resume_name("sam@mail.test | 555 0100\nSam Park") == ""
+
+
+def test_capture_cli_generates_and_saves_private_cases(client, tmp_path, monkeypatch, capsys):
+    from backend.app import services
+    from evals import capture
+    client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})
+    job_id = client.post("/jobs", json={"title": "Platform Engineer", "company": "Hooli",
+        "description": "Operate Kubernetes clusters at Hooli and manage Terraform."}).json()["id"]
+    responses = {
+        "draft": {"summary": "Platform engineer.", "keywords_to_consider": [], "gaps": ["Terraform"],
+                  "suggested_bullets": [{"proposed_bullet": "Managed Terraform for 40 services.",
+                                         "evidence_ids": []}]},
+        "letter": {"paragraphs": [{"text": "I ran Kubernetes clusters for 40 services.",
+                                   "evidence_ids": []}], "gaps": []},
+    }
+    monkeypatch.setattr(services, "generate", lambda prompt, json_mode=False, model=None: json.dumps(
+        responses["letter" if "cover letter" in prompt else "draft"]))
+    assert capture.main(["--job", str(job_id), "--name", "cli-case", "--repeat", "2",
+                         "--forbid", "terraform", "--allow", "ran"]) == 0
+    out = capsys.readouterr().out
+    assert "unsupported_job_terms: managed, terraform" in out
+    for name in ("cli-case-1", "cli-case-2"):
+        case = json.loads((tmp_path / "private" / f"{name}.json").read_text())
+        assert case["mock_response"]["suggested_bullets"][0]["proposed_bullet"]
+        assert case["mock_letter_response"]["paragraphs"]
+        assert case["expect"]["allowed_terms"] == ["ran"] and "Hooli" not in json.dumps(case)
+    assert capture.main(["--job", str(job_id), "--name", "cli-case-1", "--task", "letter"]) == 1
