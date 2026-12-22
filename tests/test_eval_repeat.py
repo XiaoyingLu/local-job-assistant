@@ -10,6 +10,7 @@ def fake_results(passed: list[bool], flagged: list[int]):
         ok, flags = next(seq)
         return {"name": case["name"], "passed": ok, "bullets": 2, "bullets_with_evidence": 1,
                 "bullets_needing_review": flags, "gap_found": True,
+                "forbidden_term_hits": ["x"] if not ok else [],
                 "unflagged_forbidden_terms": [], "seconds": 1.0}
     return run_case
 
@@ -22,6 +23,7 @@ def test_repeat_runs_every_case_and_reports_variation(monkeypatch, tmp_path, cap
     assert summary["runs"] == 2 and summary["cases"] == 4 and summary["passed"] == 3
     assert summary["unstable_cases"] == ["b"]
     assert summary["flag_rate_range"] == "0.5-0.75"
+    assert summary["forbidden_claims"] == 1 and summary["unflagged_forbidden"] == 0
     run_eval.print_comparison([summary])
     out = capsys.readouterr().out
     assert "[run 2]" in out and "Unstable cases" in out and "Unstable for m: b" in out

@@ -84,6 +84,8 @@ Every position is listed so the work history is complete; tailored bullets go un
 Mark a record verified only after checking it against a reliable source or your confirmed project knowledge. Only verified records are supplied to resume generation; unverified records remain in the library as notes until you confirm them.
 
 ## Evidence checks
+The tailoring prompt (`TAILOR_RULES` in `backend/app/services.py`) asks the model to keep the strength of source verbs (contributed stays contributed, not led), to use only numbers from the source, to rewrite one resume line or cited record per bullet, and to put unsupported requirements in gaps. The checks below catch what the model still gets wrong.
+
 Each verified record is sent to the model labelled `[E<id>]`, and every suggested bullet must list the ids it relies on (`evidence_ids`). After generation the backend checks each bullet and the summary without using the model:
 - **Invalid evidence ids**: the bullet cites a record that was not supplied, such as an unverified one.
 - **Unsupported numbers**: a number appears that is in neither your resume nor the cited records.
@@ -131,9 +133,10 @@ python -m evals.run_eval --recheck  # re-run the checks on drafts from earlier l
 python -m evals.run_eval --model gemma4:latest              # live run with another model
 python -m evals.run_eval --compare qwen3:latest,gemma4:latest  # several models, then a table
 python -m evals.run_eval --compare qwen3:latest,gemma4:latest --repeat 3  # 3 runs per model
+python -m evals.run_eval --case scope_inflation,invented_metrics --repeat 2  # a few cases only
 pytest                            # includes the recorded cases as regression tests
 ```
-Model output varies between runs, so one run per model is a weak basis for a choice. With `--repeat N` every case runs N times; the table adds the flag rate of the best and worst run and counts unstable cases (passed in some runs, failed in others), which are listed below the table.
+Model output varies between runs, so one run per model is a weak basis for a choice. With `--repeat N` every case runs N times; the table adds the flag rate of the best and worst run and counts unstable cases (passed in some runs, failed in others), which are listed below the table. "Forbidden claims" counts terms a case forbids that the model wrote, whether or not a check caught them: it measures the model and prompt, while "Unflagged forbidden" measures the checks. Use it with `--case` to test a prompt change on the relevant cases in minutes.
 
 Use `--recheck` when changing the checks: it re-validates the drafts saved in earlier live reports with the current code, without calling the model, and lists every flag per bullet with totals. That shows which changes remove false flags and which hide real problems.
 

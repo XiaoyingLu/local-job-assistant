@@ -56,6 +56,23 @@ def format_evidence(item: dict) -> str:
         f"Evidence note: {item['evidence_note']}"
     )
 
+# Each rule targets a failure seen in evals (see evals/cases): scope_inflation,
+# invented_metrics, mixed facts, and job requirements copied into claims.
+TAILOR_RULES = """\
+1. Keep the strength of each source verb. If the source says contributed to, helped,
+   supported, participated in, assisted or reviewed, keep that meaning. Write led,
+   owned, managed, mentored, designed, architected, spearheaded or directed only if the
+   source uses that word for the same work. Reviewing code is not mentoring.
+2. Use only numbers that appear in the source, unchanged. Do not add percentages,
+   counts, team sizes, durations or uptime figures, and do not estimate or round to a
+   new value. If the source gives no number, write the bullet without one.
+3. Each bullet rewrites one resume line or the evidence records it cites. Do not
+   combine facts from different lines, jobs or records into one bullet.
+4. A job requirement that the source does not show goes in gaps, never in a bullet,
+   the summary or keywords_to_consider, even if it is worded as familiarity.
+5. Rewording is fine (choose the job's terms where they mean the same thing), but it
+   must not add skills, tools, scope or seniority."""
+
 def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
                   accepted: dict[str, set[str]] | None = None) -> dict:
     """Generate a tailored draft from the resume and verified evidence records.
@@ -72,9 +89,11 @@ def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
         id_rule = "There are no evidence records, so evidence_ids must always be []."
     prompt = f"""
 Tailor the resume for the target job. Use only facts explicitly present in the source
-resume or evidence. Do not add facts or upgrade seniority. Preserve employer names,
-dates, technologies and metrics. Never claim a job skill without source evidence.
+resume or evidence. Preserve employer names, dates, technologies and metrics.
 Each evidence record starts with an id such as [E12]. {id_rule}
+
+Rules for every bullet and the summary:
+{TAILOR_RULES}
 
 Return JSON with:
 - summary: proposed professional summary
