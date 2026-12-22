@@ -48,6 +48,11 @@ def validation_messages(validation):
             + (f" (not in your sources: {', '.join(validation['unsupported_outcomes'])})"
                if clauses else ", ".join(validation["unsupported_outcomes"]))
         )
+    if validation.get("unsupported_actions"):
+        messages.append(
+            "Claims a bigger part than its source states (the source does not use this verb): "
+            + ", ".join(validation["unsupported_actions"])
+        )
     if validation.get("unsupported_job_terms"):
         messages.append(
             "Job-description terms not found in any of your sources: "
@@ -59,6 +64,7 @@ FLAG_LABELS = {
     "unsupported_job_terms": "job term",
     "mixed_source_terms": "from another source",
     "unsupported_outcomes": "outcome",
+    "unsupported_actions": "action",
 }
 
 

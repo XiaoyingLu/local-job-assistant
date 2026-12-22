@@ -309,6 +309,141 @@ def unsupported_outcomes(text: str, source_keys: set[str],
             clauses.append(clause)
     return sorted(words), clauses
 
+# Main-clause actions: "Coordinated the transition", "I designed workflows for ...",
+# "I have led", "built and deployed". A model upgrades the verb of a claim ("helped
+# with" becomes "coordinated") with common words that the job-term check misses, so
+# each action verb is compared with the statement's own source.
+IRREGULAR_PAST = frozenset(
+    "led built ran wrote drove made took oversaw grew won began taught brought held "
+    "kept sold found rebuilt rewrote set spun".split())
+# Present-tense verbs that claim scope: "I lead", "Own the pipeline".
+PRESENT_ACTIONS = frozenset(
+    "lead own manage architect design drive oversee spearhead mentor coordinate "
+    "direct build develop".split())
+# Words between the subject and its verb: "I have also led", "I've recently built".
+SUBJECT_FILLER = frozenset(
+    "also have had has then successfully recently previously directly personally "
+    "independently further later often".split())
+# Words ending in -ed that are rarely the verb of a claim.
+NOT_ACTIONS = frozenset(
+    "need speed seed feed based related embedded advanced distributed detailed "
+    "experienced skilled dedicated varied limited interested excited red bed".split())
+# Verbs that claim no more than the source can: never an embellishment.
+NEUTRAL_ACTIONS = frozenset(canonical(w) for w in (
+    "worked contributed helped supported assisted participated collaborated gained "
+    "learned applied used completed joined served started focused".split()))
+# Verbs that claim design, ownership or leadership. One of these must come from
+# the statement's own source; rewording "wrote" as "developed" is fine, but
+# "contributed to" as "coordinated" or "designed" is not.
+STRONG_ACTIONS = frozenset(canonical(w) for w in (
+    "lead own manage architect design spearhead direct oversee mentor drive coordinate "
+    "head establish pioneer champion orchestrate initiate launch supervise train coach "
+    "guide define redesign modernize transform".split()))
+# Verbs of a minor part in the work. When the own source uses one, any other
+# active verb ("migrated" for "assisted with the migration") is an upgrade.
+WEAK_ACTIONS = frozenset(canonical(w) for w in (
+    "contributed helped assisted supported participated reviewed shadowed".split()))
+# Verbs that say the same thing: rewording "cut latency" as "reduced latency" is fine.
+ACTION_SYNONYMS = {
+    canonical(word): canonical(group.split()[0])
+    for group in (
+        "reduce cut lower decrease shorten minimize",
+        "improve enhance boost strengthen",
+        "increase raise grow expand",
+        "write author",
+        "migrate move port",
+        "automate script",
+        "fix resolve",
+    )
+    for word in group.split()
+}
+SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+")
+
+def action_key(word: str) -> str:
+    key = canonical(word)
+    return ACTION_SYNONYMS.get(key, key)
+
+def looks_like_action(word: str, present: bool) -> bool:
+    word = word.lower()
+    if word in NOT_ACTIONS or "-" in word or "'" in word:
+        return False
+    return (word in IRREGULAR_PAST or (word.endswith("ed") and len(word) >= 5)
+            or (present and word in PRESENT_ACTIONS))
+
+def action_verbs(sentence: str) -> list[str]:
+    """The verbs of a sentence's main clauses: the first word of a resume bullet,
+    the verb after "I" or "we", and verbs joined to them by "and"."""
+    words = re.findall(r"[A-Za-z][A-Za-z'-]*", sentence.replace("’", "'"))
+    lowered = [w.lower() for w in words]
+    starts = [0] + [i + 1 for i, w in enumerate(lowered) if w in ("i", "we", "i've", "we've")]
+    found: list[int] = []
+    for start in starts:
+        i = start
+        while i < len(words) and lowered[i] in SUBJECT_FILLER:
+            i += 1
+        if i < len(words) and i not in found and looks_like_action(words[i], present=True):
+            found.append(i)
+    if found:
+        # "designed and built", "built the API and automated deployments"
+        for i in range(found[0] + 1, len(words) - 1):
+            if lowered[i] == "and":
+                j = i + 1
+                while j < len(words) - 1 and lowered[j] in SUBJECT_FILLER:
+                    j += 1
+                if j not in found and looks_like_action(words[j], present=False):
+                    found.append(j)
+    return [words[i] for i in sorted(found)]
+
+def source_actions(text: str) -> set[str]:
+    """Action keys of the verbs a source uses: the verbs of its main clauses and
+    every past-tense word. Nouns do not count, so "contributed to the design"
+    does not support "designed"."""
+    keys = set()
+    for unit in resume_lines(text or ""):
+        for sentence in SENTENCE_RE.split(unit):
+            keys |= {action_key(v) for v in action_verbs(sentence)}
+    keys |= {action_key(w) for w in re.findall(r"[A-Za-z][A-Za-z'-]*", text or "")
+             if looks_like_action(w, present=False)}
+    return keys
+
+def unsupported_actions(text: str, cited_texts: list[str], resume_text: str,
+                        all_sources: str,
+                        ignore_keys: frozenset[str] | set[str] = frozenset()) -> list[str]:
+    """Main-clause verbs that upgrade what the statement's own source says.
+
+    The own source of each sentence is the resume line it most likely rewrites (see
+    best_resume_line) plus the cited records that share at least two specific words
+    with it. A verb is reported when the own source does not use it and either it
+    claims design, ownership or leadership (STRONG_ACTIONS) or the own source
+    describes a minor part (WEAK_ACTIONS). So "I designed workflows for agent
+    orchestration" is reported when the line about orchestration says "built", even
+    if the resume says "designed" about other work.
+
+    When no own source is found, strong verbs are compared with all cited records,
+    or with every source when none is cited, and the minor-part rule is not applied:
+    a weak verb somewhere else says nothing about this statement."""
+    missing = set()
+    for sentence in SENTENCE_RE.split(text or ""):
+        verbs = action_verbs(sentence)
+        if not verbs:
+            continue
+        wanted = specific_keys(sentence)
+        line = best_resume_line(sentence, resume_text)
+        own = [t for t in cited_texts if len(wanted & specific_keys(t)) >= 2]
+        own_text = " ".join(own + ([line] if line else []))
+        own_keys = source_actions(own_text)
+        minor_part = bool({canonical(w) for w in own_keys} & WEAK_ACTIONS)
+        if not own_text:
+            own_keys = source_actions(" ".join(cited_texts) or all_sources)
+        for verb in verbs:
+            key = canonical(verb)
+            if (key in NEUTRAL_ACTIONS or key in ignore_keys
+                    or action_key(verb) in own_keys):
+                continue
+            if key in STRONG_ACTIONS or minor_part:
+                missing.add(verb.lower())
+    return sorted(missing)
+
 def check_claim(text: str, cited_ids: list[int], job_description: str, resume_text: str,
                 evidence_by_id: dict[int, dict], check_mixing: bool = True,
                 ignore_keys: frozenset[str] | set[str] = frozenset()) -> dict:
@@ -323,6 +458,8 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
       statement's own (see mixed_source_terms)
     - unsupported_outcomes: words in an added outcome clause (", ensuring data
       accuracy") that no source contains; outcome_clauses holds the clauses
+    - unsupported_actions: main-clause verbs ("coordinated", "designed") that the
+      statement's own source does not use (see unsupported_actions)
 
     ignore_keys are canonical keys never reported as unsupported job terms (used for
     cover-letter phrasing such as "join" or "opportunity").
@@ -346,6 +483,11 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
     # Words already reported as job terms are not repeated as outcomes.
     outcome_words, outcome_clauses = unsupported_outcomes(
         text, source_keys, set(ignore_keys) | {canonical(w) for w in unsupported_terms})
+    actions = unsupported_actions(
+        text, [evidence_source_text(evidence_by_id[i]) for i in valid_ids],
+        resume_text, all_sources,
+        set(ignore_keys) | {canonical(w) for w in unsupported_terms}
+        | {canonical(w) for w in outcome_words})
     result = {
         "invalid_evidence_ids": [i for i in cited_ids if i not in evidence_by_id],
         "unsupported_numbers": sorted(numbers(text) - numbers(resume_text + " " + cited_text)),
@@ -356,13 +498,15 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
         ),
         "unsupported_outcomes": outcome_words,
         "outcome_clauses": outcome_clauses,
+        "unsupported_actions": actions,
     }
     result["needs_review"] = any(result.values())
     return result
 
 # Flags the user may confirm as accurate. Unsupported numbers and invalid evidence
 # ids are not acceptable: they need a fix in the sources or the bullet.
-ACCEPTABLE_KINDS = ("unsupported_job_terms", "mixed_source_terms", "unsupported_outcomes")
+ACCEPTABLE_KINDS = ("unsupported_job_terms", "mixed_source_terms", "unsupported_outcomes",
+                    "unsupported_actions")
 FLAG_KINDS = ("invalid_evidence_ids", "unsupported_numbers") + ACCEPTABLE_KINDS
 
 def apply_accepted(validation: dict, accepted: dict[str, set[str]] | None) -> dict:
