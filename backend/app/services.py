@@ -309,6 +309,141 @@ def unsupported_outcomes(text: str, source_keys: set[str],
             clauses.append(clause)
     return sorted(words), clauses
 
+# Main-clause actions: "Coordinated the transition", "I designed workflows for ...",
+# "I have led", "built and deployed". A model upgrades the verb of a claim ("helped
+# with" becomes "coordinated") with common words that the job-term check misses, so
+# each action verb is compared with the statement's own source.
+IRREGULAR_PAST = frozenset(
+    "led built ran wrote drove made took oversaw grew won began taught brought held "
+    "kept sold found rebuilt rewrote set spun".split())
+# Present-tense verbs that claim scope: "I lead", "Own the pipeline".
+PRESENT_ACTIONS = frozenset(
+    "lead own manage architect design drive oversee spearhead mentor coordinate "
+    "direct build develop".split())
+# Words between the subject and its verb: "I have also led", "I've recently built".
+SUBJECT_FILLER = frozenset(
+    "also have had has then successfully recently previously directly personally "
+    "independently further later often".split())
+# Words ending in -ed that are rarely the verb of a claim.
+NOT_ACTIONS = frozenset(
+    "need speed seed feed based related embedded advanced distributed detailed "
+    "experienced skilled dedicated varied limited interested excited red bed".split())
+# Verbs that claim no more than the source can: never an embellishment.
+NEUTRAL_ACTIONS = frozenset(canonical(w) for w in (
+    "worked contributed helped supported assisted participated collaborated gained "
+    "learned applied used completed joined served started focused".split()))
+# Verbs that claim design, ownership or leadership. One of these must come from
+# the statement's own source; rewording "wrote" as "developed" is fine, but
+# "contributed to" as "coordinated" or "designed" is not.
+STRONG_ACTIONS = frozenset(canonical(w) for w in (
+    "lead own manage architect design spearhead direct oversee mentor drive coordinate "
+    "head establish pioneer champion orchestrate initiate launch supervise train coach "
+    "guide define redesign modernize transform".split()))
+# Verbs of a minor part in the work. When the own source uses one, any other
+# active verb ("migrated" for "assisted with the migration") is an upgrade.
+WEAK_ACTIONS = frozenset(canonical(w) for w in (
+    "contributed helped assisted supported participated reviewed shadowed".split()))
+# Verbs that say the same thing: rewording "cut latency" as "reduced latency" is fine.
+ACTION_SYNONYMS = {
+    canonical(word): canonical(group.split()[0])
+    for group in (
+        "reduce cut lower decrease shorten minimize",
+        "improve enhance boost strengthen",
+        "increase raise grow expand",
+        "write author",
+        "migrate move port",
+        "automate script",
+        "fix resolve",
+    )
+    for word in group.split()
+}
+SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+")
+
+def action_key(word: str) -> str:
+    key = canonical(word)
+    return ACTION_SYNONYMS.get(key, key)
+
+def looks_like_action(word: str, present: bool) -> bool:
+    word = word.lower()
+    if word in NOT_ACTIONS or "-" in word or "'" in word:
+        return False
+    return (word in IRREGULAR_PAST or (word.endswith("ed") and len(word) >= 5)
+            or (present and word in PRESENT_ACTIONS))
+
+def action_verbs(sentence: str) -> list[str]:
+    """The verbs of a sentence's main clauses: the first word of a resume bullet,
+    the verb after "I" or "we", and verbs joined to them by "and"."""
+    words = re.findall(r"[A-Za-z][A-Za-z'-]*", sentence.replace("’", "'"))
+    lowered = [w.lower() for w in words]
+    starts = [0] + [i + 1 for i, w in enumerate(lowered) if w in ("i", "we", "i've", "we've")]
+    found: list[int] = []
+    for start in starts:
+        i = start
+        while i < len(words) and lowered[i] in SUBJECT_FILLER:
+            i += 1
+        if i < len(words) and i not in found and looks_like_action(words[i], present=True):
+            found.append(i)
+    if found:
+        # "designed and built", "built the API and automated deployments"
+        for i in range(found[0] + 1, len(words) - 1):
+            if lowered[i] == "and":
+                j = i + 1
+                while j < len(words) - 1 and lowered[j] in SUBJECT_FILLER:
+                    j += 1
+                if j not in found and looks_like_action(words[j], present=False):
+                    found.append(j)
+    return [words[i] for i in sorted(found)]
+
+def source_actions(text: str) -> set[str]:
+    """Action keys of the verbs a source uses: the verbs of its main clauses and
+    every past-tense word. Nouns do not count, so "contributed to the design"
+    does not support "designed"."""
+    keys = set()
+    for unit in resume_lines(text or ""):
+        for sentence in SENTENCE_RE.split(unit):
+            keys |= {action_key(v) for v in action_verbs(sentence)}
+    keys |= {action_key(w) for w in re.findall(r"[A-Za-z][A-Za-z'-]*", text or "")
+             if looks_like_action(w, present=False)}
+    return keys
+
+def unsupported_actions(text: str, cited_texts: list[str], resume_text: str,
+                        all_sources: str,
+                        ignore_keys: frozenset[str] | set[str] = frozenset()) -> list[str]:
+    """Main-clause verbs that upgrade what the statement's own source says.
+
+    The own source of each sentence is the resume line it most likely rewrites (see
+    best_resume_line) plus the cited records that share at least two specific words
+    with it. A verb is reported when the own source does not use it and either it
+    claims design, ownership or leadership (STRONG_ACTIONS) or the own source
+    describes a minor part (WEAK_ACTIONS). So "I designed workflows for agent
+    orchestration" is reported when the line about orchestration says "built", even
+    if the resume says "designed" about other work.
+
+    When no own source is found, strong verbs are compared with all cited records,
+    or with every source when none is cited, and the minor-part rule is not applied:
+    a weak verb somewhere else says nothing about this statement."""
+    missing = set()
+    for sentence in SENTENCE_RE.split(text or ""):
+        verbs = action_verbs(sentence)
+        if not verbs:
+            continue
+        wanted = specific_keys(sentence)
+        line = best_resume_line(sentence, resume_text)
+        own = [t for t in cited_texts if len(wanted & specific_keys(t)) >= 2]
+        own_text = " ".join(own + ([line] if line else []))
+        own_keys = source_actions(own_text)
+        minor_part = bool({canonical(w) for w in own_keys} & WEAK_ACTIONS)
+        if not own_text:
+            own_keys = source_actions(" ".join(cited_texts) or all_sources)
+        for verb in verbs:
+            key = canonical(verb)
+            if (key in NEUTRAL_ACTIONS or key in ignore_keys
+                    or action_key(verb) in own_keys):
+                continue
+            if key in STRONG_ACTIONS or minor_part:
+                missing.add(verb.lower())
+    return sorted(missing)
+
 def check_claim(text: str, cited_ids: list[int], job_description: str, resume_text: str,
                 evidence_by_id: dict[int, dict], check_mixing: bool = True,
                 ignore_keys: frozenset[str] | set[str] = frozenset()) -> dict:
@@ -323,6 +458,8 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
       statement's own (see mixed_source_terms)
     - unsupported_outcomes: words in an added outcome clause (", ensuring data
       accuracy") that no source contains; outcome_clauses holds the clauses
+    - unsupported_actions: main-clause verbs ("coordinated", "designed") that the
+      statement's own source does not use (see unsupported_actions)
 
     ignore_keys are canonical keys never reported as unsupported job terms (used for
     cover-letter phrasing such as "join" or "opportunity").
@@ -346,6 +483,11 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
     # Words already reported as job terms are not repeated as outcomes.
     outcome_words, outcome_clauses = unsupported_outcomes(
         text, source_keys, set(ignore_keys) | {canonical(w) for w in unsupported_terms})
+    actions = unsupported_actions(
+        text, [evidence_source_text(evidence_by_id[i]) for i in valid_ids],
+        resume_text, all_sources,
+        set(ignore_keys) | {canonical(w) for w in unsupported_terms}
+        | {canonical(w) for w in outcome_words})
     result = {
         "invalid_evidence_ids": [i for i in cited_ids if i not in evidence_by_id],
         "unsupported_numbers": sorted(numbers(text) - numbers(resume_text + " " + cited_text)),
@@ -356,13 +498,15 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
         ),
         "unsupported_outcomes": outcome_words,
         "outcome_clauses": outcome_clauses,
+        "unsupported_actions": actions,
     }
     result["needs_review"] = any(result.values())
     return result
 
 # Flags the user may confirm as accurate. Unsupported numbers and invalid evidence
 # ids are not acceptable: they need a fix in the sources or the bullet.
-ACCEPTABLE_KINDS = ("unsupported_job_terms", "mixed_source_terms", "unsupported_outcomes")
+ACCEPTABLE_KINDS = ("unsupported_job_terms", "mixed_source_terms", "unsupported_outcomes",
+                    "unsupported_actions")
 FLAG_KINDS = ("invalid_evidence_ids", "unsupported_numbers") + ACCEPTABLE_KINDS
 
 def apply_accepted(validation: dict, accepted: dict[str, set[str]] | None) -> dict:
@@ -510,21 +654,42 @@ LETTER_RULES = """\
    "ensuring reliability", "improving efficiency" or "demonstrating my ability to ...".
    State what was done and the result the source gives, and stop there."""
 
+# The length the letter prompt asks for, in words, and the length below which a
+# letter is expanded once from source facts it does not use yet.
+LETTER_MIN_WORDS, LETTER_MAX_WORDS = 250, 350
+LETTER_EXPAND_BELOW = 200
+
+def letter_sources(evidence: list[dict]) -> tuple[str, str]:
+    """The evidence block and the evidence-id rule for a letter prompt."""
+    if evidence:
+        valid_ids = ", ".join(str(item["id"]) for item in evidence)
+        return ("\n".join(format_evidence(item) for item in evidence),
+                f"The only valid evidence ids are: {valid_ids}. Never cite any other id.")
+    return ("(No separate evidence records)",
+            "There are no evidence records, so evidence_ids must always be [].")
+
+def parse_letter(raw: str) -> dict:
+    try:
+        data = json.loads(raw)
+        if not isinstance(data.get("paragraphs"), list) or not data["paragraphs"]:
+            raise ValueError("paragraphs must be a non-empty array")
+    except (json.JSONDecodeError, ValueError, TypeError, AttributeError) as exc:
+        raise RuntimeError(f"Invalid cover letter JSON: {raw}") from exc
+    return {"paragraphs": data["paragraphs"], "gaps": data.get("gaps") or []}
+
 def write_cover_letter(job_description: str, job_title: str, company: str,
                        resume_text: str, evidence: list[dict],
-                       accepted: dict[str, set[str]] | None = None) -> dict:
+                       accepted: dict[str, set[str]] | None = None,
+                       expand: bool | None = None) -> dict:
     """Draft a cover letter body from the resume and verified evidence records.
 
     Returns paragraphs (each with evidence_ids and a validation) and gaps. The
-    greeting, closing and contact details are added at export.
+    greeting, closing and contact details are added at export. Models often write
+    much less than asked; a letter under LETTER_EXPAND_BELOW words is expanded once
+    from unused source facts (see expand_cover_letter) unless expand is False
+    (default: settings.letter_expand).
     """
-    if evidence:
-        evidence_block = "\n".join(format_evidence(item) for item in evidence)
-        valid_ids = ", ".join(str(item["id"]) for item in evidence)
-        id_rule = f"The only valid evidence ids are: {valid_ids}. Never cite any other id."
-    else:
-        evidence_block = "(No separate evidence records)"
-        id_rule = "There are no evidence records, so evidence_ids must always be []."
+    evidence_block, id_rule = letter_sources(evidence)
     target = " at ".join(part for part in (job_title.strip(), company.strip()) if part)
     prompt = f"""
 Write the body of a cover letter for the role{f" of {target}" if target else ""}.
@@ -532,7 +697,7 @@ Use only facts explicitly present in the source resume or evidence. Say what the
 company does only as the job description states it; do not invent reasons, products
 or values. Each evidence record starts with an id such as [E12]. {id_rule}
 
-Write 3 or 4 short paragraphs, 250 to 350 words in total, in the first person:
+Write 3 or 4 short paragraphs, {LETTER_MIN_WORDS} to {LETTER_MAX_WORDS} words in total, in the first person:
 an opening that names the role, one or two paragraphs that connect specific source
 facts to the job's main requirements, and a short closing. No greeting, sign-off,
 name or contact details: they are added later.
@@ -555,15 +720,88 @@ EXPERIENCE EVIDENCE:
 {evidence_block}
 """
     raw = generate(prompt, json_mode=True, model=settings.model_for("tailor"))
+    letter = validate_letter(parse_letter(raw), job_description, job_title, company,
+                             resume_text, evidence, accepted)
+    if (settings.letter_expand if expand is None else expand) and \
+            letter["length"]["words"] < LETTER_EXPAND_BELOW:
+        letter = expand_cover_letter(letter, job_description, job_title, company,
+                                     resume_text, evidence, accepted)
+    return letter
+
+def letter_words(letter: dict) -> int:
+    return sum(len(str(p.get("text", "")).split()) for p in letter.get("paragraphs", []))
+
+def unused_source_facts(letter: dict, resume_text: str, evidence: list[dict]) -> list[str]:
+    """Resume lines and evidence records the letter does not draw on yet: those
+    sharing fewer than two specific words with it. Headings, contact lines and
+    lines under five words are left out, and so are cited records."""
+    used = specific_keys(" ".join(str(p.get("text", "")) for p in letter.get("paragraphs", [])))
+    cited = {i for p in letter.get("paragraphs", []) for i in parse_evidence_ids(p.get("evidence_ids"))}
+    facts = []
+    for line in resume_lines(resume_text):
+        if (is_heading(line) or len(line.split()) < 5 or "@" in line
+                or len(specific_keys(line) & used) >= 2):
+            continue
+        facts.append(f"[resume] {line}")
+    for item in evidence:
+        # Only the details count: the company or role named in the letter is no fact used.
+        if item["id"] not in cited and len(specific_keys(item["content"]) & used) < 2:
+            facts.append(format_evidence(item))
+    return facts
+
+def expand_cover_letter(letter: dict, job_description: str, job_title: str, company: str,
+                        resume_text: str, evidence: list[dict],
+                        accepted: dict[str, set[str]] | None = None) -> dict:
+    """Lengthen a short letter with one more request that adds source facts the
+    letter does not use yet, under the same rules. The result is checked like any
+    letter. If the request fails, there are no unused facts, or the result is not
+    longer, the original letter is returned. letter["length"] records the outcome."""
+    before = letter_words(letter)
+    facts = unused_source_facts(letter, resume_text, evidence)
+    if not facts:
+        letter["length"]["expand_note"] = "No unused source facts to add."
+        return letter
+    current = json.dumps({
+        "paragraphs": [{"text": p.get("text", ""), "evidence_ids": p.get("evidence_ids", [])}
+                       for p in letter.get("paragraphs", [])],
+        "gaps": letter.get("gaps", []),
+    }, indent=1)
+    _, id_rule = letter_sources(evidence)
+    prompt = f"""
+This cover letter body has {before} words; it should have {LETTER_MIN_WORDS} to
+{LETTER_MAX_WORDS}. Lengthen it by adding one or two paragraphs, or sentences to the
+middle paragraphs, built only from the UNUSED SOURCE FACTS below: pick those most
+relevant to the job. Keep the existing paragraphs, their facts and their order; do not
+make an existing claim bigger. Do not repeat a fact the letter already states. Do not
+pad with general statements about yourself or the company. {id_rule}
+
+Rules for every paragraph:
+{LETTER_RULES}
+
+Return the whole letter as JSON with paragraphs (array of objects with text and
+evidence_ids) and gaps, in the same form as the current letter.
+
+CURRENT LETTER:
+{current}
+
+JOB DESCRIPTION:
+{job_description}
+
+UNUSED SOURCE FACTS:
+{chr(10).join(facts)}
+"""
     try:
-        data = json.loads(raw)
-        if not isinstance(data.get("paragraphs"), list) or not data["paragraphs"]:
-            raise ValueError("paragraphs must be a non-empty array")
-    except (json.JSONDecodeError, ValueError, TypeError, AttributeError) as exc:
-        raise RuntimeError(f"Invalid cover letter JSON: {raw}") from exc
-    letter = {"paragraphs": data["paragraphs"], "gaps": data.get("gaps") or []}
-    return validate_letter(letter, job_description, job_title, company, resume_text,
-                           evidence, accepted)
+        raw = generate(prompt, json_mode=True, model=settings.model_for("tailor"))
+        longer = validate_letter(parse_letter(raw), job_description, job_title, company,
+                                 resume_text, evidence, accepted)
+    except RuntimeError as exc:
+        letter["length"]["expand_note"] = f"Could not lengthen the letter: {str(exc)[:200]}"
+        return letter
+    if longer["length"]["words"] <= before:
+        letter["length"]["expand_note"] = "The lengthened letter was not longer; kept the original."
+        return letter
+    longer["length"]["expanded_from"] = before
+    return longer
 
 def validate_letter(letter: dict, job_description: str, job_title: str, company: str,
                     resume_text: str, evidence: list[dict],
@@ -596,5 +834,12 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
     letter["validation_summary"] = {
         "paragraphs": len(paragraphs),
         "paragraphs_needing_review": sum(p["validation"]["needs_review"] for p in paragraphs),
+    }
+    words = letter_words(letter)
+    letter["length"] = {
+        **{k: v for k, v in (letter.get("length") or {}).items()
+           if k in ("expanded_from", "expand_note")},
+        "words": words, "min": LETTER_MIN_WORDS, "max": LETTER_MAX_WORDS,
+        "short": words < LETTER_MIN_WORDS, "long": words > LETTER_MAX_WORDS,
     }
     return letter

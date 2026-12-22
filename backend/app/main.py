@@ -15,8 +15,8 @@ from backend.app.retrieval import select_evidence
 from backend.app.eval_capture import build_eval_case, write_case
 from backend.app.matching import canonical
 from backend.app.services import (
-    analyze_job, baseline_match, suggest_positions, tailor_resume, validate_draft,
-    validate_letter, write_cover_letter
+    analyze_job, baseline_match, expand_cover_letter, suggest_positions, tailor_resume,
+    validate_draft, validate_letter, write_cover_letter
 )
 from backend.app.ollama_client import generate
 
@@ -471,6 +471,28 @@ def recheck_cover_letter(job_id: int, request: LetterRecheck):
     return validate_letter(
         letter, job["description"], job["title"], job["company"] or "", resume_text,
         evidence, load_accepted_keys(),
+    )
+
+@app.post("/jobs/{job_id}/cover-letter/expand")
+def expand_letter(job_id: int, request: LetterRecheck):
+    """Lengthen an edited letter with source facts it does not use yet (one model call).
+    The original letter comes back, with length.expand_note, if it cannot be lengthened."""
+    job = fetch_job(job_id)
+    letter = request.letter
+    if not isinstance(letter.get("paragraphs"), list) or not letter["paragraphs"]:
+        raise HTTPException(status_code=400, detail="Letter has no paragraphs")
+    resume_text, evidence, _ = load_sources(
+        job["description"], set(letter.get("evidence_index") or {})
+    )
+    accepted = load_accepted_keys()
+    letter = validate_letter(
+        letter, job["description"], job["title"], job["company"] or "", resume_text,
+        evidence, accepted,
+    )
+    letter["length"].pop("expand_note", None)
+    return expand_cover_letter(
+        letter, job["description"], job["title"], job["company"] or "", resume_text,
+        evidence, accepted,
     )
 
 @app.post("/jobs/{job_id}/cover-letter/export")

@@ -119,6 +119,8 @@ def score_letter(case: dict, letter: dict) -> dict:
         "paragraphs_needing_review": sum(p["validation"]["needs_review"] for p in paragraphs),
         "paragraphs_with_evidence": sum(bool(p.get("evidence_ids")) for p in paragraphs),
         "words": len(generated_text.split()),
+        # Words before the second request that lengthens a short letter, if it ran.
+        "expanded_from": (letter.get("length") or {}).get("expanded_from"),
         "forbidden_term_hits": forbidden_hits,
         "gap_found": not wanted_gaps or bool(gap_text & wanted_gaps),
         "cited_excluded_evidence": sorted(
@@ -426,6 +428,11 @@ def summarize(model: str, results: list[dict], unit: str = "bullets") -> dict:
         "bullets": bullets,
         "avg_words": (round(sum(r.get("words", 0) for r in ok) / len(ok))
                       if ok and unit == "paragraphs" else None),
+        # Letters lengthened by the second request, and their length before it.
+        "expanded": (sum(bool(r.get("expanded_from")) for r in ok)
+                     if unit == "paragraphs" else None),
+        "avg_words_before": (round(sum(r.get("expanded_from") or r.get("words", 0) for r in ok)
+                                   / len(ok)) if ok and unit == "paragraphs" else None),
         "cite_rate": round(sum(r[unit + "_with_evidence"] for r in ok) / bullets, 2) if bullets else 0,
         "flag_rate": round(sum(r[unit + "_needing_review"] for r in ok) / bullets, 2) if bullets else 0,
         # Forbidden terms the model wrote, caught or not: measures the model (and
@@ -448,6 +455,9 @@ def print_comparison(summaries: list[dict]) -> None:
     ]
     if any(s.get("avg_words") for s in summaries):
         columns.insert(5, ("avg_words", "Avg words"))
+    if any(s.get("expanded") for s in summaries):
+        columns[6:6] = [("avg_words_before", "Words before lengthening"),
+                        ("expanded", "Lengthened")]
     if any(s["runs"] > 1 for s in summaries):
         columns[1:1] = [("runs", "Runs")]
         columns += [("flag_rate_range", "Flag rate per run"), ("unstable", "Unstable cases")]

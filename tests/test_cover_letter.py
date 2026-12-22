@@ -184,3 +184,125 @@ def test_export_without_contact_or_text(client):
     assert "Jordan Lee" not in lines and "Body." in lines
     empty = client.post(f"/jobs/{job_id}/cover-letter/export", json={"paragraphs": [" "]})
     assert empty.status_code == 400
+
+
+LONG_RESUME = RESUME + """
+- Added response caching to the orders API, reducing p95 latency from 800 ms to 250 ms.
+- Maintained CI/CD pipelines with GitHub Actions for 15 repositories."""
+SHORT_LETTER = {"paragraphs": [
+    {"text": "I am applying for the Staff Payments Engineer role at Contoso Pay.",
+     "evidence_ids": []},
+    {"text": "At Fabrikam I contributed to the migration of the payments service from "
+             "Java to Go.", "evidence_ids": []},
+], "gaps": ["Kafka"]}
+CACHING = ("I also added response caching to the orders API, reducing p95 latency from "
+           "800 ms to 250 ms, and maintained CI/CD pipelines with GitHub Actions for 15 "
+           "repositories. ")
+
+
+def longer_letter(repeat=6):
+    letter = json.loads(json.dumps(SHORT_LETTER))
+    letter["paragraphs"].insert(2, {"text": CACHING * repeat, "evidence_ids": []})
+    return letter
+
+
+def sequence(monkeypatch, *responses):
+    """Make generate return the responses in order and record the prompts."""
+    prompts, queue = [], list(responses)
+
+    def fake(prompt, json_mode=False, model=None):
+        prompts.append(prompt)
+        item = queue.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return json.dumps(item)
+
+    monkeypatch.setattr(services, "generate", fake)
+    return prompts
+
+
+def write(expand=None):
+    return services.write_cover_letter(JOB, JOB_TITLE, COMPANY, LONG_RESUME, [], expand=expand)
+
+
+def test_letter_reports_its_length():
+    letter = check()
+    words = sum(len(p["text"].split()) for p in LETTER["paragraphs"])
+    assert letter["length"] == {"words": words, "min": 250, "max": 350,
+                                "short": True, "long": False}
+
+
+def test_unused_source_facts_leave_out_used_lines_and_cited_records():
+    facts = services.unused_source_facts(SHORT_LETTER, LONG_RESUME, EVIDENCE)
+    assert any("response caching" in f for f in facts)
+    assert any("GitHub Actions" in f for f in facts)
+    assert not any("migration of the payments service" in f for f in facts)
+    assert any(f.startswith("[E3]") for f in facts)
+    cited = {**SHORT_LETTER, "paragraphs": SHORT_LETTER["paragraphs"] + [
+        {"text": "I wrote tests.", "evidence_ids": [3]}]}
+    assert not any(f.startswith("[E3]") for f in
+                   services.unused_source_facts(cited, LONG_RESUME, EVIDENCE))
+
+
+def test_short_letter_is_lengthened_with_unused_facts(monkeypatch):
+    prompts = sequence(monkeypatch, SHORT_LETTER, longer_letter())
+    letter = write()
+    assert len(prompts) == 2
+    assert "UNUSED SOURCE FACTS" in prompts[1] and "response caching" in prompts[1]
+    assert "Keep the strength of each source verb" in prompts[1]
+    before = sum(len(p["text"].split()) for p in SHORT_LETTER["paragraphs"])
+    assert letter["length"]["expanded_from"] == before
+    assert letter["length"]["words"] > before and len(letter["paragraphs"]) == 3
+    # The added paragraph is checked like the rest.
+    assert all("validation" in p for p in letter["paragraphs"])
+
+
+def test_lengthened_letter_with_new_claims_is_flagged(monkeypatch):
+    bigger = longer_letter()
+    bigger["paragraphs"][2]["text"] += "I led the Kafka rollout for 40 engineers."
+    sequence(monkeypatch, SHORT_LETTER, bigger)
+    validation = write()["paragraphs"][2]["validation"]
+    assert validation["needs_review"] and "kafka" in validation["unsupported_job_terms"]
+
+
+def test_original_letter_is_kept_when_lengthening_fails_or_is_not_longer(monkeypatch):
+    sequence(monkeypatch, SHORT_LETTER, RuntimeError("Ollama timed out"))
+    letter = write()
+    assert len(letter["paragraphs"]) == 2 and "expanded_from" not in letter["length"]
+    assert "Ollama timed out" in letter["length"]["expand_note"]
+    sequence(monkeypatch, SHORT_LETTER, {"paragraphs": SHORT_LETTER["paragraphs"][:1]})
+    letter = write()
+    assert len(letter["paragraphs"]) == 2
+    assert "not longer" in letter["length"]["expand_note"]
+    sequence(monkeypatch, SHORT_LETTER, "not json")
+    assert len(write()["paragraphs"]) == 2
+
+
+def test_no_second_request_when_disabled_long_enough_or_nothing_unused(monkeypatch):
+    prompts = sequence(monkeypatch, SHORT_LETTER)
+    assert write(expand=False)["length"]["short"] and len(prompts) == 1
+    monkeypatch.setattr(config.settings, "letter_expand", False)
+    prompts = sequence(monkeypatch, SHORT_LETTER)
+    write()
+    assert len(prompts) == 1
+    monkeypatch.setattr(config.settings, "letter_expand", True)
+    prompts = sequence(monkeypatch, longer_letter(repeat=8))
+    assert write()["length"]["words"] >= services.LETTER_EXPAND_BELOW and len(prompts) == 1
+    prompts = sequence(monkeypatch, SHORT_LETTER)
+    used_only = "- Contributed to the migration of the payments service from Java to Go."
+    letter = services.write_cover_letter(JOB, JOB_TITLE, COMPANY, used_only, [])
+    assert len(prompts) == 1 and letter["length"]["expand_note"].startswith("No unused")
+
+
+def test_expand_endpoint_lengthens_an_edited_letter(client, monkeypatch):
+    client.post("/resume/upload", files={"file": ("r.txt", LONG_RESUME.encode(), "text/plain")})
+    job_id = create_job(client)
+    edited = json.loads(json.dumps(SHORT_LETTER))
+    edited["paragraphs"][1]["text"] += " I enjoyed it."
+    prompts = sequence(monkeypatch, longer_letter())
+    letter = client.post(f"/jobs/{job_id}/cover-letter/expand", json={"letter": edited}).json()
+    assert len(prompts) == 1 and "I enjoyed it." in prompts[0]
+    assert letter["length"]["expanded_from"] == sum(
+        len(p["text"].split()) for p in edited["paragraphs"])
+    assert client.post(f"/jobs/{job_id}/cover-letter/expand",
+                       json={"letter": {"paragraphs": []}}).status_code == 400

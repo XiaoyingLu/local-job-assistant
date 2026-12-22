@@ -279,3 +279,76 @@ def test_resume_lines_keep_unmarked_lines_without_periods_apart():
     assert lines[-2:] == ["Built Kafka pipelines for billing",
                           "Led migration of 40 services to Kubernetes"]
     assert "40" in mixed_source_terms("Built Kafka pipelines for 40 services", [], resume, {})
+
+
+MIGRATION_RESUME = (
+    "Software Engineer, Fabrikam (2021 - Present)\n"
+    "- Contributed to the migration of the payments service from Java to Go.\n"
+    "- Wrote Go integration tests covering 120 checkout API endpoints.\n"
+    "- Designed the billing dashboard in React.\n"
+    "- Migrated nightly batch jobs to Airflow, cutting failures by 35%.")
+
+
+def test_action_verbs_finds_main_clause_verbs():
+    from backend.app.services import action_verbs
+    assert action_verbs("Coordinated the migration of the payments service") == ["Coordinated"]
+    assert action_verbs("At Fabrikam, I have also led the transition to Go") == ["led"]
+    assert action_verbs("I’ve designed and built the API.") == ["designed", "built"]
+    assert action_verbs("I am excited to apply for this role") == []
+    assert action_verbs("Results-oriented engineer with distributed systems skills") == []
+
+
+def test_main_clause_embellishment_is_flagged():
+    job = "Staff engineer for Go service migrations"
+    result = check_claim("I coordinated the migration of the payments service to Go.",
+                         [], job, MIGRATION_RESUME, {})
+    assert result["unsupported_actions"] == ["coordinated"]
+    assert result["needs_review"] is True
+    # Any active verb upgrades "contributed to": the source describes a minor part.
+    migrated = check_claim("Migrated the payments service from Java to Go.",
+                           [], job, MIGRATION_RESUME, {})
+    assert migrated["unsupported_actions"] == ["migrated"]
+
+
+def test_strong_verb_used_elsewhere_in_the_resume_is_still_flagged():
+    # "Designed" is in the resume, but about the dashboard, not the tests.
+    result = check_claim("Designed Go integration tests covering 120 checkout API endpoints.",
+                         [], "Go engineer", MIGRATION_RESUME, {})
+    assert result["unsupported_actions"] == ["designed"]
+
+
+def test_plain_rewording_of_the_source_verb_is_not_flagged():
+    job = "Go engineer"
+    for text in ("Developed Go integration tests covering 120 checkout API endpoints.",
+                 "Implemented Go integration tests for 120 checkout API endpoints.",
+                 "Moved nightly batch jobs to Airflow, reducing failures by 35%.",
+                 "Contributed to migrating the payments service from Java to Go.",
+                 "Designed the billing dashboard in React."):
+        assert check_claim(text, [], job, MIGRATION_RESUME, {})["unsupported_actions"] == [], text
+
+
+def test_strong_verb_from_the_cited_record_is_not_flagged():
+    evidence = {7: {"id": 7, "company": "Fabrikam", "project": "Payments", "role": "Engineer",
+                    "category": "Backend", "skills": ["Go"], "start_date": "2023",
+                    "end_date": "2024", "evidence_note": "",
+                    "content": "Led the cutover of the payments service from Java to Go."}}
+    result = check_claim("Led the payments service cutover from Java to Go.", [7],
+                         "Go engineer", MIGRATION_RESUME, evidence)
+    assert result["unsupported_actions"] == []
+
+
+def test_confirmed_action_is_not_flagged_again():
+    from backend.app.services import apply_accepted
+    from backend.app.matching import canonical
+    result = check_claim("I coordinated the migration of the payments service to Go.",
+                         [], "Go engineer", MIGRATION_RESUME, {})
+    result = apply_accepted(result, {"unsupported_actions": {canonical("coordinated")}})
+    assert result["unsupported_actions"] == [] and result["needs_review"] is False
+    assert result["accepted_terms"] == ["coordinated"]
+
+
+def test_noun_in_the_source_does_not_support_the_verb():
+    resume = "- Contributed to the design of the billing dashboard in React."
+    result = check_claim("Designed the billing dashboard in React.", [], "Frontend engineer",
+                         resume, {})
+    assert result["unsupported_actions"] == ["designed"]
