@@ -41,6 +41,13 @@ def init_db():
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS experience_embeddings (
+            item_id INTEGER NOT NULL REFERENCES experience_items(id) ON DELETE CASCADE,
+            model TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            vector TEXT NOT NULL,
+            PRIMARY KEY (item_id, model)
+        );
         """)
         # Upgrade databases created by earlier versions without losing existing evidence.
         existing = {

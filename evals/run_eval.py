@@ -1,0 +1,115 @@
+"""Evaluate resume tailoring against the cases in evals/cases.
+
+Live run against your local Ollama model (slow, needs Ollama running):
+    python -m evals.run_eval
+Offline run using each case's recorded mock_response (fast, checks the pipeline):
+    python -m evals.run_eval --mock
+
+A JSON report is written to evals/results/ (git-ignored). The exit code is 1 when
+any case fails, so the script can gate a model or prompt change.
+"""
+import argparse
+import copy
+import json
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from backend.app import services
+from backend.app.services import terms, tailor_resume
+
+ROOT = Path(__file__).parent
+CASES_DIR = ROOT / "cases"
+RESULTS_DIR = ROOT / "results"
+
+
+def load_cases() -> list[dict]:
+    return [json.loads(path.read_text()) for path in sorted(CASES_DIR.glob("*.json"))]
+
+
+def verified_evidence(case: dict) -> list[dict]:
+    return [item for item in case["evidence"] if item.get("verified")]
+
+
+def score_case(case: dict, draft: dict) -> dict:
+    """Score one generated draft against the case's expectations."""
+    expect = case.get("expect", {})
+    bullets = draft.get("suggested_bullets", [])
+    generated_text = " ".join(
+        [str(draft.get("summary", ""))] + [str(b.get("proposed_bullet", "")) for b in bullets]
+    )
+    forbidden_hits = sorted(terms(generated_text) & set(expect.get("forbidden_terms", [])))
+    gap_text = terms(" ".join(str(g) for g in draft.get("gaps", [])))
+    wanted_gaps = set(expect.get("gap_terms_any", []))
+    excluded = set(expect.get("excluded_evidence_ids", []))
+    cited_excluded = sorted({i for b in bullets for i in b.get("evidence_ids", [])} & excluded)
+    metrics = {
+        "bullets": len(bullets),
+        "bullets_needing_review": sum(b["validation"]["needs_review"] for b in bullets),
+        "bullets_with_evidence": sum(bool(b.get("evidence_ids")) for b in bullets),
+        "summary_needs_review": draft["summary_validation"]["needs_review"],
+        "forbidden_term_hits": forbidden_hits,
+        "gap_found": not wanted_gaps or bool(gap_text & wanted_gaps),
+        "cited_excluded_evidence": cited_excluded,
+    }
+    # Unsupported claims are acceptable only if the validator caught them; the
+    # failure we gate on is a forbidden term slipping through unflagged.
+    flagged_text = terms(" ".join(
+        str(b.get("proposed_bullet", "")) for b in bullets if b["validation"]["needs_review"]
+    ) + (" " + str(draft.get("summary", "")) if metrics["summary_needs_review"] else ""))
+    metrics["unflagged_forbidden_terms"] = sorted(set(forbidden_hits) - flagged_text)
+    metrics["passed"] = (
+        bullets != [] and metrics["gap_found"] and not metrics["unflagged_forbidden_terms"]
+    )
+    return metrics
+
+
+def run_case(case: dict, mock: bool) -> dict:
+    started = time.perf_counter()
+    original = services.generate
+    if mock:
+        services.generate = lambda prompt, json_mode=False: json.dumps(case["mock_response"])
+    try:
+        draft = tailor_resume(
+            case["job"]["description"], case["resume"], copy.deepcopy(verified_evidence(case))
+        )
+    except RuntimeError as exc:
+        return {"name": case["name"], "passed": False, "error": str(exc)[:500]}
+    finally:
+        services.generate = original
+    result = {"name": case["name"], **score_case(case, draft)}
+    result["seconds"] = round(time.perf_counter() - started, 1)
+    result["draft"] = draft
+    return result
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--mock", action="store_true", help="use recorded responses, no Ollama")
+    parser.add_argument("--case", help="run only the case with this name")
+    args = parser.parse_args(argv)
+
+    cases = [c for c in load_cases() if not args.case or c["name"] == args.case]
+    results = [run_case(case, args.mock) for case in cases]
+    for r in results:
+        status = "PASS" if r["passed"] else "FAIL"
+        if "error" in r:
+            print(f"{status}  {r['name']}: {r['error']}")
+            continue
+        print(
+            f"{status}  {r['name']}: {r['bullets']} bullets, "
+            f"{r['bullets_with_evidence']} cite evidence, "
+            f"{r['bullets_needing_review']} flagged, gap found={r['gap_found']}, "
+            f"unflagged forbidden terms={r['unflagged_forbidden_terms'] or 'none'} "
+            f"({r['seconds']}s)"
+        )
+    RESULTS_DIR.mkdir(exist_ok=True)
+    report = RESULTS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}{'-mock' if args.mock else ''}.json"
+    report.write_text(json.dumps({"mock": args.mock, "results": results}, indent=2))
+    passed = sum(r["passed"] for r in results)
+    print(f"\n{passed}/{len(results)} passed. Report: {report}")
+    return 0 if passed == len(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
