@@ -62,6 +62,15 @@ def init_db():
             sort_order INTEGER NOT NULL DEFAULT 0,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS accepted_terms (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            term_key TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            word TEXT NOT NULL,
+            note TEXT DEFAULT '',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (term_key, kind)
+        );
         CREATE TABLE IF NOT EXISTS experience_embeddings (
             item_id INTEGER NOT NULL REFERENCES experience_items(id) ON DELETE CASCADE,
             model TEXT NOT NULL,

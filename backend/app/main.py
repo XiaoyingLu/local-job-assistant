@@ -4,7 +4,7 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
-    EvalCaseCapture, JobCreate, ExperienceItemInput, ExportRequest, ProfileImport, ProfileInput,
+    AcceptedTermsInput, DraftRecheck, EvalCaseCapture, JobCreate, ExperienceItemInput, ExportRequest, ProfileImport, ProfileInput,
     PositionInput
 )
 from pathlib import Path
@@ -13,7 +13,10 @@ from backend.app.config import settings
 from backend.app.exporter import build_resume_docx
 from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
-from backend.app.services import analyze_job, baseline_match, suggest_positions, tailor_resume
+from backend.app.matching import canonical
+from backend.app.services import (
+    analyze_job, baseline_match, suggest_positions, tailor_resume, validate_draft
+)
 from backend.app.ollama_client import generate
 
 app = FastAPI(title="Local AI Job Assistant", version="0.2.0")
@@ -394,9 +397,74 @@ def tailor(job_id: int):
             conn, [serialize_experience(row) for row in rows], job["description"]
         )
     try:
-        draft = tailor_resume(job["description"], resume["raw_text"], evidence)
+        draft = tailor_resume(
+            job["description"], resume["raw_text"], evidence, load_accepted_keys()
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
     suggest_positions(draft, evidence, load_positions())
     return draft
+
+@app.post("/jobs/{job_id}/recheck")
+def recheck_draft(job_id: int, request: DraftRecheck):
+    """Re-run the evidence checks on a draft's current text, e.g. after editing
+    bullets or confirming words, without calling the model. Uses the evidence
+    records the draft was generated from that are still verified."""
+    job = fetch_job(job_id)
+    draft = request.draft
+    if not isinstance(draft.get("suggested_bullets"), list):
+        raise HTTPException(status_code=400, detail="Draft has no suggested_bullets")
+    with connect() as conn:
+        resume = conn.execute(
+            "SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        rows = conn.execute(
+            "SELECT * FROM experience_items WHERE verified=1 ORDER BY id"
+        ).fetchall()
+    if not resume:
+        raise HTTPException(status_code=400, detail="Upload a resume first")
+    used = set(draft.get("evidence_index") or {})
+    evidence = [
+        serialize_experience(row) for row in rows if not used or str(row["id"]) in used
+    ]
+    return validate_draft(
+        draft, job["description"], resume["raw_text"], evidence, load_accepted_keys()
+    )
+
+def load_accepted_keys() -> dict[str, set[str]]:
+    with connect() as conn:
+        rows = conn.execute("SELECT term_key, kind FROM accepted_terms").fetchall()
+    keys: dict[str, set[str]] = {}
+    for row in rows:
+        keys.setdefault(row["kind"], set()).add(row["term_key"])
+    return keys
+
+@app.get("/accepted-terms")
+def list_accepted_terms():
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, word, kind, note, created_at FROM accepted_terms ORDER BY word, kind"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+@app.post("/accepted-terms", status_code=201)
+def accept_terms(request: AcceptedTermsInput):
+    """Confirm flagged words as accurate for your work so they are not flagged again."""
+    with connect() as conn:
+        for word in request.words:
+            if not word:
+                continue
+            conn.execute(
+                """INSERT INTO accepted_terms (term_key, kind, word, note) VALUES (?, ?, ?, ?)
+                ON CONFLICT(term_key, kind) DO UPDATE SET word=excluded.word, note=excluded.note""",
+                (canonical(word), request.kind, word, request.note)
+            )
+    return list_accepted_terms()
+
+@app.delete("/accepted-terms/{term_id}", status_code=204)
+def delete_accepted_term(term_id: int):
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM accepted_terms WHERE id=?", (term_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Accepted term not found")

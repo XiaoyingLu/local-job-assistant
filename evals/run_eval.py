@@ -4,6 +4,9 @@ Live run against your local Ollama model (slow, needs Ollama running):
     python -m evals.run_eval
 Offline run using each case's recorded mock_response (fast, checks the pipeline):
     python -m evals.run_eval --mock
+Run with another model, or compare several (one live run each, then a table):
+    python -m evals.run_eval --model gemma4:latest
+    python -m evals.run_eval --compare qwen3:latest,gemma4:latest
 Re-check drafts saved in earlier live reports with the current checks, without
 calling the model (for tuning the checks; prints every flag per bullet):
     python -m evals.run_eval --recheck
@@ -19,7 +22,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 from backend.app import services
-from backend.app.services import terms, tailor_resume, validate_draft
+from backend.app.config import settings
+from backend.app.services import FLAG_KINDS, terms, tailor_resume, validate_draft
 
 ROOT = Path(__file__).parent
 CASES_DIR = ROOT / "cases"
@@ -86,8 +90,6 @@ def run_case(case: dict, mock: bool) -> dict:
     return result
 
 
-FLAG_KINDS = ("invalid_evidence_ids", "unsupported_numbers", "unsupported_job_terms",
-              "mixed_source_terms")
 
 
 def recheck_reports(paths: list[Path], cases: list[dict]) -> dict:
@@ -123,6 +125,9 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mock", action="store_true", help="use recorded responses, no Ollama")
     parser.add_argument("--case", help="run only the case with this name")
+    parser.add_argument("--model", help="Ollama model to evaluate (default: OLLAMA_MODEL)")
+    parser.add_argument("--compare", metavar="MODELS",
+                        help="comma-separated Ollama models to run one after another and compare")
     parser.add_argument("--recheck", nargs="*", metavar="REPORT",
                         help="re-check drafts in saved live reports (default: all) without Ollama")
     args = parser.parse_args(argv)
@@ -142,7 +147,28 @@ def main(argv=None) -> int:
         cases = [c for c in cases if "mock_response" in c]
         if skipped:
             print(f"Skipping cases without mock_response: {', '.join(skipped)}")
-    results = [run_case(case, args.mock) for case in cases]
+        return 0 if run_model(cases, None, mock=True)["failed"] == 0 else 1
+
+    if args.compare:
+        models = [m.strip() for m in args.compare.split(",") if m.strip()]
+        summaries = [run_model(cases, model, mock=False) for model in models]
+        print_comparison(summaries)
+        return 0
+    summary = run_model(cases, args.model, mock=False)
+    return 0 if summary["failed"] == 0 else 1
+
+
+def run_model(cases: list[dict], model: str | None, mock: bool) -> dict:
+    """Run every case with one model, print results, write a report, return a summary."""
+    model = model or settings.ollama_model
+    original_model = settings.ollama_model
+    settings.ollama_model = model
+    try:
+        if not mock:
+            print(f"\n== {model}")
+        results = [run_case(case, mock) for case in cases]
+    finally:
+        settings.ollama_model = original_model
     for r in results:
         status = "PASS" if r["passed"] else "FAIL"
         if "error" in r:
@@ -156,12 +182,54 @@ def main(argv=None) -> int:
             f"({r['seconds']}s)"
         )
     RESULTS_DIR.mkdir(exist_ok=True)
-    report = RESULTS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}{'-mock' if args.mock else ''}.json"
-    report.write_text(json.dumps({"mock": args.mock, "results": results}, indent=2))
-    passed = sum(r["passed"] for r in results)
-    print(f"\n{passed}/{len(results)} passed. Report: {report}")
-    return 0 if passed == len(results) else 1
+    suffix = "-mock" if mock else "-" + "".join(c if c.isalnum() else "_" for c in model)
+    report = RESULTS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}{suffix}.json"
+    report.write_text(json.dumps(
+        {"mock": mock, "model": None if mock else model, "results": results}, indent=2
+    ))
+    summary = summarize(model, results)
+    print(f"\n{summary['passed']}/{len(results)} passed. Report: {report}")
+    return summary
 
+
+def summarize(model: str, results: list[dict]) -> dict:
+    ok = [r for r in results if "error" not in r]
+    bullets = sum(r["bullets"] for r in ok)
+    return {
+        "model": model,
+        "passed": sum(r["passed"] for r in results),
+        "failed": sum(not r["passed"] for r in results),
+        "errors": len(results) - len(ok),
+        "cases": len(results),
+        "avg_seconds": round(sum(r["seconds"] for r in ok) / len(ok), 1) if ok else None,
+        "bullets": bullets,
+        "cite_rate": round(sum(r["bullets_with_evidence"] for r in ok) / bullets, 2) if bullets else 0,
+        "flag_rate": round(sum(r["bullets_needing_review"] for r in ok) / bullets, 2) if bullets else 0,
+        "unflagged_forbidden": sum(len(r["unflagged_forbidden_terms"]) for r in ok),
+        "gaps_found": sum(r["gap_found"] for r in ok),
+    }
+
+
+def print_comparison(summaries: list[dict]) -> None:
+    columns = [
+        ("model", "Model"), ("passed", "Passed"), ("errors", "Errors"),
+        ("avg_seconds", "Avg s/case"), ("bullets", "Bullets"), ("cite_rate", "Cite rate"),
+        ("flag_rate", "Flag rate"), ("unflagged_forbidden", "Unflagged forbidden"),
+        ("gaps_found", "Gaps found"),
+    ]
+    rows = [[h for _, h in columns]] + [
+        [f"{s[k]}/{s['cases']}" if k == "passed" else ("-" if s[k] is None else str(s[k]))
+         for k, _ in columns]
+        for s in summaries
+    ]
+    widths = [max(len(row[i]) for row in rows) for i in range(len(columns))]
+    print("\n" + "\n".join(
+        "  ".join(cell.ljust(width) for cell, width in zip(row, widths)) for row in rows
+    ))
+    print(
+        "\nUnflagged forbidden: claims of skills the candidate lacks that no check caught"
+        " (lower is better). Flag rate counts bullets a reviewer must check."
+    )
 
 if __name__ == "__main__":
     sys.exit(main())

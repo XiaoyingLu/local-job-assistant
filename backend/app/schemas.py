@@ -62,3 +62,12 @@ class EvalCaseCapture(BaseModel):
     draft: dict
     forbidden_terms: list[str] = Field(default_factory=list, max_length=50)
     gap_terms: list[str] = Field(default_factory=list, max_length=50)
+
+class AcceptedTermsInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    words: list[str] = Field(min_length=1, max_length=50)
+    kind: Literal["unsupported_job_terms", "mixed_source_terms"]
+    note: str = Field(default="", max_length=500)
+
+class DraftRecheck(BaseModel):
+    draft: dict
