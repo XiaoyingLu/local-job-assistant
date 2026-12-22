@@ -53,6 +53,11 @@ PHRASES = {
     "continuous delivery": "cicd",
     "continuous deployment": "cicd",
     "power bi": "power-bi",
+    # CI/CD is itself a pipeline; "CI/CD pipelines" adds no claim to "CI/CD".
+    "ci/cd pipeline": "cicd",
+    "ci/cd pipelines": "cicd",
+    "ci pipeline": "cicd",
+    "ci pipelines": "cicd",
 }
 
 # Irregular and very short verb forms the stemmer cannot reduce: form -> base.
@@ -90,6 +95,10 @@ def stem(word: str) -> str:
         ("ations", "ate"), ("ation", "ate"), ("ments", ""), ("ment", ""),
         ("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""),
     ):
+        # "-es" is a plural ending only after s, x, z, ch or sh ("classes",
+        # "matches"); elsewhere drop just the "s" ("times" -> "time").
+        if suffix == "es" and not word[:-2].endswith(("s", "x", "z", "ch", "sh")):
+            continue
         if word.endswith(suffix) and len(word) - len(suffix) >= 3:
             base = word[: -len(suffix)] + replacement
             # Undo consonant doubling: "scaled"/"scaling" -> "scal", "running" -> "run".
