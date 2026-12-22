@@ -78,6 +78,11 @@ with resume_tab:
                 payload = response.json()
                 st.session_state["resume_text"] = payload["text"]
                 st.success(f"Imported {payload['filename']}")
+                if payload.get("ocr_pages"):
+                    st.info(
+                        f"{payload['ocr_pages']} page(s) were scanned images and were read with OCR. "
+                        "Check the extracted text below for recognition errors."
+                    )
             else:
                 show_error(response)
         except requests.RequestException as exc:

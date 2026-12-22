@@ -2,7 +2,7 @@ import json
 import re
 from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
-from backend.app.resume_parser import extract_text
+from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
     EvalCaseCapture, JobCreate, ExperienceItemInput, ExportRequest, ProfileImport, ProfileInput,
     PositionInput
@@ -43,13 +43,15 @@ def health():
 async def upload_resume(file: UploadFile = File(...)):
     data = await file.read()
     try:
-        text = extract_text(file.filename or "resume.txt", data)
+        extracted = extract_document(file.filename or "resume.txt", data)
+        text = extracted["text"]
         with connect() as conn:
             cur = conn.execute(
                 "INSERT INTO resumes(filename, raw_text) VALUES (?, ?)",
                 (file.filename or "resume", text)
             )
-        return {"id": cur.lastrowid, "filename": file.filename, "text": text}
+        return {"id": cur.lastrowid, "filename": file.filename, "text": text,
+                "ocr_pages": extracted["ocr_pages"]}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

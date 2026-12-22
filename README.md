@@ -26,7 +26,7 @@ streamlit run frontend/streamlit_app.py
 ```
 
 ## MVP features
-- Import PDF, DOCX or TXT resume
+- Import PDF, DOCX or TXT resume, including scanned PDFs (OCR with Tesseract, optional)
 - Store resume and job descriptions locally in SQLite
 - Maintain a structured experience knowledge base with project, role, dates, skills, evidence notes and verification status
 - Create, edit and delete experience records from Streamlit
@@ -88,11 +88,13 @@ Each verified record is sent to the model labelled `[E<id>]`, and every suggeste
 - **Invalid evidence ids**: the bullet cites a record that was not supplied, such as an unverified one.
 - **Unsupported numbers**: a number appears that is in neither your resume nor the cited records.
 - **Unsupported job terms**: a word from the job description appears that is in none of your sources, which often means a requirement was copied into the claim.
-- **Mixed sources**: for a bullet that cites records, a specific word or number that is not in those records but is in another source (another record or your resume). This catches two separate facts merged into one bullet, such as one project's metric attached to another project. Common resume words (built, improved, team, data, …) are ignored.
+- **Mixed sources**: a specific word or number that is not in the bullet's own source but is in another one. This catches two separate facts merged into one bullet, such as one project's metric attached to another project, or a skill from your skills line attached to work that did not use it. A bullet's own source is the records it cites; for a bullet that cites none, it is the resume line it most likely rewrites (the line sharing the most specific words and numbers). If no line shares at least two, the bullet is not checked for mixing rather than guessed at. Common resume words (built, improved, team, data, …) are ignored.
+
+The job-term check also ignores those common words, except verbs that claim scope (owned, led, managed, designed, architected, mentored): a bullet that says "designed" where your source says "built" is flagged.
 
 Terms are compared after light normalisation (`backend/app/matching.py`): plurals and verb forms (`pipelines`/`pipeline`, `built`/`building`), derived nouns (`automation`/`automate`), common abbreviations (`k8s`/Kubernetes, `ML`/machine learning, `CI/CD`/continuous integration) and a few verbs that make the same claim (`ran`/`operated`, `developed`/`built`). Verbs that claim scope, such as owned, led or managed, are deliberately not treated as synonyms.
 
-Flagged bullets are unticked in the draft tab with the reasons shown. The checks are word-based, so they can flag an accurate bullet that uses different words; and the mixed-source check only applies to bullets that cite records, so a resume-only bullet that merges two resume lines is not caught. Tick a bullet again after checking it.
+Flagged bullets are unticked in the draft tab with the reasons shown. The checks are word-based, so they can flag an accurate bullet that uses different words. Tick a bullet again after checking it.
 
 ## Semantic retrieval (optional)
 By default every verified record goes to the model. With a large library, set a local embedding model in `.env`:
@@ -109,8 +111,11 @@ When you have more than `EVIDENCE_TOP_K` verified records, only the most relevan
 ```bash
 python -m evals.run_eval          # live run against your Ollama model
 python -m evals.run_eval --mock   # recorded responses, no Ollama
+python -m evals.run_eval --recheck  # re-run the checks on drafts from earlier live runs
 pytest                            # includes the recorded cases as regression tests
 ```
+Use `--recheck` when changing the checks: it re-validates the drafts saved in earlier live reports with the current code, without calling the model, and lists every flag per bullet with totals. That shows which changes remove false flags and which hide real problems.
+
 ### Adding cases from your own applications
 After generating a draft, open "Save as an evaluation case" in the draft tab, name the case, and list skills you must not be credited with and gaps the draft should report. The case is written to `evals/cases/private/`, which git ignores, with your name, contact details, links and company names (from your profile, positions, evidence and the job) replaced by placeholders, and any other emails, phone numbers and URLs removed. This is a best-effort pass: read the file before sharing or moving it into `evals/cases/`. Private cases run in the live and mock evals and in `pytest` on your machine.
 
@@ -119,7 +124,7 @@ You can also write a case by hand: copy a file in `evals/cases/`. `mock_response
 A case passes when the draft has bullets, reports the expected gap, and every forbidden term that appears is flagged by the evidence checks. Reports are written to `evals/results/`. Run the live eval after changing the model or the prompts.
 
 ## Important limitations
-- Scanned PDFs need OCR; not included yet.
+- Scanned PDFs are read with Tesseract OCR, which must be installed separately (macOS: `brew install tesseract`; Debian/Ubuntu: `sudo apt install tesseract-ocr`). Without it, a scanned PDF is rejected with these instructions. Set `OCR_LANGUAGE` (e.g. `eng+deu`) for other languages; check OCR text for recognition errors.
 - Original document formatting is not preserved.
 - Keyword overlap is a simple baseline, not an ATS score.
 - Generated content must be reviewed; the model can still make mistakes.
@@ -127,6 +132,6 @@ A case passes when the draft has bullets, reports the expected gap, and every fo
 - The experience library is local SQLite data. Back up the database file if you need to preserve it.
 
 ## Next milestones
-1. Capture several real cases and tune the checks against them (false flags vs. misses).
-2. Extend the mixed-source check to resume-only bullets by matching each bullet to the resume line it rewrites.
-3. Add OCR for scanned PDFs.
+1. Capture several real cases and tune the checks against them with `--recheck` (false flags vs. misses).
+2. Let the user mark a flag as reviewed, and keep accepted wording so it is not flagged again.
+3. Compare models on the eval set (e.g. qwen3 against a smaller, faster model) and report the trade-off.

@@ -161,7 +161,42 @@ def test_mixed_source_terms_ignore_generic_words_and_cited_facts():
     assert result["needs_review"] is False
 
 
-def test_mixed_source_terms_only_apply_when_records_are_cited():
+def test_resume_only_bullet_matching_its_line_is_not_flagged():
     result = check_claim("Moved batch jobs to Airflow, cutting failures by 35%", [],
                          "Data engineer", MIX_RESUME, MIX_EVIDENCE)
     assert result["mixed_source_terms"] == []
+
+
+LINES_RESUME = """Software Engineer, Example Co (2021 - Present)
+- Built REST APIs in Python and FastAPI serving 1,200 requests per second.
+- Migrated nightly batch jobs to Airflow, cutting failures by 35%.
+Skills: Python, FastAPI, Airflow, LLM"""
+
+
+def test_resume_only_bullet_mixing_two_lines_is_flagged():
+    result = check_claim(
+        "Built FastAPI REST APIs serving 1,200 requests per second on Airflow, cutting failures by 35%",
+        [], "Backend engineer", LINES_RESUME, {},
+    )
+    assert result["mixed_source_terms"] == ["35", "airflow", "failures"]
+    assert result["needs_review"] is True
+
+
+def test_resume_only_bullet_borrowing_a_skill_is_flagged():
+    result = check_claim(
+        "Built REST APIs in Python and FastAPI serving 1,200 requests per second for LLM services",
+        [], "Backend engineer", LINES_RESUME, {},
+    )
+    assert result["mixed_source_terms"] == ["llm"]
+
+
+def test_no_flag_when_the_source_line_is_unclear():
+    # Shares only one specific word with any line, so no line is taken as its source.
+    result = check_claim("Mentored interns on Airflow", [], "Engineer", LINES_RESUME, {})
+    assert result["mixed_source_terms"] == []
+
+
+def test_best_resume_line_strips_bullet_markers():
+    from backend.app.services import best_resume_line
+    line = best_resume_line("Migrated batch jobs to Airflow", LINES_RESUME)
+    assert line == "Migrated nightly batch jobs to Airflow, cutting failures by 35%."
