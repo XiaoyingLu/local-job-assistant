@@ -295,6 +295,8 @@ def test_action_verbs_finds_main_clause_verbs():
     assert action_verbs("At Fabrikam, I have also led the transition to Go") == ["led"]
     assert action_verbs("I’ve designed and built the API.") == ["designed", "built"]
     assert action_verbs("I am excited to apply for this role") == []
+    assert action_verbs("I have direct experience with applied AI") == []
+    assert action_verbs("I have directed the payments team") == ["directed"]
     assert action_verbs("Results-oriented engineer with distributed systems skills") == []
 
 

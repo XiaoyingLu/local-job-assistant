@@ -237,6 +237,7 @@ def test_unused_source_facts_leave_out_used_lines_and_cited_records():
     assert any("response caching" in f for f in facts)
     assert any("GitHub Actions" in f for f in facts)
     assert not any("migration of the payments service" in f for f in facts)
+    assert not any("Fabrikam (2021" in f for f in facts)  # a title and dates, no fact
     assert any(f.startswith("[E3]") for f in facts)
     cited = {**SHORT_LETTER, "paragraphs": SHORT_LETTER["paragraphs"] + [
         {"text": "I wrote tests.", "evidence_ids": [3]}]}
