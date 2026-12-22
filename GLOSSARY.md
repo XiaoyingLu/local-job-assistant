@@ -1,0 +1,45 @@
+# Local AI Job Assistant
+
+Tailoring one user's resume and cover letters to a job, without claiming anything the user's own sources do not support.
+
+## Language
+
+**Source**:
+The master resume or a verified evidence record: the only places a fact about the user may come from.
+_Avoid_: Background, context
+
+**Target role**:
+The job title being applied for. It is never by itself a description of the user.
+_Avoid_: New role, desired title
+
+**Held title**:
+A position title the user has actually had, as the source gives it.
+_Avoid_: Current role, real title
+
+**Fixed fact**:
+Something a draft never changes for any target role: held titles, employers, dates, numbers, tools, and the size of the user's part in the work.
+_Avoid_: Hard fact, immutable
+
+**Reframing**:
+Presenting the same facts for a different target role by changing which appear, their order, emphasis or wording. Changing a fixed fact is not reframing.
+_Avoid_: Repositioning, rebranding
+
+**Same-activity test**:
+The limit on rewording: someone who was there would agree the new phrase describes the same activity, with no added purpose, audience or responsibility.
+_Avoid_: Synonym check
+
+**Practice term**:
+A phrase that names an established practice of a profession, such as "technical discovery" or "A/B testing". It needs a source that describes that practice.
+_Avoid_: Buzzword, jargon
+
+**Borderline rewording**:
+A rewording where the work is the same but the new word suggests a different kind of work, such as "analyzed" for "wrote queries to check". It needs a confirmation.
+_Avoid_: Soft flag
+
+**Confirmation**:
+The user's statement that one word is accurate for one source fact. It does not extend to other facts, and lapses when that source is edited.
+_Avoid_: Accepted term, whitelist
+
+**Headline focus**:
+A few source-supported terms shown after the held title in the headline, approved by the user for one job.
+_Avoid_: Tagline, subtitle
