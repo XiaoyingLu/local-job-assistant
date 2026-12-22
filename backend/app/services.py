@@ -1,7 +1,7 @@
 import json
 import re
 from backend.app.ollama_client import generate
-from backend.app.matching import GENERIC_KEYS, key_set, keyed_terms
+from backend.app.matching import GENERIC_KEYS, SCOPE_KEYS, key_set, keyed_terms
 
 STOPWORDS = {
     "and", "or", "the", "a", "an", "to", "of", "in", "for", "with", "on",
@@ -126,27 +126,54 @@ def evidence_source_text(item: dict) -> str:
         f"{' '.join(item['skills'])} {item['start_date']} {item['end_date']}"
     )
 
+def specific_keys(text: str) -> set[str]:
+    """Canonical keys of the non-generic words in text, plus its numbers."""
+    return (key_set(text, terms(text)) - GENERIC_KEYS) | numbers(text)
+
+def best_resume_line(text: str, resume_text: str, min_shared: int = 2) -> str | None:
+    """The resume line a statement most likely rewrites, by shared specific words
+    and numbers. None when no line shares at least min_shared, since then the
+    source cannot be identified with any confidence."""
+    wanted = specific_keys(text)
+    best, best_score = None, 0
+    for line in resume_text.splitlines():
+        line = line.strip(" \t-•*·")
+        if not line:
+            continue
+        score = len(wanted & specific_keys(line))
+        if score > best_score:
+            best, best_score = line, score
+    return best if best_score >= min_shared else None
+
 def mixed_source_terms(text: str, valid_ids: list[int], resume_text: str,
                        evidence_by_id: dict[int, dict]) -> list[str]:
-    """Specific words and numbers missing from the cited records but present in
-    another source: a sign that facts from different work were combined.
+    """Specific words and numbers missing from a statement's own source but present
+    in another source: a sign that facts from different work were combined.
 
-    Only meaningful for a statement that cites records; generic resume words
-    ("improved", "team") are ignored.
+    The own source is the cited records when the statement cites any; otherwise
+    the resume line it most likely rewrites (see best_resume_line). Generic resume
+    words ("improved", "team") are ignored.
     """
-    if not valid_ids:
-        return []
-    cited_text = " ".join(evidence_source_text(evidence_by_id[i]) for i in valid_ids)
-    other_text = resume_text + " " + " ".join(
+    if valid_ids:
+        own_text = " ".join(evidence_source_text(evidence_by_id[i]) for i in valid_ids)
+        other_text = resume_text
+    else:
+        own_text = best_resume_line(text, resume_text)
+        if own_text is None:
+            return []
+        other_text = "\n".join(
+            line for line in resume_text.splitlines() if line.strip(" \t-•*·") != own_text
+        )
+    other_text += " " + " ".join(
         evidence_source_text(item) for i, item in evidence_by_id.items() if i not in valid_ids
     )
-    cited_keys = key_set(cited_text, terms(cited_text))
+    own_keys = key_set(own_text, terms(own_text))
     other_keys = key_set(other_text, terms(other_text))
     mixed = {
         word for key, word in keyed_terms(text, terms(text)).items()
-        if key not in GENERIC_KEYS and key not in cited_keys and key in other_keys
+        if key not in GENERIC_KEYS and key not in own_keys and key in other_keys
     }
-    mixed |= (numbers(text) - numbers(cited_text)) & numbers(other_text)
+    mixed |= (numbers(text) - numbers(own_text)) & numbers(other_text)
     return sorted(mixed)
 
 def check_claim(text: str, cited_ids: list[int], job_description: str, resume_text: str,
@@ -156,9 +183,10 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
     - invalid_evidence_ids: cited ids that were not supplied to the model
     - unsupported_numbers: numbers absent from the resume and the cited evidence
     - unsupported_job_terms: job-description terms absent from every source, which
-      often means a requirement was copied into the claim without evidence
-    - mixed_source_terms: for a statement citing records, specific words found only
-      in other sources (see mixed_source_terms)
+      often means a requirement was copied into the claim without evidence (generic
+      resume words such as "team" or "service" are ignored)
+    - mixed_source_terms: specific words found only in sources other than the
+      statement's own (see mixed_source_terms)
     """
     valid_ids = [i for i in cited_ids if i in evidence_by_id]
     cited_text = " ".join(
@@ -174,6 +202,7 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
     unsupported_terms = {
         word for key, word in keyed_terms(text, terms(text)).items()
         if key in job_keys and key not in source_keys
+        and (key not in GENERIC_KEYS or key in SCOPE_KEYS)
     }
     result = {
         "invalid_evidence_ids": [i for i in cited_ids if i not in evidence_by_id],

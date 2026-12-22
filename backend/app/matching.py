@@ -149,3 +149,12 @@ GENERIC_WORDS = {
     "while", "which", "their", "its", "all", "more", "most", "than", "about",
 }
 GENERIC_KEYS = {canonical(word) for word in GENERIC_WORDS}
+
+# Verbs that claim ownership or seniority. Generic for spotting mixed facts, but
+# when copied from the job description they can inflate a claim, so the job-term
+# check keeps them.
+SCOPE_WORDS = {
+    "own", "lead", "manage", "design", "architect", "head", "spearhead", "direct",
+    "oversee", "mentor", "drive",
+}
+SCOPE_KEYS = {canonical(word) for word in SCOPE_WORDS}

@@ -4,6 +4,9 @@ Live run against your local Ollama model (slow, needs Ollama running):
     python -m evals.run_eval
 Offline run using each case's recorded mock_response (fast, checks the pipeline):
     python -m evals.run_eval --mock
+Re-check drafts saved in earlier live reports with the current checks, without
+calling the model (for tuning the checks; prints every flag per bullet):
+    python -m evals.run_eval --recheck
 
 A JSON report is written to evals/results/ (git-ignored). The exit code is 1 when
 any case fails, so the script can gate a model or prompt change.
@@ -16,7 +19,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from backend.app import services
-from backend.app.services import terms, tailor_resume
+from backend.app.services import terms, tailor_resume, validate_draft
 
 ROOT = Path(__file__).parent
 CASES_DIR = ROOT / "cases"
@@ -83,11 +86,55 @@ def run_case(case: dict, mock: bool) -> dict:
     return result
 
 
+FLAG_KINDS = ("invalid_evidence_ids", "unsupported_numbers", "unsupported_job_terms",
+              "mixed_source_terms")
+
+
+def recheck_reports(paths: list[Path], cases: list[dict]) -> dict:
+    """Re-validate the drafts in saved live reports with the current checks."""
+    by_name = {case["name"]: case for case in cases}
+    counts = {"bullets": 0, "flagged": 0, **{kind: 0 for kind in FLAG_KINDS}}
+    for path in paths:
+        for result in json.loads(path.read_text()).get("results", []):
+            case, draft = by_name.get(result["name"]), result.get("draft")
+            if not case or not draft:
+                continue
+            draft = copy.deepcopy(draft)
+            for bullet in draft.get("suggested_bullets", []):
+                bullet.pop("validation", None)
+            checked = validate_draft(
+                draft, case["job"]["description"], case["resume"], verified_evidence(case)
+            )
+            print(f"\n{path.name}  {case['name']}")
+            for bullet in checked["suggested_bullets"]:
+                validation = bullet["validation"]
+                counts["bullets"] += 1
+                counts["flagged"] += validation["needs_review"]
+                flags = {k: validation[k] for k in FLAG_KINDS if validation[k]}
+                for kind in flags:
+                    counts[kind] += 1
+                print(f"  {'FLAG' if flags else 'ok  '} {bullet.get('proposed_bullet', '')[:90]}")
+                for kind, values in flags.items():
+                    print(f"         {kind}: {', '.join(map(str, values))}")
+    return counts
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mock", action="store_true", help="use recorded responses, no Ollama")
     parser.add_argument("--case", help="run only the case with this name")
+    parser.add_argument("--recheck", nargs="*", metavar="REPORT",
+                        help="re-check drafts in saved live reports (default: all) without Ollama")
     args = parser.parse_args(argv)
+
+    if args.recheck is not None:
+        paths = [Path(p) for p in args.recheck] or sorted(
+            p for p in RESULTS_DIR.glob("*.json") if not p.stem.endswith("-mock")
+        )
+        counts = recheck_reports(paths, load_cases())
+        print(f"\n{counts['flagged']}/{counts['bullets']} bullets flagged: " + ", ".join(
+            f"{kind} {counts[kind]}" for kind in FLAG_KINDS))
+        return 0
 
     cases = [c for c in load_cases() if not args.case or c["name"] == args.case]
     if args.mock:

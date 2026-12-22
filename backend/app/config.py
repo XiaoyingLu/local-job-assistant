@@ -6,6 +6,10 @@ class Settings(BaseSettings):
     # Seconds to wait for a generation. Reasoning models such as qwen3 can take minutes.
     ollama_timeout: int = 600
     database_path: str = "./data/job_assistant.sqlite3"
+    # OCR for scanned PDFs (needs Tesseract installed). Language codes as Tesseract
+    # uses them, e.g. "eng" or "eng+deu".
+    ocr_enabled: bool = True
+    ocr_language: str = "eng"
     # Eval cases saved from your own data; git-ignored so they are never committed.
     eval_private_dir: str = "./evals/cases/private"
     # Optional semantic retrieval. Leave empty to send every verified record.
