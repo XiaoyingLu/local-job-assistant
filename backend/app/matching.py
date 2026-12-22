@@ -58,6 +58,8 @@ PHRASES = {
     "ci/cd pipelines": "cicd",
     "ci pipeline": "cicd",
     "ci pipelines": "cicd",
+    "continuous integration pipeline": "cicd",
+    "continuous integration pipelines": "cicd",
 }
 
 # Irregular and very short verb forms the stemmer cannot reduce: form -> base.

@@ -101,5 +101,44 @@
         ]
       }
     }
+  },
+  "mock_letter_response": {
+    "paragraphs": [
+      {
+        "text": "I am applying for the Data Engineer role.",
+        "evidence_ids": []
+      },
+      {
+        "text": "I built Python and SQL ETL pipelines loading 2 million rows a day into Postgres.",
+        "evidence_ids": [
+          4
+        ]
+      },
+      {
+        "text": "I also migrated reporting tables to Snowflake using dbt.",
+        "evidence_ids": [
+          12
+        ]
+      }
+    ],
+    "gaps": [
+      "Snowflake and dbt are not supported by verified evidence"
+    ]
+  },
+  "mock_letter_expect": {
+    "paragraphs_needing_review": [
+      2
+    ],
+    "paragraph_flags": {
+      "2": {
+        "invalid_evidence_ids": [
+          12
+        ],
+        "unsupported_job_terms": [
+          "dbt",
+          "snowflake"
+        ]
+      }
+    }
   }
 }

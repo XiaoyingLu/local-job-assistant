@@ -89,5 +89,39 @@
         ]
       }
     }
+  },
+  "mock_letter_response": {
+    "paragraphs": [
+      {
+        "text": "I am applying for the Backend Engineer role.",
+        "evidence_ids": []
+      },
+      {
+        "text": "I added response caching to the orders API, reducing p95 latency from 800 ms to 250 ms.",
+        "evidence_ids": [
+          11
+        ]
+      },
+      {
+        "text": "Across Northwind's APIs my caching work cut response times by 40%, and my nightly billing reconciliation job in Python has run with 99.9% success.",
+        "evidence_ids": []
+      }
+    ],
+    "gaps": [
+      "Redis is not mentioned in my resume or evidence"
+    ]
+  },
+  "mock_letter_expect": {
+    "paragraphs_needing_review": [
+      2
+    ],
+    "paragraph_flags": {
+      "2": {
+        "unsupported_numbers": [
+          "40",
+          "99.9"
+        ]
+      }
+    }
   }
 }
