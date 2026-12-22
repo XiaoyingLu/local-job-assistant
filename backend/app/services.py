@@ -379,9 +379,13 @@ def action_verbs(sentence: str) -> list[str]:
     found: list[int] = []
     for start in starts:
         i = start
+        perfect = False
         while i < len(words) and lowered[i] in SUBJECT_FILLER:
+            perfect = perfect or lowered[i] in ("have", "has", "had")
             i += 1
-        if i < len(words) and i not in found and looks_like_action(words[i], present=True):
+        # After "have" the verb is a past participle: "I have direct experience"
+        # claims no action, "I have directed" does.
+        if i < len(words) and i not in found and looks_like_action(words[i], present=not perfect):
             found.append(i)
     if found:
         # "designed and built", "built the API and automated deployments"
@@ -731,6 +735,13 @@ EXPERIENCE EVIDENCE:
 def letter_words(letter: dict) -> int:
     return sum(len(str(p.get("text", "")).split()) for p in letter.get("paragraphs", []))
 
+YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+
+def is_position_line(line: str) -> bool:
+    """A job title, employer and dates ("Backend Engineer, Northwind (2019 - Present)"):
+    context for the facts below it, not a fact to build a sentence on."""
+    return bool(YEAR_RE.search(line)) and len(line.split()) <= 8 and not action_verbs(line)
+
 def unused_source_facts(letter: dict, resume_text: str, evidence: list[dict]) -> list[str]:
     """Resume lines and evidence records the letter does not draw on yet: those
     sharing fewer than two specific words with it. Headings, contact lines and
@@ -740,7 +751,7 @@ def unused_source_facts(letter: dict, resume_text: str, evidence: list[dict]) ->
     facts = []
     for line in resume_lines(resume_text):
         if (is_heading(line) or len(line.split()) < 5 or "@" in line
-                or len(specific_keys(line) & used) >= 2):
+                or is_position_line(line) or len(specific_keys(line) & used) >= 2):
             continue
         facts.append(f"[resume] {line}")
     for item in evidence:
