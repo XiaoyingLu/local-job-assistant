@@ -1,6 +1,7 @@
 import json
 import re
 from backend.app.ollama_client import generate
+from backend.app.matching import key_set, keyed_terms
 
 STOPWORDS = {
     "and", "or", "the", "a", "an", "to", "of", "in", "for", "with", "on",
@@ -15,13 +16,15 @@ def terms(text: str) -> set[str]:
     return {token for token in tokens if len(token) > 1 and token not in STOPWORDS}
 
 def baseline_match(job_description: str, resume_text: str) -> dict:
-    job_terms, resume_terms = terms(job_description), terms(resume_text)
-    matched = sorted(job_terms & resume_terms)
-    missing = sorted(job_terms - resume_terms)
+    """Keyword overlap that treats plurals, verb forms and known synonyms as matches."""
+    job_keys = keyed_terms(job_description, terms(job_description))
+    resume_keys = key_set(resume_text, terms(resume_text))
+    matched = sorted(word for key, word in job_keys.items() if key in resume_keys)
+    missing = sorted(word for key, word in job_keys.items() if key not in resume_keys)
     return {
         "matched_keywords": matched,
         "potential_gaps": missing,
-        "keyword_overlap": round(len(matched) / max(len(job_terms), 1) * 100)
+        "keyword_overlap": round(len(matched) / max(len(job_keys), 1) * 100)
     }
 
 def analyze_job(description: str) -> dict:
@@ -135,7 +138,12 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
         f"{e['company']} {e['project']} {e['role']} {e['content']} {' '.join(e['skills'])}"
         for e in evidence_by_id.values()
     )
-    unsupported_terms = (terms(text) & terms(job_description)) - terms(all_sources)
+    job_keys = key_set(job_description, terms(job_description))
+    source_keys = key_set(all_sources, terms(all_sources))
+    unsupported_terms = {
+        word for key, word in keyed_terms(text, terms(text)).items()
+        if key in job_keys and key not in source_keys
+    }
     result = {
         "invalid_evidence_ids": [i for i in cited_ids if i not in evidence_by_id],
         "unsupported_numbers": sorted(numbers(text) - numbers(resume_text + " " + cited_text)),
@@ -174,4 +182,38 @@ def validate_draft(draft: dict, job_description: str, resume_text: str,
         "bullets_needing_review": sum(b["validation"]["needs_review"] for b in bullets),
         "bullets_with_evidence": sum(bool(b["evidence_ids"]) for b in bullets),
     }
+    return draft
+
+def suggest_positions(draft: dict, evidence: list[dict], positions: list[dict]) -> dict:
+    """Suggest which work-history position each bullet belongs under.
+
+    Uses the company (and role, to break ties) of the first cited evidence record;
+    for resume-only bullets, a position whose company is named in the bullet or its
+    original context. Leaves suggested_position_id as None when nothing matches,
+    so the bullet goes under Selected Highlights unless the user places it.
+    """
+    evidence_by_id = {item["id"]: item for item in evidence}
+
+    def norm(value):
+        return re.sub(r"\s+", " ", (value or "").strip().lower())
+
+    for bullet in draft.get("suggested_bullets", []):
+        bullet["suggested_position_id"] = None
+        cited = [evidence_by_id[i] for i in bullet.get("evidence_ids", []) if i in evidence_by_id]
+        candidates = []
+        if cited and norm(cited[0]["company"]):
+            record = cited[0]
+            candidates = [p for p in positions if norm(p["company"]) == norm(record["company"])]
+            by_role = [p for p in candidates if norm(p["title"]) == norm(record["role"])]
+            candidates = by_role or candidates
+        else:
+            context = norm(f"{bullet.get('original_context', '')} {bullet.get('proposed_bullet', '')}")
+            candidates = [
+                p for p in positions
+                if norm(p["company"]) and re.search(
+                    rf"(?<![a-z0-9]){re.escape(norm(p['company']))}(?![a-z0-9])", context
+                )
+            ]
+        if candidates:
+            bullet["suggested_position_id"] = candidates[0]["id"]
     return draft

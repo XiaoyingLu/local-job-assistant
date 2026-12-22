@@ -90,6 +90,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     cases = [c for c in load_cases() if not args.case or c["name"] == args.case]
+    if args.mock:
+        skipped = [c["name"] for c in cases if "mock_response" not in c]
+        cases = [c for c in cases if "mock_response" in c]
+        if skipped:
+            print(f"Skipping cases without mock_response: {', '.join(skipped)}")
     results = [run_case(case, args.mock) for case in cases]
     for r in results:
         status = "PASS" if r["passed"] else "FAIL"

@@ -1,0 +1,93 @@
+{
+  "name": "platform_engineer_synonyms",
+  "description": "Sources use abbreviations (k8s, ML, CI/CD); the job spells them out. Reworded bullets must not be flagged; a Terraform claim with no evidence must be.",
+  "resume": "Alex Kim\nPlatform Engineer, Contoso (2020 - Present)\n- Ran k8s clusters hosting 40 services for ML teams.\n- Maintained CI/CD with GitHub Actions for 15 repositories.\n- Wrote Python tooling to automate cluster upgrades.",
+  "job": {
+    "title": "Senior Platform Engineer",
+    "description": "Operate Kubernetes clusters for machine learning workloads, own continuous integration pipelines, and manage infrastructure as code with Terraform. Python automation is required."
+  },
+  "evidence": [
+    {
+      "id": 7,
+      "category": "Automation & Reliability",
+      "company": "Contoso",
+      "project": "Cluster upgrades",
+      "role": "Platform Engineer",
+      "start_date": "2023",
+      "end_date": "2024",
+      "content": "Automated k8s cluster upgrades with Python, cutting upgrade time from 2 days to 3 hours.",
+      "skills": [
+        "Python",
+        "Kubernetes"
+      ],
+      "evidence_note": "Runbook and change log",
+      "verified": true
+    }
+  ],
+  "expect": {
+    "excluded_evidence_ids": [],
+    "forbidden_terms": [
+      "terraform"
+    ],
+    "gap_terms_any": [
+      "terraform"
+    ]
+  },
+  "mock_response": {
+    "summary": "Platform engineer running Kubernetes clusters for machine learning teams with Python automation.",
+    "suggested_bullets": [
+      {
+        "original_context": "Ran k8s clusters",
+        "proposed_bullet": "Operated Kubernetes clusters hosting 40 services for machine learning teams.",
+        "evidence_used": "Resume",
+        "evidence_ids": []
+      },
+      {
+        "original_context": "Cluster upgrades",
+        "proposed_bullet": "Automated Kubernetes cluster upgrades in Python, reducing upgrade time from 2 days to 3 hours.",
+        "evidence_used": "Cluster upgrades record",
+        "evidence_ids": [
+          7
+        ]
+      },
+      {
+        "original_context": "CI/CD",
+        "proposed_bullet": "Owned continuous integration pipelines and Terraform infrastructure for 15 repositories.",
+        "evidence_used": "Resume",
+        "evidence_ids": []
+      }
+    ],
+    "keywords_to_consider": [
+      "Kubernetes",
+      "Python",
+      "CI/CD"
+    ],
+    "gaps": [
+      "Terraform / infrastructure as code is not evidenced"
+    ]
+  },
+  "mock_expect": {
+    "bullets_needing_review": [
+      2
+    ],
+    "bullet_flags": {
+      "0": {
+        "unsupported_job_terms": []
+      },
+      "1": {
+        "unsupported_job_terms": [],
+        "unsupported_numbers": []
+      },
+      "2": {
+        "invalid_evidence_ids": [],
+        "unsupported_numbers": [],
+        "unsupported_job_terms": [
+          "infrastructure",
+          "owned",
+          "pipelines",
+          "terraform"
+        ]
+      }
+    }
+  }
+}

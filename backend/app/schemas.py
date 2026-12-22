@@ -1,3 +1,4 @@
+from typing import Literal
 from pydantic import BaseModel, Field, ConfigDict
 
 class JobCreate(BaseModel):
@@ -18,8 +19,35 @@ class ExperienceItemInput(BaseModel):
     evidence_note: str = Field(default="", max_length=2000)
     verified: bool = False
 
+class ProfileInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    full_name: str = Field(default="", max_length=160)
+    headline: str = Field(default="", max_length=200)
+    email: str = Field(default="", max_length=200)
+    phone: str = Field(default="", max_length=60)
+    location: str = Field(default="", max_length=160)
+    links: list[str] = Field(default_factory=list, max_length=10)
+    education: str = Field(default="", max_length=3000)
+
+class PositionInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    company: str = Field(min_length=1, max_length=160)
+    title: str = Field(min_length=1, max_length=160)
+    location: str = Field(default="", max_length=160)
+    start_date: str = Field(default="", max_length=40)
+    end_date: str = Field(default="", max_length=40)
+    sort_order: int = 0
+
+class ExportBullet(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    text: str = Field(max_length=2000)
+    position_id: int | None = None
+
 class ExportRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     summary: str = Field(default="", max_length=5000)
-    bullets: list[str] = Field(default_factory=list, max_length=100)
+    # Plain strings are accepted for compatibility and go under Selected Highlights.
+    bullets: list[str | ExportBullet] = Field(default_factory=list, max_length=100)
     keywords: list[str] = Field(default_factory=list, max_length=200)
+    template: Literal["classic", "compact", "highlights"] = "highlights"
+    include_contact: bool = True
