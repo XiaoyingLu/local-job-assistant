@@ -8,9 +8,11 @@ Local-first resume tailoring MVP: Streamlit + FastAPI + Ollama + SQLite.
 - A local model pulled in Ollama
 
 ```bash
-ollama pull qwen3:latest
+ollama pull qwen3:latest    # job analysis and profile pre-fill (OLLAMA_MODEL)
+ollama pull gemma4:latest   # resume drafts and cover letters (OLLAMA_TAILOR_MODEL)
 ollama serve
 ```
+`.env.example` uses both. To use a single model, set `OLLAMA_MODEL` and leave `OLLAMA_TAILOR_MODEL` empty.
 
 ## Install and run
 ```bash
@@ -87,7 +89,7 @@ Mark a record verified only after checking it against a reliable source or your 
 ## Cover letters
 The "Cover letter" tab writes 3–4 paragraphs for the selected job from your resume and verified evidence (`POST /jobs/{id}/cover-letter`, using the tailor model). The prompt (`LETTER_RULES`) applies the same rules as resume drafts, and every paragraph gets the evidence checks below, with two differences: naming the role and the company, phrases about the employer ("your emphasis on security and auditability", up to the end of the sentence, or to I, my, me or a word that starts a new clause such as "because" or "having", where your own claims are checked again), and application phrasing such as "join", "opportunity" or "excited", are not flagged as job terms; and the mixed-source check is off, since a paragraph naturally connects several pieces of work. Confirmed words apply to letters too.
 
-**Length.** The prompt asks for 250–350 words, but models often write far less (qwen3 averaged about 120). Every letter reports its length (`length` in the response: `words`, `min`, `max`, `short`, `long`), and the tab says when it is short. A letter under 200 words is lengthened once, automatically: a second request gets the letter and the source facts it does not use yet, meaning resume lines and uncited records that share fewer than two specific words with it (headings, contact lines and lines under five words are left out). It is asked to add one or two paragraphs, or sentences, from those facts only, under the same rules, keeping the existing paragraphs. The result is checked like any letter. If the request fails, finds nothing unused, or does not come back longer, the first letter is kept and `length.expand_note` says why. `length.expanded_from` gives the word count before lengthening. This costs one more model call; set `LETTER_EXPAND=false` to turn it off. "Lengthen letter" in the tab (`POST /jobs/{id}/cover-letter/expand` with `{"letter": ...}`) does the same for an edited letter, keeping your edits.
+**Length.** The prompt asks for 250–350 words, but models often write far less (qwen3 averaged about 120). Every letter reports its length (`length` in the response: `words`, `min`, `max`, `short`, `long`), and the tab says when it is short. A letter under 200 words is lengthened once, automatically: a second request gets the letter and the source facts it does not use yet, meaning resume lines and uncited records that share fewer than two specific words with it (headings, contact lines and lines under five words are left out). It is asked to add one or two paragraphs, or sentences, from those facts only, under the same rules, keeping the existing paragraphs. The result is checked like any letter. If the request fails, finds nothing unused, or does not come back longer, the first letter is kept and `length.expand_note` says why. `length.expanded_from` gives the word count before lengthening. Lines that only give a job title, employer and dates are not offered as facts. This costs one more model call; set `LETTER_EXPAND=false` to turn it off. "Lengthen letter" in the tab (`POST /jobs/{id}/cover-letter/expand` with `{"letter": ...}`) does the same for an edited letter, keeping your edits.
 
 Edit the paragraphs, then "Re-check edited letter" (`POST /jobs/{id}/cover-letter/recheck` with `{"letter": ...}`, no model call). Export (`POST /jobs/{id}/cover-letter/export`) builds a plain single-column DOCX with your contact details, the date, a "Re:" line with the role, your greeting, the paragraphs, your closing and your name:
 ```json
@@ -131,11 +133,11 @@ When you have more than `EVIDENCE_TOP_K` verified records, only the most relevan
 ## Using a different model per task
 `OLLAMA_MODEL` is used for every step unless you set a model for a step in `.env`:
 ```bash
-OLLAMA_ANALYZE_MODEL=qwen3:latest   # job analysis
-OLLAMA_TAILOR_MODEL=gemma4:latest   # resume drafts
+OLLAMA_ANALYZE_MODEL=               # job analysis; empty means OLLAMA_MODEL
+OLLAMA_TAILOR_MODEL=gemma4:latest   # resume drafts and cover letters
 OLLAMA_EXTRACT_MODEL=               # profile pre-fill; empty means OLLAMA_MODEL
 ```
-This lets a faster model write drafts while a stronger one analyses the job. `GET /health` lists the model each step uses. Compare candidates for the tailor step with `--compare` (below) before switching.
+`.env.example` sets the tailor model to gemma4, chosen from the comparison under Evaluation. `GET /health` lists the model each step uses. Compare candidates for the tailor step with `--compare` (below) before switching.
 
 ## Evaluation
 `evals/cases/*.json` holds sample resumes, jobs and evidence with expected behaviour (terms or numbers that must not be claimed, gaps that should be reported). The bundled cases cover keyword stuffing, a job with no matching evidence, abbreviations and synonyms, scope inflation (contributed vs. led), invented metrics, and an unverified record that must not be used.
@@ -175,14 +177,30 @@ You can also write a case by hand: copy a file in `evals/cases/`. `mock_response
 
 A case passes when the draft has bullets, reports the expected gap, and every forbidden term or number that appears is flagged by the evidence checks. `--model` and `--compare` replace only the tailor model, since that is the step the eval exercises. Reports are written to `evals/results/`. Run the live eval after changing the model or the prompts.
 
-A sample comparison on the six bundled cases (one run per model on one local machine, `OLLAMA_TIMEOUT=600`):
+### Choosing the tailor model
+`--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
 
-| Model | Passed | Avg s/case | Cite rate | Flag rate | Unflagged forbidden |
-|---|---|---|---|---|---|
-| qwen3:latest | 6/6 | 101 | 31% | 25% | 0 |
-| gemma4:latest | 6/6 | 75 | 38% | 12% | 0 |
+| Model | Passed | Errors | Avg s/case | Bullets | Cite rate | Flag rate | Forbidden claims | Unflagged forbidden | Unstable cases |
+|---|---|---|---|---|---|---|---|---|---|
+| qwen3:latest | 22/24 | 1 | 151 | 95 | 17% | 8% (6–12% per run) | 0 | 0 | 2 |
+| gemma4:latest | 24/24 | 0 | 97 | 102 | 15% | 0% | 0 | 0 | 0 |
 
-Both models passed, and no false skill claim got past the checks. qwen3 upgraded "contributed" to "led" and "mentored" in `scope_inflation`; both words were flagged. gemma4 did not inflate scope. Neither model invented a metric or used the unverified record. The remaining false flags were "pipelines" in "CI/CD pipelines" (both models) and "times" in a bullet that combined a resume line with an evidence record (gemma4); both are now fixed, and `--recheck` on these two reports flags only designed, led and mentored. In an earlier run on the first three cases, qwen2.5-coder:14b did not answer within the timeout. One run per model is not enough to choose a default; repeat runs before switching.
+Cover letters (`--task letter`):
+
+| Model | Passed | Errors | Avg s/case | Paragraphs | Avg words | Flag rate | Forbidden claims | Unflagged forbidden | Unstable cases |
+|---|---|---|---|---|---|---|---|---|---|
+| qwen3:latest | 21/24 | 0 | 137 | 72 | 153 | 76% | 43 | 0 | 2 |
+| gemma4:latest | 24/24 | 0 | 101 | 90 | 179 | 39% (30–48% per run) | 3 | 0 | 0 |
+
+gemma4 is the default tailor model:
+- **The checks caught everything for both models**: no forbidden claim got past them in any run.
+- **gemma4 writes far fewer claims that need catching.** In letters it wrote 3 forbidden terms against qwen3's 43, and fewer of its paragraphs were flagged. Re-checked with the current checks (`--recheck`), 6 of 126 gemma4 draft statements are flagged against 15 of 118 for qwen3, and 35 of 90 letter paragraphs against 57 of 72; only qwen3's letters claim "designed" or "architected" where the source says otherwise (6 times).
+- **gemma4 was stable.** It passed every run. qwen3 timed out once, and in four other runs it did not report an expected gap (one draft for `real_agentic_engineer_1`; letters for `data_analyst_no_evidence` twice and `real_agentic_engineer_2` once).
+- **gemma4 is about a third faster** and writes longer letters, though still under the 250 words asked for.
+
+A live gemma4 letter run with lengthening on (eight cases, one run) passed 8/8 at about 160 s per case. On the two real cases the first letter was already 342 and 343 words, so no lengthening ran. The six bundled resumes have four or five lines, and gemma4's first letters (115–159 words) already used nearly every fact. Lengthening added 6 to 28 words to four letters, and two came back no longer, so the first letter was kept. A letter cannot get longer than its facts allow without padding, so on a short resume the length note in the tab is the answer: add experience records or write more yourself. In those two runs the only "unused fact" left was a job-title-and-dates line, which is no longer offered, so no request is made. The run also showed "I have direct experience" flagged as the action "direct"; after "have" only a past participle now counts as a verb. Re-checking all saved reports and captured cases (647 statements) flags 9 actions, all real: "designed" where the source says "wrote" or "built" (7 times), "architected" for "engineered", and "modernized" for "migrated".
+
+qwen3 stays the default for job analysis and profile pre-fill (`OLLAMA_MODEL`), which these evals do not cover. An earlier single run on the six bundled cases also favoured gemma4 (6/6 each, flag rate 12% against 25%). In an earlier run on the first three cases, qwen2.5-coder:14b did not answer within the timeout.
 
 ### Tuning on a real case
 The first real case (a real resume extracted from PDF and a real senior agentic-engineering job; qwen3, two drafts and two letters, captured as two private cases) changed the checks in three ways:
@@ -206,5 +224,4 @@ The letter sentence "I also designed workflows for agent orchestration" used to 
 
 ## Next milestones
 1. Capture real cases for more jobs (`python -m evals.capture`), label them, and keep tuning with `--recheck`: so far one real job and resume are covered.
-2. Run `--compare qwen3:latest,gemma4:latest --repeat 3` and pick a default tailor model from the result (gemma4 led on one run).
-3. Measure the letter lengthening on live runs (`--task letter`; the comparison table shows words before lengthening and how many letters were lengthened) and tune `LETTER_EXPAND_BELOW` and the prompt from the result.
+2. Try lengthening on real resumes with short first letters: so far it has run only on the six small bundled resumes, where there was little left to add.
