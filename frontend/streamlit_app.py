@@ -40,6 +40,14 @@ def validation_messages(validation):
             "Possibly mixes in facts from other work (not in the cited records): "
             + ", ".join(validation["mixed_source_terms"])
         )
+    if validation.get("unsupported_outcomes"):
+        clauses = validation.get("outcome_clauses") or []
+        messages.append(
+            "Adds an outcome your sources do not state: "
+            + "; ".join(f"“{clause}”" for clause in clauses)
+            + (f" (not in your sources: {', '.join(validation['unsupported_outcomes'])})"
+               if clauses else ", ".join(validation["unsupported_outcomes"]))
+        )
     if validation.get("unsupported_job_terms"):
         messages.append(
             "Job-description terms not found in any of your sources: "
@@ -47,7 +55,11 @@ def validation_messages(validation):
         )
     return messages
 
-FLAG_LABELS = {"unsupported_job_terms": "job term", "mixed_source_terms": "from another source"}
+FLAG_LABELS = {
+    "unsupported_job_terms": "job term",
+    "mixed_source_terms": "from another source",
+    "unsupported_outcomes": "outcome",
+}
 
 
 def confirm_words(validation, key, on_confirm):

@@ -93,13 +93,14 @@ Edit the paragraphs, then "Re-check edited letter" (`POST /jobs/{id}/cover-lette
 ```
 
 ## Evidence checks
-The tailoring prompt (`TAILOR_RULES` in `backend/app/services.py`) asks the model to keep the strength of source verbs (contributed stays contributed, not led), to use only numbers from the source, to rewrite one resume line or cited record per bullet, and to put unsupported requirements in gaps. The checks below catch what the model still gets wrong.
+The tailoring prompt (`TAILOR_RULES` in `backend/app/services.py`) asks the model to keep the strength of source verbs (contributed stays contributed, not led), to use only numbers from the source, to rewrite one resume line or cited record per bullet, to put unsupported requirements in gaps, and not to add outcomes the source does not state ("ensuring reliability"). The checks below catch what the model still gets wrong.
 
 Each verified record is sent to the model labelled `[E<id>]`, and every suggested bullet must list the ids it relies on (`evidence_ids`). After generation the backend checks each bullet and the summary without using the model:
 - **Invalid evidence ids**: the bullet cites a record that was not supplied, such as an unverified one. Citations the model writes into the text, such as "(E11)", are moved into `evidence_ids`, so they are not exported or read as numbers.
 - **Unsupported numbers**: a number appears that is in neither your resume nor the cited records.
 - **Unsupported job terms**: a word from the job description appears that is in none of your sources, which often means a requirement was copied into the claim.
 - **Mixed sources**: a specific word or number that is not in the bullet's own source but is in another one. This catches two separate facts merged into one bullet, such as one project's metric attached to another project, or a skill from your skills line attached to work that did not use it. A bullet's own source is the records it cites; for a bullet that cites none, it is the resume line it most likely rewrites (the line sharing the most specific words and numbers). If no line shares at least two, the bullet is not checked for mixing rather than guessed at. A bullet whose specific words all come from one resume line is not flagged, even if it cites a record by mistake. Common resume words (built, improved, team, data, …) are ignored.
+- **Unsupported outcomes**: an outcome clause added to a claim, such as ", ensuring data accuracy", ", improving system performance" or "demonstrating my ability to …", whose words are in none of your sources. Clauses that restate a source fact ("reducing failures by 35%" when a source says "cutting failures by 35%") pass. These words can be confirmed like job terms.
 
 The job-term check also ignores those common words, except verbs that claim scope (owned, led, managed, designed, architected, mentored): a bullet that says "designed" where your source says "built" is flagged.
 
@@ -151,7 +152,7 @@ Model output varies between runs, so one run per model is a weak basis for a cho
 
 `--task letter` writes a cover letter for each case instead of a resume draft and scores it against the same expectations: the letter must have paragraphs and report an expected gap, and any forbidden term must be in a flagged paragraph. Cases with `mock_letter_response` (and optionally `mock_letter_expect`, listing flagged paragraphs) also run in the mock eval and in `pytest`. Letter reports end in `-letter-<model>.json`, and `--recheck` re-validates letters in them too.
 
-A first live letter run (qwen3, six cases, one run) passed 6/6 at about 88 s per case. The one forbidden claim, "leading" a migration the resume says the candidate contributed to, was flagged. Most other flags were real embellishment ("designing", "deployment", "own", "workloads" where no source says so); "requirement"/"need" and "continuous integration pipelines" were false flags and are now handled. The letters averaged about 120 words, well under the 250–350 the prompt asks for.
+A first live letter run (qwen3, six cases, one run) passed 6/6 at about 88 s per case. The one forbidden claim, "leading" a migration the resume says the candidate contributed to, was flagged. Most other flags were real embellishment ("designing", "deployment", "own", "workloads" where no source says so); "requirement"/"need" and "continuous integration pipelines" were false flags and are now handled. The letters averaged about 120 words, well under the 250–350 the prompt asks for. A prompt with per-paragraph sentence targets did not help (137 words) and made qwen3 slower (two 600 s timeouts) and more likely to restate job requirements as claims, so it was dropped. The rule against added outcomes removed them from resume drafts (0 of 6 bullets flagged) but qwen3 still writes them in letters ("demonstrates my ability to …"), where the outcome check flags them.
 
 Use `--recheck` when changing the checks: it re-validates the drafts saved in earlier live reports with the current code, without calling the model, and lists every flag per bullet with totals. That shows which changes remove false flags and which hide real problems.
 
@@ -176,11 +177,12 @@ Both models passed, and no false skill claim got past the checks. qwen3 upgraded
 - Original document formatting is not preserved.
 - Keyword overlap is a simple baseline, not an ATS score.
 - Generated content must be reviewed; the model can still make mistakes.
-- The checks look for specific words and numbers. Embellishment in generic words ("coordinated the transition", "improved performance") is not flagged, which matters most in cover letters.
+- The checks look for specific words and numbers, and for added outcome clauses. Embellishment in other forms ("I coordinated the transition" as a main clause) is not flagged.
 - Reasoning models such as qwen3 can take minutes per request. Raise `OLLAMA_TIMEOUT` (seconds, default 600) if requests time out.
 - The experience library is local SQLite data. Back up the database file if you need to preserve it.
 
 ## Next milestones
 1. Capture several real cases and tune the checks against them with `--recheck` (false flags vs. misses).
 2. Run `--compare qwen3:latest,gemma4:latest --repeat 3` and pick a default tailor model from the result (gemma4 led on one run).
-3. Catch embellishment made of generic words in cover letters ("coordinated the transition"), which the word-level checks miss, and get letters closer to the requested length.
+3. Catch embellishment written as a main clause ("I coordinated the transition"), not only as an added outcome clause.
+4. Get cover letters to the requested length: qwen3 ignores the length instruction (about 120 words). Options: a "letter is short" note in the UI, or a second request that expands the letter from unused source facts.

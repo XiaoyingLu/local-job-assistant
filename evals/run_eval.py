@@ -321,6 +321,8 @@ def summarize(model: str, results: list[dict], unit: str = "bullets") -> dict:
         "avg_seconds": round(sum(r["seconds"] for r in ok) / len(ok), 1) if ok else None,
         "unit": unit,
         "bullets": bullets,
+        "avg_words": (round(sum(r.get("words", 0) for r in ok) / len(ok))
+                      if ok and unit == "paragraphs" else None),
         "cite_rate": round(sum(r[unit + "_with_evidence"] for r in ok) / bullets, 2) if bullets else 0,
         "flag_rate": round(sum(r[unit + "_needing_review"] for r in ok) / bullets, 2) if bullets else 0,
         # Forbidden terms the model wrote, caught or not: measures the model (and
@@ -341,6 +343,8 @@ def print_comparison(summaries: list[dict]) -> None:
         ("unflagged_forbidden", "Unflagged forbidden"),
         ("gaps_found", "Gaps found"),
     ]
+    if any(s.get("avg_words") for s in summaries):
+        columns.insert(5, ("avg_words", "Avg words"))
     if any(s["runs"] > 1 for s in summaries):
         columns[1:1] = [("runs", "Runs")]
         columns += [("flag_rate_range", "Flag rate per run"), ("unstable", "Unstable cases")]

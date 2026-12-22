@@ -66,7 +66,7 @@ class EvalCaseCapture(BaseModel):
 class AcceptedTermsInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     words: list[str] = Field(min_length=1, max_length=50)
-    kind: Literal["unsupported_job_terms", "mixed_source_terms"]
+    kind: Literal["unsupported_job_terms", "mixed_source_terms", "unsupported_outcomes"]
     note: str = Field(default="", max_length=500)
 
 class DraftRecheck(BaseModel):

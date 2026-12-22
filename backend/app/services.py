@@ -71,7 +71,10 @@ TAILOR_RULES = """\
 4. A job requirement that the source does not show goes in gaps, never in a bullet,
    the summary or keywords_to_consider, even if it is worded as familiarity.
 5. Rewording is fine (choose the job's terms where they mean the same thing), but it
-   must not add skills, tools, scope or seniority."""
+   must not add skills, tools, scope or seniority.
+6. Do not add outcomes, benefits or abilities the source does not state, such as
+   "ensuring reliability", "improving efficiency" or "demonstrating my ability to ...".
+   State what was done and the result the source gives, and stop there."""
 
 def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
                   accepted: dict[str, set[str]] | None = None) -> dict:
@@ -210,6 +213,56 @@ def mixed_source_terms(text: str, valid_ids: list[int], resume_text: str,
     mixed |= (numbers(text) - numbers(own_text)) & numbers(other_text)
     return sorted(mixed)
 
+# Outcome clauses: ", ensuring data accuracy", ", improving system performance",
+# "showcasing my ability to optimize workflows". Models add them to make a claim
+# sound bigger; they are made of common words, so the job-term check misses them.
+OUTCOME_VERBS = (
+    "ensuring|improving|enabling|driving|delivering|reducing|increasing|enhancing|"
+    "streamlining|optimizing|boosting|accelerating|maximizing|minimizing|supporting|"
+    "strengthening|resulting in|leading to|contributing to|showcasing|demonstrating|"
+    "highlighting|reflecting"
+)
+# A clause runs to the next comma, period or semicolon, except inside a number
+# such as 4,000 or 2.5.
+CLAUSE_END = r"(?:[^,.;]|[,.](?=\d))*"
+OUTCOME_RE = re.compile(
+    rf"(?:,|\bto|\band|\bwhich)\s+(?:thereby\s+|directly\s+)?((?:{OUTCOME_VERBS})\b{CLAUSE_END})"
+    rf"|\b((?:my |the )?(?:ability|proficiency|expertise|capacity) (?:to|in) {CLAUSE_END})",
+    re.IGNORECASE,
+)
+# Filler inside such clauses that claims nothing by itself.
+OUTCOME_FILLER = frozenset(canonical(w) for w in (
+    "team teams company business users customers organization stakeholders ability "
+    "proficiency expertise capacity my their our through during use using making via "
+    "across within while including other various overall system systems rate rates "
+    "reduction reductions increase increases improvement improvements decrease "
+    "was were been being is are this that these those it".split()
+))
+
+def unsupported_outcomes(text: str, source_keys: set[str],
+                         ignore_keys: frozenset[str] | set[str] = frozenset()
+                         ) -> tuple[list[str], list[str]]:
+    """Words in outcome clauses that no source contains, and those clauses.
+
+    A clause such as "reducing failures by 35%" passes when its words are in the
+    sources; "ensuring data accuracy" is reported when "accuracy" is not.
+    """
+    words, clauses = set(), []
+    for match in OUTCOME_RE.finditer(text or ""):
+        clause = (match.group(1) or match.group(2)).strip()
+        verb = clause.split()[0].lower()
+        # keyed_terms keeps phrases such as "machine learning" together.
+        missing = {
+            word for key, word in keyed_terms(clause, terms(clause)).items()
+            if word != verb and key not in source_keys
+            and key not in OUTCOME_FILLER and key not in ignore_keys
+            and not word.isdigit()
+        }
+        if missing:
+            words |= missing
+            clauses.append(clause)
+    return sorted(words), clauses
+
 def check_claim(text: str, cited_ids: list[int], job_description: str, resume_text: str,
                 evidence_by_id: dict[int, dict], check_mixing: bool = True,
                 ignore_keys: frozenset[str] | set[str] = frozenset()) -> dict:
@@ -222,6 +275,8 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
       resume words such as "team" or "service" are ignored)
     - mixed_source_terms: specific words found only in sources other than the
       statement's own (see mixed_source_terms)
+    - unsupported_outcomes: words in an added outcome clause (", ensuring data
+      accuracy") that no source contains; outcome_clauses holds the clauses
 
     ignore_keys are canonical keys never reported as unsupported job terms (used for
     cover-letter phrasing such as "join" or "opportunity").
@@ -242,6 +297,9 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
         if key in job_keys and key not in source_keys and key not in ignore_keys
         and (key not in GENERIC_KEYS or key in SCOPE_KEYS)
     }
+    # Words already reported as job terms are not repeated as outcomes.
+    outcome_words, outcome_clauses = unsupported_outcomes(
+        text, source_keys, set(ignore_keys) | {canonical(w) for w in unsupported_terms})
     result = {
         "invalid_evidence_ids": [i for i in cited_ids if i not in evidence_by_id],
         "unsupported_numbers": sorted(numbers(text) - numbers(resume_text + " " + cited_text)),
@@ -250,13 +308,15 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
             mixed_source_terms(text, valid_ids, resume_text, evidence_by_id)
             if check_mixing else []
         ),
+        "unsupported_outcomes": outcome_words,
+        "outcome_clauses": outcome_clauses,
     }
     result["needs_review"] = any(result.values())
     return result
 
 # Flags the user may confirm as accurate. Unsupported numbers and invalid evidence
 # ids are not acceptable: they need a fix in the sources or the bullet.
-ACCEPTABLE_KINDS = ("unsupported_job_terms", "mixed_source_terms")
+ACCEPTABLE_KINDS = ("unsupported_job_terms", "mixed_source_terms", "unsupported_outcomes")
 FLAG_KINDS = ("invalid_evidence_ids", "unsupported_numbers") + ACCEPTABLE_KINDS
 
 def apply_accepted(validation: dict, accepted: dict[str, set[str]] | None) -> dict:
@@ -266,14 +326,20 @@ def apply_accepted(validation: dict, accepted: dict[str, set[str]] | None) -> di
     for kind in ACCEPTABLE_KINDS:
         keys = (accepted or {}).get(kind, set())
         kept = []
-        for word in validation[kind]:
+        for word in validation.get(kind, []):
             if canonical(str(word)) in keys:
                 validation["accepted_terms"].append(str(word))
             else:
                 kept.append(word)
         validation[kind] = kept
     validation["accepted_terms"] = sorted(set(validation["accepted_terms"]))
-    validation["needs_review"] = any(validation[kind] for kind in FLAG_KINDS)
+    # Keep only the outcome clauses that still contain an unconfirmed word.
+    remaining = {w.lower() for w in validation.get("unsupported_outcomes", [])}
+    validation["outcome_clauses"] = [
+        clause for clause in validation.get("outcome_clauses", [])
+        if remaining & {w.lower() for w in terms(clause)}
+    ]
+    validation["needs_review"] = any(validation.get(kind) for kind in FLAG_KINDS)
     return validation
 
 def evidence_index(evidence: list[dict]) -> dict[str, str]:
@@ -380,7 +446,10 @@ LETTER_RULES = """\
 4. Do not claim a job requirement the source does not show, even as familiarity or
    eagerness to use it. List it in gaps instead.
 5. Rewording is fine (choose the job's terms where they mean the same thing), but it
-   must not add skills, tools, scope or seniority."""
+   must not add skills, tools, scope or seniority.
+6. Do not add outcomes, benefits or abilities the source does not state, such as
+   "ensuring reliability", "improving efficiency" or "demonstrating my ability to ...".
+   State what was done and the result the source gives, and stop there."""
 
 def write_cover_letter(job_description: str, job_title: str, company: str,
                        resume_text: str, evidence: list[dict],
