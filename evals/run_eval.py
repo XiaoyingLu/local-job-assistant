@@ -24,7 +24,7 @@ RESULTS_DIR = ROOT / "results"
 
 
 def load_cases() -> list[dict]:
-    return [json.loads(path.read_text()) for path in sorted(CASES_DIR.glob("*.json"))]
+    return [json.loads(path.read_text()) for path in sorted(CASES_DIR.rglob("*.json"))]
 
 
 def verified_evidence(case: dict) -> list[dict]:

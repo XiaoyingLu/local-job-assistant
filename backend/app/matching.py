@@ -127,3 +127,25 @@ def keyed_terms(text: str, words: set[str]) -> dict[str, str]:
 def key_set(text: str, words: set[str]) -> set[str]:
     """All keys for a source text: phrase keys plus every word's key."""
     return set(keyed_terms(text, words)) | {canonical(word) for word in words}
+
+
+# Words common to most resume lines. A bullet sharing one of these with a
+# different source says nothing about facts being mixed, so the mixed-source
+# check ignores them (compared by canonical key).
+GENERIC_WORDS = {
+    "build", "design", "improve", "improvement", "reduce", "increase", "decrease", "cut",
+    "deliver", "drive", "enable", "ensure", "support", "provide", "help", "work",
+    "team", "teams", "system", "systems", "service", "services", "solution", "solutions",
+    "process", "processes", "project", "projects", "product", "products", "platform",
+    "data", "user", "users", "customer", "customers", "business", "company",
+    "internal", "external", "new", "multiple", "various", "key", "high", "low",
+    "across", "within", "through", "over", "using", "use", "via", "into", "per",
+    "time", "day", "days", "week", "weeks", "month", "months", "year", "years",
+    "performance", "quality", "efficiency", "reliability", "scalable", "scale",
+    "optimize", "optimization", "automate", "automated", "automation", "manage",
+    "create", "develop", "implement", "maintain", "operate", "run", "own", "lead",
+    "engineer", "engineering", "software", "application", "applications", "tool", "tools",
+    "workflow", "workflows", "end", "result", "results", "impact", "including",
+    "while", "which", "their", "its", "all", "more", "most", "than", "about",
+}
+GENERIC_KEYS = {canonical(word) for word in GENERIC_WORDS}

@@ -35,7 +35,7 @@ streamlit run frontend/streamlit_app.py
 - Trace each suggested bullet to the experience records it cites, and flag claims that cannot be traced (see below)
 - Optionally send only the most relevant verified records, ranked with a local embedding model
 - Review suggested summary and bullets in Streamlit: keep or drop each bullet and edit its wording
-- Store your contact details, education and work history (positions) once
+- Store your contact details, education and work history (positions) once, or pre-fill them from the imported resume
 - Export the reviewed draft as a single-column, ATS-safe DOCX in one of three templates, with each bullet placed under the position it belongs to
 
 ## Experience API
@@ -55,8 +55,13 @@ streamlit run frontend/streamlit_app.py
 
 ## Profile and work history API
 - `GET /profile` / `PUT /profile` — name, headline, email, phone, location, links, education
+- `POST /resume/extract-profile` — propose profile details and positions from the latest resume; saves nothing
+- `POST /profile/import` — apply a proposal: fills only empty profile fields and adds positions not already saved
 - `GET /positions` / `POST /positions` — list (by `sort_order`, lowest first) and add positions
 - `PUT /positions/{id}` / `DELETE /positions/{id}` — update or delete a position
+
+### Pre-filling from your resume
+"Pre-fill from imported resume" in the Master resume tab reads your latest resume. Email, phone and links are found by pattern; name, headline, location, education and positions are read by the local model. Every value the model returns must appear in the resume text, word for word: anything else (a reworded title, an employer that is not there) is left out and listed, so you can see what was dropped. You review the proposal before applying it, and applying never overwrites a field you have already filled in.
 
 ## DOCX export
 ```json
@@ -83,10 +88,11 @@ Each verified record is sent to the model labelled `[E<id>]`, and every suggeste
 - **Invalid evidence ids**: the bullet cites a record that was not supplied, such as an unverified one.
 - **Unsupported numbers**: a number appears that is in neither your resume nor the cited records.
 - **Unsupported job terms**: a word from the job description appears that is in none of your sources, which often means a requirement was copied into the claim.
+- **Mixed sources**: for a bullet that cites records, a specific word or number that is not in those records but is in another source (another record or your resume). This catches two separate facts merged into one bullet, such as one project's metric attached to another project. Common resume words (built, improved, team, data, …) are ignored.
 
 Terms are compared after light normalisation (`backend/app/matching.py`): plurals and verb forms (`pipelines`/`pipeline`, `built`/`building`), derived nouns (`automation`/`automate`), common abbreviations (`k8s`/Kubernetes, `ML`/machine learning, `CI/CD`/continuous integration) and a few verbs that make the same claim (`ran`/`operated`, `developed`/`built`). Verbs that claim scope, such as owned, led or managed, are deliberately not treated as synonyms.
 
-Flagged bullets are unticked in the draft tab with the reasons shown. The check is still word-based, so it can flag an accurate bullet that uses different words, and it cannot tell when a word from your sources is attached to the wrong fact: tick a bullet again after checking it.
+Flagged bullets are unticked in the draft tab with the reasons shown. The checks are word-based, so they can flag an accurate bullet that uses different words; and the mixed-source check only applies to bullets that cite records, so a resume-only bullet that merges two resume lines is not caught. Tick a bullet again after checking it.
 
 ## Semantic retrieval (optional)
 By default every verified record goes to the model. With a large library, set a local embedding model in `.env`:
@@ -105,7 +111,10 @@ python -m evals.run_eval          # live run against your Ollama model
 python -m evals.run_eval --mock   # recorded responses, no Ollama
 pytest                            # includes the recorded cases as regression tests
 ```
-To add a case from your own applications, copy a file in `evals/cases/`, replace the resume, job and evidence with anonymised text (remove names, employers and contact details you would not share), and list the terms the candidate must not claim. `mock_response` and `mock_expect` are optional: without them the case runs only in the live eval.
+### Adding cases from your own applications
+After generating a draft, open "Save as an evaluation case" in the draft tab, name the case, and list skills you must not be credited with and gaps the draft should report. The case is written to `evals/cases/private/`, which git ignores, with your name, contact details, links and company names (from your profile, positions, evidence and the job) replaced by placeholders, and any other emails, phone numbers and URLs removed. This is a best-effort pass: read the file before sharing or moving it into `evals/cases/`. Private cases run in the live and mock evals and in `pytest` on your machine.
+
+You can also write a case by hand: copy a file in `evals/cases/`. `mock_response` and `mock_expect` are optional; without `mock_response` a case runs only in the live eval.
 
 A case passes when the draft has bullets, reports the expected gap, and every forbidden term that appears is flagged by the evidence checks. Reports are written to `evals/results/`. Run the live eval after changing the model or the prompts.
 
@@ -114,9 +123,10 @@ A case passes when the draft has bullets, reports the expected gap, and every fo
 - Original document formatting is not preserved.
 - Keyword overlap is a simple baseline, not an ATS score.
 - Generated content must be reviewed; the model can still make mistakes.
+- Reasoning models such as qwen3 can take minutes per request. Raise `OLLAMA_TIMEOUT` (seconds, default 600) if requests time out.
 - The experience library is local SQLite data. Back up the database file if you need to preserve it.
 
 ## Next milestones
-1. Grow the evaluation set with real, anonymised resumes and job descriptions.
-2. Parse contact details and positions from the imported resume to pre-fill the profile.
-3. Detect a source word attached to the wrong fact (e.g. using an embedding comparison per claim).
+1. Capture several real cases and tune the checks against them (false flags vs. misses).
+2. Extend the mixed-source check to resume-only bullets by matching each bullet to the resume line it rewrites.
+3. Add OCR for scanned PDFs.

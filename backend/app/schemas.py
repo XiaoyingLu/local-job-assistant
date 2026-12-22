@@ -51,3 +51,14 @@ class ExportRequest(BaseModel):
     keywords: list[str] = Field(default_factory=list, max_length=200)
     template: Literal["classic", "compact", "highlights"] = "highlights"
     include_contact: bool = True
+
+class ProfileImport(BaseModel):
+    profile: ProfileInput = Field(default_factory=ProfileInput)
+    positions: list[PositionInput] = Field(default_factory=list, max_length=50)
+
+class EvalCaseCapture(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=3, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+    draft: dict
+    forbidden_terms: list[str] = Field(default_factory=list, max_length=50)
+    gap_terms: list[str] = Field(default_factory=list, max_length=50)

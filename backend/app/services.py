@@ -1,7 +1,7 @@
 import json
 import re
 from backend.app.ollama_client import generate
-from backend.app.matching import key_set, keyed_terms
+from backend.app.matching import GENERIC_KEYS, key_set, keyed_terms
 
 STOPWORDS = {
     "and", "or", "the", "a", "an", "to", "of", "in", "for", "with", "on",
@@ -120,14 +120,45 @@ def parse_evidence_ids(value) -> list[int]:
             ids.append(int(match.group()))
     return ids
 
+def evidence_source_text(item: dict) -> str:
+    return (
+        f"{item['company']} {item['project']} {item['role']} {item['content']} "
+        f"{' '.join(item['skills'])} {item['start_date']} {item['end_date']}"
+    )
+
+def mixed_source_terms(text: str, valid_ids: list[int], resume_text: str,
+                       evidence_by_id: dict[int, dict]) -> list[str]:
+    """Specific words and numbers missing from the cited records but present in
+    another source: a sign that facts from different work were combined.
+
+    Only meaningful for a statement that cites records; generic resume words
+    ("improved", "team") are ignored.
+    """
+    if not valid_ids:
+        return []
+    cited_text = " ".join(evidence_source_text(evidence_by_id[i]) for i in valid_ids)
+    other_text = resume_text + " " + " ".join(
+        evidence_source_text(item) for i, item in evidence_by_id.items() if i not in valid_ids
+    )
+    cited_keys = key_set(cited_text, terms(cited_text))
+    other_keys = key_set(other_text, terms(other_text))
+    mixed = {
+        word for key, word in keyed_terms(text, terms(text)).items()
+        if key not in GENERIC_KEYS and key not in cited_keys and key in other_keys
+    }
+    mixed |= (numbers(text) - numbers(cited_text)) & numbers(other_text)
+    return sorted(mixed)
+
 def check_claim(text: str, cited_ids: list[int], job_description: str, resume_text: str,
-                evidence_by_id: dict[int, dict]) -> dict:
+                evidence_by_id: dict[int, dict], check_mixing: bool = True) -> dict:
     """Deterministic checks for one generated statement.
 
     - invalid_evidence_ids: cited ids that were not supplied to the model
     - unsupported_numbers: numbers absent from the resume and the cited evidence
     - unsupported_job_terms: job-description terms absent from every source, which
       often means a requirement was copied into the claim without evidence
+    - mixed_source_terms: for a statement citing records, specific words found only
+      in other sources (see mixed_source_terms)
     """
     valid_ids = [i for i in cited_ids if i in evidence_by_id]
     cited_text = " ".join(
@@ -148,6 +179,10 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
         "invalid_evidence_ids": [i for i in cited_ids if i not in evidence_by_id],
         "unsupported_numbers": sorted(numbers(text) - numbers(resume_text + " " + cited_text)),
         "unsupported_job_terms": sorted(unsupported_terms),
+        "mixed_source_terms": (
+            mixed_source_terms(text, valid_ids, resume_text, evidence_by_id)
+            if check_mixing else []
+        ),
     }
     result["needs_review"] = any(result.values())
     return result
@@ -169,7 +204,8 @@ def validate_draft(draft: dict, job_description: str, resume_text: str,
     draft["suggested_bullets"] = bullets
     # The summary may draw on any supplied record, so check it against all of them.
     draft["summary_validation"] = check_claim(
-        str(draft.get("summary", "")), sorted(evidence_by_id), job_description, resume_text, evidence_by_id
+        str(draft.get("summary", "")), sorted(evidence_by_id), job_description, resume_text,
+        evidence_by_id, check_mixing=False
     )
     draft["evidence_index"] = {
         str(item["id"]): " — ".join(
