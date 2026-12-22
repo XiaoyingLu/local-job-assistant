@@ -5,4 +5,5 @@ __pycache__/
 .env
 data/*
 !data/.gitkeep
-.DS_Storeevals/results/
+.DS_Store
+evals/results/
