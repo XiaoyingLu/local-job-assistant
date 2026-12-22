@@ -80,7 +80,7 @@ def client(tmp_path, monkeypatch):
 def test_extract_endpoint_requires_resume_and_saves_nothing(client, monkeypatch):
     assert client.post("/resume/extract-profile").status_code == 400
     monkeypatch.setattr(profile_extract, "generate",
-                        lambda prompt, json_mode=False: json.dumps(MODEL_OUTPUT))
+                        lambda prompt, json_mode=False, model=None: json.dumps(MODEL_OUTPUT))
     client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})
     response = client.post("/resume/extract-profile")
     assert response.status_code == 200

@@ -104,7 +104,7 @@ def test_tailor_endpoint_returns_validated_draft(tmp_path, monkeypatch):
     init_db()
     prompts = []
 
-    def fake_generate(prompt, json_mode=False):
+    def fake_generate(prompt, json_mode=False, model=None):
         prompts.append(prompt)
         return json.dumps({
             "summary": "Engineer.",

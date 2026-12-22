@@ -43,7 +43,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(config.settings, "database_path", str(tmp_path / "t.sqlite3"))
     monkeypatch.setattr(config.settings, "ollama_embed_model", "")
     monkeypatch.setattr(services, "generate",
-                        lambda prompt, json_mode=False: json.dumps(MODEL_DRAFT))
+                        lambda prompt, json_mode=False, model=None: json.dumps(MODEL_DRAFT))
     init_db()
     with TestClient(app) as test_client:
         test_client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})

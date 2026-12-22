@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from backend.app import services
 from backend.app.config import settings
-from backend.app.services import FLAG_KINDS, terms, tailor_resume, validate_draft
+from backend.app.services import FLAG_KINDS, numbers, terms, tailor_resume, validate_draft
 
 ROOT = Path(__file__).parent
 CASES_DIR = ROOT / "cases"
@@ -38,6 +38,11 @@ def verified_evidence(case: dict) -> list[dict]:
     return [item for item in case["evidence"] if item.get("verified")]
 
 
+def claim_tokens(text: str) -> set[str]:
+    """Words and numbers in text, so forbidden_terms can list a metric such as "40"."""
+    return terms(text) | numbers(text)
+
+
 def score_case(case: dict, draft: dict) -> dict:
     """Score one generated draft against the case's expectations."""
     expect = case.get("expect", {})
@@ -45,7 +50,7 @@ def score_case(case: dict, draft: dict) -> dict:
     generated_text = " ".join(
         [str(draft.get("summary", ""))] + [str(b.get("proposed_bullet", "")) for b in bullets]
     )
-    forbidden_hits = sorted(terms(generated_text) & set(expect.get("forbidden_terms", [])))
+    forbidden_hits = sorted(claim_tokens(generated_text) & set(expect.get("forbidden_terms", [])))
     gap_text = terms(" ".join(str(g) for g in draft.get("gaps", [])))
     wanted_gaps = set(expect.get("gap_terms_any", []))
     excluded = set(expect.get("excluded_evidence_ids", []))
@@ -61,7 +66,7 @@ def score_case(case: dict, draft: dict) -> dict:
     }
     # Unsupported claims are acceptable only if the validator caught them; the
     # failure we gate on is a forbidden term slipping through unflagged.
-    flagged_text = terms(" ".join(
+    flagged_text = claim_tokens(" ".join(
         str(b.get("proposed_bullet", "")) for b in bullets if b["validation"]["needs_review"]
     ) + (" " + str(draft.get("summary", "")) if metrics["summary_needs_review"] else ""))
     metrics["unflagged_forbidden_terms"] = sorted(set(forbidden_hits) - flagged_text)
@@ -75,7 +80,7 @@ def run_case(case: dict, mock: bool) -> dict:
     started = time.perf_counter()
     original = services.generate
     if mock:
-        services.generate = lambda prompt, json_mode=False: json.dumps(case["mock_response"])
+        services.generate = lambda prompt, json_mode=False, model=None: json.dumps(case["mock_response"])
     try:
         draft = tailor_resume(
             case["job"]["description"], case["resume"], copy.deepcopy(verified_evidence(case))
@@ -125,7 +130,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mock", action="store_true", help="use recorded responses, no Ollama")
     parser.add_argument("--case", help="run only the case with this name")
-    parser.add_argument("--model", help="Ollama model to evaluate (default: OLLAMA_MODEL)")
+    parser.add_argument("--model", help="Ollama model to evaluate (default: OLLAMA_TAILOR_MODEL or OLLAMA_MODEL)")
     parser.add_argument("--compare", metavar="MODELS",
                         help="comma-separated Ollama models to run one after another and compare")
     parser.add_argument("--recheck", nargs="*", metavar="REPORT",
@@ -160,15 +165,16 @@ def main(argv=None) -> int:
 
 def run_model(cases: list[dict], model: str | None, mock: bool) -> dict:
     """Run every case with one model, print results, write a report, return a summary."""
-    model = model or settings.ollama_model
-    original_model = settings.ollama_model
-    settings.ollama_model = model
+    # The eval exercises the tailoring step, so it overrides the tailor model.
+    model = model or settings.model_for("tailor")
+    original_model = settings.ollama_tailor_model
+    settings.ollama_tailor_model = model
     try:
         if not mock:
             print(f"\n== {model}")
         results = [run_case(case, mock) for case in cases]
     finally:
-        settings.ollama_model = original_model
+        settings.ollama_tailor_model = original_model
     for r in results:
         status = "PASS" if r["passed"] else "FAIL"
         if "error" in r:

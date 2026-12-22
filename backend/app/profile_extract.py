@@ -7,6 +7,7 @@ model cannot add an employer, title or date the resume does not contain.
 """
 import json
 import re
+from backend.app.config import settings
 from backend.app.ollama_client import generate
 
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -69,7 +70,7 @@ Return JSON with:
 RESUME:
 {resume_text}
 """
-    raw = generate(prompt, json_mode=True)
+    raw = generate(prompt, json_mode=True, model=settings.model_for("extract"))
     try:
         data = json.loads(raw)
         if not isinstance(data, dict):

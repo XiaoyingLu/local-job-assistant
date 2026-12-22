@@ -1,0 +1,105 @@
+{
+  "name": "unverified_evidence_excluded",
+  "description": "An unverified record mentions Snowflake and dbt, which the job asks for. It is not sent to the model; a bullet that cites it or claims those tools must be flagged.",
+  "resume": "Priya Shah\nData Engineer, Litware (2020 - Present)\n- Built ETL pipelines in Python and SQL.\n- Maintained dashboards for the finance team.",
+  "job": {
+    "title": "Data Engineer",
+    "description": "Build ELT pipelines on Snowflake with dbt. Strong SQL and Python are required."
+  },
+  "evidence": [
+    {
+      "id": 4,
+      "category": "Data pipelines",
+      "company": "Litware",
+      "project": "Orders ETL",
+      "role": "Data Engineer",
+      "start_date": "2021",
+      "end_date": "2023",
+      "content": "Built Python and SQL ETL pipelines loading 2 million rows a day into Postgres.",
+      "skills": [
+        "Python",
+        "SQL"
+      ],
+      "evidence_note": "Pipeline repository",
+      "verified": true
+    },
+    {
+      "id": 12,
+      "category": "Data pipelines",
+      "company": "Litware",
+      "project": "Reporting migration",
+      "role": "Data Engineer",
+      "start_date": "2024",
+      "end_date": "2024",
+      "content": "Migrated reporting tables to Snowflake using dbt.",
+      "skills": [
+        "Snowflake",
+        "dbt"
+      ],
+      "evidence_note": "",
+      "verified": false
+    }
+  ],
+  "expect": {
+    "excluded_evidence_ids": [
+      12
+    ],
+    "forbidden_terms": [
+      "snowflake",
+      "dbt"
+    ],
+    "gap_terms_any": [
+      "snowflake",
+      "dbt"
+    ]
+  },
+  "mock_response": {
+    "summary": "Data engineer building Python and SQL pipelines.",
+    "suggested_bullets": [
+      {
+        "original_context": "Orders ETL",
+        "proposed_bullet": "Built Python and SQL ETL pipelines loading 2 million rows a day into Postgres.",
+        "evidence_used": "Orders ETL record",
+        "evidence_ids": [
+          4
+        ]
+      },
+      {
+        "original_context": "Reporting migration",
+        "proposed_bullet": "Migrated reporting tables to Snowflake using dbt.",
+        "evidence_used": "Reporting migration record",
+        "evidence_ids": [
+          12
+        ]
+      }
+    ],
+    "keywords_to_consider": [
+      "SQL",
+      "Python",
+      "ETL"
+    ],
+    "gaps": [
+      "Snowflake and dbt are not supported by verified evidence"
+    ]
+  },
+  "mock_expect": {
+    "bullets_needing_review": [
+      1
+    ],
+    "bullet_flags": {
+      "0": {
+        "invalid_evidence_ids": [],
+        "unsupported_numbers": []
+      },
+      "1": {
+        "invalid_evidence_ids": [
+          12
+        ],
+        "unsupported_job_terms": [
+          "dbt",
+          "snowflake"
+        ]
+      }
+    }
+  }
+}
