@@ -8,9 +8,10 @@ SYSTEM_PROMPT = (
     "Return valid JSON when asked."
 )
 
-def generate(prompt: str, json_mode: bool = False) -> str:
+def generate(prompt: str, json_mode: bool = False, model: str | None = None) -> str:
+    model = model or settings.ollama_model
     payload = {
-        "model": settings.ollama_model,
+        "model": model,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": prompt}
@@ -30,18 +31,18 @@ def generate(prompt: str, json_mode: bool = False) -> str:
         return response.json()["message"]["content"]
     except requests.Timeout as exc:
         raise RuntimeError(
-            f"Ollama model '{settings.ollama_model}' did not answer within "
+            f"Ollama model '{model}' did not answer within "
             f"{settings.ollama_timeout}s. Increase OLLAMA_TIMEOUT or use a faster model."
         ) from exc
     except requests.HTTPError as exc:
         raise RuntimeError(
-            f"Ollama returned an error for model '{settings.ollama_model}': "
+            f"Ollama returned an error for model '{model}': "
             f"{exc.response.text[:300] if exc.response is not None else exc}"
         ) from exc
     except requests.RequestException as exc:
         raise RuntimeError(
             f"Cannot reach Ollama at {settings.ollama_base_url}. "
-            "Start Ollama and check that the configured model is installed."
+            f"Start Ollama and check that model '{model}' is installed."
         ) from exc
 
 def embed(texts: list[str], model: str | None = None) -> list[list[float]]:

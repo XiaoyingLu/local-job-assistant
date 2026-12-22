@@ -113,10 +113,19 @@ EVIDENCE_TOP_K=8
 ```
 When you have more than `EVIDENCE_TOP_K` verified records, only the most relevant ones to the job are sent. Embeddings are cached in SQLite and recomputed only when a record changes. If embedding fails, all verified records are used and the draft notes why.
 
-## Evaluation
-`evals/cases/*.json` holds sample resumes, jobs and evidence with expected behaviour (terms that must not be claimed, gaps that should be reported).
+## Using a different model per task
+`OLLAMA_MODEL` is used for every step unless you set a model for a step in `.env`:
 ```bash
-python -m evals.run_eval          # live run against your Ollama model
+OLLAMA_ANALYZE_MODEL=qwen3:latest   # job analysis
+OLLAMA_TAILOR_MODEL=gemma4:latest   # resume drafts
+OLLAMA_EXTRACT_MODEL=               # profile pre-fill; empty means OLLAMA_MODEL
+```
+This lets a faster model write drafts while a stronger one analyses the job. `GET /health` lists the model each step uses. Compare candidates for the tailor step with `--compare` (below) before switching.
+
+## Evaluation
+`evals/cases/*.json` holds sample resumes, jobs and evidence with expected behaviour (terms or numbers that must not be claimed, gaps that should be reported). The bundled cases cover keyword stuffing, a job with no matching evidence, abbreviations and synonyms, scope inflation (contributed vs. led), invented metrics, and an unverified record that must not be used.
+```bash
+python -m evals.run_eval          # live run against your tailor model
 python -m evals.run_eval --mock   # recorded responses, no Ollama
 python -m evals.run_eval --recheck  # re-run the checks on drafts from earlier live runs
 python -m evals.run_eval --model gemma4:latest              # live run with another model
@@ -130,9 +139,9 @@ After generating a draft, open "Save as an evaluation case" in the draft tab, na
 
 You can also write a case by hand: copy a file in `evals/cases/`. `mock_response` and `mock_expect` are optional; without `mock_response` a case runs only in the live eval.
 
-A case passes when the draft has bullets, reports the expected gap, and every forbidden term that appears is flagged by the evidence checks. Reports are written to `evals/results/`. Run the live eval after changing the model or the prompts.
+A case passes when the draft has bullets, reports the expected gap, and every forbidden term or number that appears is flagged by the evidence checks. `--model` and `--compare` replace only the tailor model, since that is the step the eval exercises. Reports are written to `evals/results/`. Run the live eval after changing the model or the prompts.
 
-A sample comparison on the three bundled cases (one local machine, `OLLAMA_TIMEOUT=600`): qwen3 and gemma4 both passed 3/3 with no forbidden claim left unflagged. gemma4 took about 71 s per case against 122 s for qwen3, but cited evidence less often (25% of bullets against 50%). qwen2.5-coder:14b did not answer within the timeout. With three cases this is a smoke test, not a ranking.
+A sample comparison on the first three bundled cases (one local machine, `OLLAMA_TIMEOUT=600`): qwen3 and gemma4 both passed 3/3 with no forbidden claim left unflagged. gemma4 took about 71 s per case against 122 s for qwen3, but cited evidence less often (25% of bullets against 50%). qwen2.5-coder:14b did not answer within the timeout. With three cases this is a smoke test, not a ranking.
 
 ## Important limitations
 - Scanned PDFs are read with Tesseract OCR, which must be installed separately (macOS: `brew install tesseract`; Debian/Ubuntu: `sudo apt install tesseract-ocr`). Without it, a scanned PDF is rejected with these instructions. Set `OCR_LANGUAGE` (e.g. `eng+deu`) for other languages; check OCR text for recognition errors.
@@ -144,5 +153,5 @@ A sample comparison on the three bundled cases (one local machine, `OLLAMA_TIMEO
 
 ## Next milestones
 1. Capture several real cases and tune the checks against them with `--recheck` (false flags vs. misses).
-2. Add more synthetic eval cases (e.g. scope inflation, invented metrics) so model comparisons separate models better; three cases is too few to rank them.
-3. Let the tailor step run a faster model while keeping analysis on a stronger one, if comparisons show the trade-off is worth it.
+2. Re-run `--compare` on all six bundled cases and pick a default tailor model from the result.
+3. Run the eval several times per model to measure how much results vary between runs.

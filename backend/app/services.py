@@ -1,5 +1,6 @@
 import json
 import re
+from backend.app.config import settings
 from backend.app.ollama_client import generate
 from backend.app.matching import GENERIC_KEYS, SCOPE_KEYS, canonical, key_set, keyed_terms
 
@@ -37,7 +38,7 @@ importance [must-have/important/nice-to-have], keywords [array]), keywords (arra
 JOB DESCRIPTION:
 {description}
 """
-    raw = generate(prompt, json_mode=True)
+    raw = generate(prompt, json_mode=True, model=settings.model_for("analyze"))
     try:
         data = json.loads(raw)
         if not isinstance(data.get("requirements"), list):
@@ -92,7 +93,7 @@ SOURCE RESUME:
 EXPERIENCE EVIDENCE:
 {evidence_block}
 """
-    raw = generate(prompt, json_mode=True)
+    raw = generate(prompt, json_mode=True, model=settings.model_for("tailor"))
     try:
         data = json.loads(raw)
         for key in ("summary", "suggested_bullets", "keywords_to_consider", "gaps"):

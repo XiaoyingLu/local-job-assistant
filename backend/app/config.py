@@ -5,6 +5,11 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:7b"
     # Seconds to wait for a generation. Reasoning models such as qwen3 can take minutes.
     ollama_timeout: int = 600
+    # Optional per-task models; empty means use ollama_model. Lets a fast model write
+    # drafts while a stronger one analyses the job, or the other way round.
+    ollama_analyze_model: str = ""
+    ollama_tailor_model: str = ""
+    ollama_extract_model: str = ""
     database_path: str = "./data/job_assistant.sqlite3"
     # OCR for scanned PDFs (needs Tesseract installed). Language codes as Tesseract
     # uses them, e.g. "eng" or "eng+deu".
@@ -16,5 +21,9 @@ class Settings(BaseSettings):
     ollama_embed_model: str = ""
     evidence_top_k: int = 8
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    def model_for(self, task: str) -> str:
+        """The model for a task ("analyze", "tailor" or "extract")."""
+        return getattr(self, f"ollama_{task}_model", "") or self.ollama_model
 
 settings = Settings()

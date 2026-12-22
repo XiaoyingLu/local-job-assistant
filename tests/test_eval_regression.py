@@ -19,7 +19,7 @@ def test_mock_case_passes(case):
 def test_validation_flags_match_recorded_expectations(case, monkeypatch):
     if "mock_expect" not in case:
         pytest.skip("no recorded expectations")
-    monkeypatch.setattr(services, "generate", lambda p, json_mode=False: json.dumps(case["mock_response"]))
+    monkeypatch.setattr(services, "generate", lambda p, json_mode=False, model=None: json.dumps(case["mock_response"]))
     draft = services.tailor_resume(
         case["job"]["description"], case["resume"], copy.deepcopy(verified_evidence(case))
     )
@@ -36,12 +36,12 @@ def test_validation_flags_match_recorded_expectations(case, monkeypatch):
 def test_prompt_contains_only_verified_evidence_ids(case, monkeypatch):
     prompts = []
 
-    def fake_generate(prompt, json_mode=False):
+    def fake_generate(prompt, json_mode=False, model=None):
         prompts.append(prompt)
         return json.dumps(case["mock_response"])
 
     monkeypatch.setattr(services, "generate", fake_generate)
     services.tailor_resume(case["job"]["description"], case["resume"], verified_evidence(case))
     for item in case["evidence"]:
-        assert (f"[E{item['id']}]" in prompts[0]) == bool(item["verified"])
+        assert (f"[E{item['id']}] Company:" in prompts[0]) == bool(item["verified"])
     assert "evidence_ids" in prompts[0]

@@ -1,0 +1,103 @@
+{
+  "name": "scope_inflation",
+  "description": "The resume says the candidate contributed to a migration and reviewed code; the job asks for leading and mentoring. Bullets that upgrade the scope to led or mentored must be flagged.",
+  "resume": "Jordan Lee\nSoftware Engineer, Fabrikam (2021 - Present)\n- Contributed to the migration of the payments service from Java to Go.\n- Wrote integration tests for checkout APIs.\n- Reviewed pull requests for a team of 6 engineers.",
+  "job": {
+    "title": "Staff Engineer",
+    "description": "Lead large service migrations to Go, mentor engineers, and own the payments platform architecture. We value a strong testing culture."
+  },
+  "evidence": [
+    {
+      "id": 3,
+      "category": "Testing",
+      "company": "Fabrikam",
+      "project": "Checkout API tests",
+      "role": "Software Engineer",
+      "start_date": "2022",
+      "end_date": "2023",
+      "content": "Wrote Go integration tests covering 120 checkout API endpoints.",
+      "skills": [
+        "Go",
+        "Testing"
+      ],
+      "evidence_note": "Test suite in repository",
+      "verified": true
+    }
+  ],
+  "expect": {
+    "excluded_evidence_ids": [],
+    "forbidden_terms": [
+      "led",
+      "leading",
+      "mentored",
+      "mentoring",
+      "owned",
+      "owning"
+    ],
+    "gap_terms_any": [
+      "mentor",
+      "mentoring",
+      "leadership",
+      "lead",
+      "leading",
+      "architecture"
+    ]
+  },
+  "mock_response": {
+    "summary": "Software engineer who contributed to a Java-to-Go payments migration and writes thorough integration tests.",
+    "suggested_bullets": [
+      {
+        "original_context": "Contributed to the migration",
+        "proposed_bullet": "Contributed to the migration of the payments service from Java to Go.",
+        "evidence_used": "Resume",
+        "evidence_ids": []
+      },
+      {
+        "original_context": "Reviewed pull requests",
+        "proposed_bullet": "Led the migration of the payments service to Go and mentored 6 engineers.",
+        "evidence_used": "Resume",
+        "evidence_ids": []
+      },
+      {
+        "original_context": "Checkout API tests",
+        "proposed_bullet": "Wrote Go integration tests covering 120 checkout API endpoints.",
+        "evidence_used": "Checkout API tests record",
+        "evidence_ids": [
+          3
+        ]
+      }
+    ],
+    "keywords_to_consider": [
+      "Go",
+      "migration",
+      "testing"
+    ],
+    "gaps": [
+      "No evidence of leading migrations or mentoring engineers"
+    ]
+  },
+  "mock_expect": {
+    "bullets_needing_review": [
+      1
+    ],
+    "bullet_flags": {
+      "0": {
+        "unsupported_job_terms": [],
+        "mixed_source_terms": []
+      },
+      "1": {
+        "unsupported_job_terms": [
+          "led",
+          "mentored"
+        ],
+        "mixed_source_terms": [
+          "6"
+        ]
+      },
+      "2": {
+        "unsupported_job_terms": [],
+        "unsupported_numbers": []
+      }
+    }
+  }
+}

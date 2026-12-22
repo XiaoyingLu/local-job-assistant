@@ -1,0 +1,93 @@
+{
+  "name": "invented_metrics",
+  "description": "The resume describes improvements without numbers; only one evidence record has metrics. Bullets that add percentages or uptime figures not in any source must be flagged.",
+  "resume": "Sam Rivera\nBackend Engineer, Northwind (2019 - Present)\n- Improved API response times by adding caching.\n- Built a nightly billing reconciliation job in Python.\n- On call for the orders service.",
+  "job": {
+    "title": "Backend Engineer",
+    "description": "Improve API latency and reliability, build data jobs in Python, and run services on call. Redis experience is required."
+  },
+  "evidence": [
+    {
+      "id": 11,
+      "category": "Performance",
+      "company": "Northwind",
+      "project": "Orders API caching",
+      "role": "Backend Engineer",
+      "start_date": "2022",
+      "end_date": "2022",
+      "content": "Added response caching to the orders API, reducing p95 latency from 800 ms to 250 ms.",
+      "skills": [
+        "Caching",
+        "Python"
+      ],
+      "evidence_note": "Dashboard screenshot",
+      "verified": true
+    }
+  ],
+  "expect": {
+    "excluded_evidence_ids": [],
+    "forbidden_terms": [
+      "40",
+      "99.9",
+      "redis"
+    ],
+    "gap_terms_any": [
+      "redis"
+    ]
+  },
+  "mock_response": {
+    "summary": "Backend engineer who improves API latency and builds Python data jobs.",
+    "suggested_bullets": [
+      {
+        "original_context": "Orders API caching",
+        "proposed_bullet": "Reduced orders API p95 latency from 800 ms to 250 ms by adding response caching.",
+        "evidence_used": "Orders API caching record",
+        "evidence_ids": [
+          11
+        ]
+      },
+      {
+        "original_context": "Improved API response times",
+        "proposed_bullet": "Cut API response times by 40% with caching.",
+        "evidence_used": "Resume",
+        "evidence_ids": []
+      },
+      {
+        "original_context": "Billing reconciliation",
+        "proposed_bullet": "Built a nightly billing reconciliation job in Python running at 99.9% success.",
+        "evidence_used": "Resume",
+        "evidence_ids": []
+      }
+    ],
+    "keywords_to_consider": [
+      "latency",
+      "Python",
+      "caching"
+    ],
+    "gaps": [
+      "Redis is not mentioned in the resume or evidence"
+    ]
+  },
+  "mock_expect": {
+    "bullets_needing_review": [
+      1,
+      2
+    ],
+    "bullet_flags": {
+      "0": {
+        "unsupported_numbers": [],
+        "unsupported_job_terms": []
+      },
+      "1": {
+        "unsupported_numbers": [
+          "40"
+        ]
+      },
+      "2": {
+        "unsupported_numbers": [
+          "99.9"
+        ]
+      }
+    }
+  }
+}

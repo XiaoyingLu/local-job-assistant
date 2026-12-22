@@ -34,13 +34,17 @@ def serialize_experience(row):
     item["verified"] = bool(item.get("verified", 0))
     return item
 
+def task_models() -> dict:
+    return {task: settings.model_for(task) for task in ("analyze", "tailor", "extract")}
+
 @app.get("/health")
 def health():
     try:
         result = generate("Reply with OK.")
-        return {"status": "ok", "ollama": "connected", "model_response": result[:20]}
+        return {"status": "ok", "ollama": "connected", "model_response": result[:20],
+                "models": task_models()}
     except Exception as exc:
-        return {"status": "degraded", "ollama": str(exc)}
+        return {"status": "degraded", "ollama": str(exc), "models": task_models()}
 
 @app.post("/resume/upload")
 async def upload_resume(file: UploadFile = File(...)):
