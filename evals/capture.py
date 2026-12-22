@@ -80,7 +80,8 @@ def main(argv=None) -> int:
         case, warnings = build_eval_case(
             name, job, resume_text, evidence, load_profile(), load_positions(),
             draft=draft, letter=letter, forbidden_terms=words(args.forbid),
-            gap_terms=words(args.gap), allowed_terms=words(args.allow))
+            gap_terms=words(args.gap), allowed_terms=words(args.allow),
+            supplied_ids={item["id"] for item in verified})
         try:
             path = write_case(case, settings.eval_private_dir)
         except FileExistsError as exc:

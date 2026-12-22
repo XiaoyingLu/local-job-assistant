@@ -111,6 +111,28 @@ def test_resume_name_only_accepts_a_name_like_first_line():
     from backend.app.eval_capture import resume_name
     assert resume_name("\n  Sam (Lee) Park\nEngineer") == "Sam (Lee) Park"
     assert resume_name("sam@mail.test | 555 0100\nSam Park") == ""
+    for line in ("Senior Software Engineer", "Curriculum Vitae", "Professional Summary",
+                 "jordan lee"):
+        assert resume_name(line + "\nmore") == "", line
+
+
+def test_case_keeps_only_the_verified_records_the_model_was_given():
+    from backend.app.eval_capture import build_eval_case
+
+    def record(i, verified):
+        return {"id": i, "category": "c", "company": "", "project": "", "role": "",
+                "start_date": "", "end_date": "", "content": f"fact {i}", "skills": [],
+                "evidence_note": "", "verified": verified}
+    evidence = [record(1, True), record(2, True), record(3, False)]
+    job = {"title": "Engineer", "description": "Build things."}
+    draft = {"summary": "", "suggested_bullets": [], "evidence_index": {"1": "fact 1"}}
+    case, _ = build_eval_case("c1", job, "Jordan Lee\nBuilt things.", evidence, {}, [],
+                              draft=draft)
+    assert [e["id"] for e in case["evidence"]] == [1, 3]
+    assert case["expect"]["excluded_evidence_ids"] == [3]
+    case, _ = build_eval_case("c2", job, "Jordan Lee", evidence, {}, [], draft=draft,
+                              supplied_ids={2})
+    assert [e["id"] for e in case["evidence"]] == [2, 3]
 
 
 def test_capture_cli_generates_and_saves_private_cases(client, tmp_path, monkeypatch, capsys):

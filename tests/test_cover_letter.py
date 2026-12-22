@@ -75,6 +75,15 @@ def test_phrases_about_the_employer_are_not_claims():
     assert second["validation"]["unsupported_job_terms"] == ["kafka"]
 
 
+def test_own_claims_after_an_employer_phrase_are_still_checked():
+    for text in ("I was drawn to your platform because I led Kafka migrations.",
+                 "Your focus on payments matches my work running Kafka.",
+                 "I admire your testing culture, having run Kafka for years."):
+        letter = {"paragraphs": [{"text": text, "evidence_ids": []}], "gaps": []}
+        validation = check(letter)["paragraphs"][0]["validation"]
+        assert "kafka" in validation["unsupported_job_terms"], text
+
+
 def test_agentic_matches_agent_in_the_sources():
     job = "Build agentic workflows and lead an agentic-first approach."
     resume = "Built an enterprise LLM agent backend with FastAPI."

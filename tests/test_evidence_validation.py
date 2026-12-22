@@ -269,3 +269,13 @@ def test_verbatim_wrapped_bullets_are_not_flagged_as_mixed():
     # Facts from two bullets are still caught.
     merged = "Built a cloud-native ingestion platform with SFTP sources, reducing job failures by 35%."
     assert "35" in mixed_source_terms(merged, [], WRAPPED_RESUME, {})
+
+
+def test_resume_lines_keep_unmarked_lines_without_periods_apart():
+    from backend.app.services import resume_lines
+    resume = ("Senior Engineer, Acme\n2020 - Present\nBuilt Kafka pipelines for billing\n"
+              "Led migration of 40 services to Kubernetes")
+    lines = resume_lines(resume)
+    assert lines[-2:] == ["Built Kafka pipelines for billing",
+                          "Led migration of 40 services to Kubernetes"]
+    assert "40" in mixed_source_terms("Built Kafka pipelines for 40 services", [], resume, {})

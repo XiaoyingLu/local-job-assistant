@@ -17,15 +17,27 @@ def labels(words) -> list[str]:
     return sorted({str(w).strip().lower() for w in words or [] if str(w).strip()})
 
 
+# Words that make a first resume line a heading or job title rather than a name.
+NOT_NAME_WORDS = frozenset(
+    "resume résumé curriculum vitae cv summary professional profile contact experience "
+    "senior junior lead principal staff chief head software engineer engineering developer "
+    "manager analyst scientist designer consultant architect specialist director intern "
+    "data full stack backend frontend web cloud devops product project sales marketing "
+    "the and of for at".split())
+
+
 def resume_name(resume_text: str) -> str:
-    """The candidate's name from the first resume line, when it looks like one
-    (2-5 words, no digits, @ or |), for anonymising before a profile is saved."""
+    """The candidate's name from the first resume line, when it looks like one, for
+    anonymising before a profile is saved: 2-5 capitalised words, no digits or
+    symbols, none of them a common resume or job-title word."""
     for line in resume_text.splitlines():
         line = line.strip()
         if not line:
             continue
-        words = line.split()
-        if 2 <= len(words) <= 5 and not re.search(r"[\d@|:/]", line):
+        words = [w.strip("()\"',.") for w in line.split()]
+        if (2 <= len(words) <= 5 and not re.search(r"[\d@|:/]", line)
+                and all(w[:1].isupper() for w in words if w)
+                and not {w.lower() for w in words} & NOT_NAME_WORDS):
             return line
         return ""
     return ""
@@ -34,13 +46,24 @@ def resume_name(resume_text: str) -> str:
 def build_eval_case(name: str, job: dict, resume_text: str, evidence: list[dict],
                     profile: dict, positions: list[dict], draft: dict | None = None,
                     letter: dict | None = None, forbidden_terms=(), gap_terms=(),
-                    allowed_terms=()) -> tuple[dict, list[str]]:
+                    allowed_terms=(), supplied_ids=None) -> tuple[dict, list[str]]:
     """Return (anonymised case, warnings about what could not be anonymised).
 
     forbidden_terms: words the candidate must not be credited with; a check that
     misses one is a miss. allowed_terms: words that are accurate for the candidate
     even though no source says them; a check that flags one is a false flag.
+    supplied_ids: the verified records the model was given (retrieval may send only
+    some). Other verified records are left out, so a recheck sees the same sources
+    as the generation; unverified records are kept for the exclusion check. When
+    None, the ids are read from the draft's or letter's evidence_index, if any.
     """
+    if supplied_ids is None:
+        indexes = [out["evidence_index"] for out in (draft, letter)
+                   if out and isinstance(out.get("evidence_index"), dict)]
+        if indexes:
+            supplied_ids = {int(i) for index in indexes for i in index}
+    if supplied_ids is not None:
+        evidence = [e for e in evidence if not e["verified"] or e["id"] in supplied_ids]
     case = {
         "name": name,
         "description": f"Captured from the app for job: {job['title']}",

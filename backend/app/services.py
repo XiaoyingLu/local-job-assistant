@@ -170,14 +170,28 @@ def is_heading(line: str) -> bool:
     letters = re.sub(r"[^A-Za-z]", "", line)
     return len(letters) >= 4 and letters.isupper()
 
+# Words a wrapped line can stop on in the middle of a phrase.
+CONTINUATION_WORDS = frozenset(
+    "and or of with to the a an for in on at by from using across into via as that "
+    "which including between within over through".split())
+
+def ends_mid_phrase(line: str) -> bool:
+    line = line.rstrip()
+    if line.endswith((",", "&", "-", "–", "/")):
+        return True
+    words = line.split()
+    return bool(words) and words[-1] in CONTINUATION_WORDS
+
 def resume_lines(resume_text: str) -> list[str]:
     """The resume's logical lines: one per bullet, heading or paragraph.
 
     Text extracted from PDFs wraps one bullet over several lines, sometimes with
-    the bullet mark on a line of its own. A line continues the previous one
-    unless it starts with a bullet mark, follows a blank line, follows a line
-    ending a sentence (. ! ? : ;) without itself starting in lower case or with a
-    digit, or either line is an upper-case heading such as WORK EXPERIENCE."""
+    the bullet mark on a line of its own. A line continues the previous one only
+    when the wrap is evident: it starts in lower case or with a digit, or the
+    previous line stops mid-phrase (on a comma or a word such as "and", "of" or
+    "using"). A bullet mark, a blank line or an upper-case heading such as WORK
+    EXPERIENCE always starts a new line, so lines without bullet marks or
+    closing periods (as in DOCX uploads) stay separate."""
     units: list[str] = []
     current = ""
     for raw in resume_text.splitlines():
@@ -190,13 +204,12 @@ def resume_lines(resume_text: str) -> list[str]:
         text = raw.strip(BULLET_MARKS)
         if not current:
             current = text
-        elif (marked or is_heading(text) or is_heading(current)
-              or (current.rstrip().endswith((".", "!", "?", ":", ";"))
-                  and not re.match(r"[a-z0-9]", text))):
+        elif (not marked and not is_heading(text) and not is_heading(current)
+              and (re.match(r"[a-z0-9]", text) or ends_mid_phrase(current))):
+            current = f"{current} {text}".strip()
+        else:
             units.append(current)
             current = text
-        else:
-            current = f"{current} {text}".strip()
     if current:
         units.append(current)
     return [u for u in units if u]
@@ -469,9 +482,11 @@ LETTER_KEYS = frozenset(canonical(word) for word in LETTER_WORDS)
 
 # A phrase about the employer: "your emphasis on security and auditability",
 # "your mission of empowering institutions". It runs to the end of the sentence,
-# or to a comma followed by I/my/me, where the candidate's own claim resumes.
+# or to the first word where the candidate's own claim resumes: I, my, me, or a
+# word that starts a new clause (because, since, having, while, where, so).
 EMPLOYER_PHRASE_RE = re.compile(
-    r"\byour\b(?:[^.;!?,]|,(?!\s+(?:I|my|me)\b)|[.,](?=\d))*", re.IGNORECASE)
+    r"\byour\b(?:(?!\b(?:I|my|me|mine|myself|because|since|having|while|whereas|where|so)\b)"
+    r"(?:[^.;!?]|[.,](?=\d)))*", re.IGNORECASE)
 
 def without_employer_phrases(text: str) -> str:
     """Text with phrases describing the employer removed: restating what the job
