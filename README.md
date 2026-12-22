@@ -96,6 +96,13 @@ Terms are compared after light normalisation (`backend/app/matching.py`): plural
 
 Flagged bullets are unticked in the draft tab with the reasons shown. The checks are word-based, so they can flag an accurate bullet that uses different words. Tick a bullet again after checking it.
 
+### Confirming flagged words and re-checking edits
+When a flagged word is accurate for your work (for example "designed" where your notes say "built"), select it under the bullet and choose "Confirm and re-check". Confirmed words are stored locally and not flagged again by the same check in any later draft; they are listed under "Confirmed wording" in the Experience library tab, where you can remove them. Only job-term and mixed-source flags can be confirmed: an unsupported number or an invalid evidence id needs a fix in the bullet or a new evidence record instead.
+
+"Re-check edited text" runs the checks again on your edited summary and bullets, without calling the model, so hand edits are checked before export too.
+
+API: `GET/POST /accepted-terms`, `DELETE /accepted-terms/{id}` (body for POST: `{"words": ["designed"], "kind": "unsupported_job_terms"}`), and `POST /jobs/{id}/recheck` with `{"draft": ...}`.
+
 ## Semantic retrieval (optional)
 By default every verified record goes to the model. With a large library, set a local embedding model in `.env`:
 ```bash
@@ -112,6 +119,8 @@ When you have more than `EVIDENCE_TOP_K` verified records, only the most relevan
 python -m evals.run_eval          # live run against your Ollama model
 python -m evals.run_eval --mock   # recorded responses, no Ollama
 python -m evals.run_eval --recheck  # re-run the checks on drafts from earlier live runs
+python -m evals.run_eval --model gemma4:latest              # live run with another model
+python -m evals.run_eval --compare qwen3:latest,gemma4:latest  # several models, then a table
 pytest                            # includes the recorded cases as regression tests
 ```
 Use `--recheck` when changing the checks: it re-validates the drafts saved in earlier live reports with the current code, without calling the model, and lists every flag per bullet with totals. That shows which changes remove false flags and which hide real problems.
@@ -123,6 +132,8 @@ You can also write a case by hand: copy a file in `evals/cases/`. `mock_response
 
 A case passes when the draft has bullets, reports the expected gap, and every forbidden term that appears is flagged by the evidence checks. Reports are written to `evals/results/`. Run the live eval after changing the model or the prompts.
 
+A sample comparison on the three bundled cases (one local machine, `OLLAMA_TIMEOUT=600`): qwen3 and gemma4 both passed 3/3 with no forbidden claim left unflagged. gemma4 took about 71 s per case against 122 s for qwen3, but cited evidence less often (25% of bullets against 50%). qwen2.5-coder:14b did not answer within the timeout. With three cases this is a smoke test, not a ranking.
+
 ## Important limitations
 - Scanned PDFs are read with Tesseract OCR, which must be installed separately (macOS: `brew install tesseract`; Debian/Ubuntu: `sudo apt install tesseract-ocr`). Without it, a scanned PDF is rejected with these instructions. Set `OCR_LANGUAGE` (e.g. `eng+deu`) for other languages; check OCR text for recognition errors.
 - Original document formatting is not preserved.
@@ -133,5 +144,5 @@ A case passes when the draft has bullets, reports the expected gap, and every fo
 
 ## Next milestones
 1. Capture several real cases and tune the checks against them with `--recheck` (false flags vs. misses).
-2. Let the user mark a flag as reviewed, and keep accepted wording so it is not flagged again.
-3. Compare models on the eval set (e.g. qwen3 against a smaller, faster model) and report the trade-off.
+2. Add more synthetic eval cases (e.g. scope inflation, invented metrics) so model comparisons separate models better; three cases is too few to rank them.
+3. Let the tailor step run a faster model while keeping analysis on a stronger one, if comparisons show the trade-off is worth it.

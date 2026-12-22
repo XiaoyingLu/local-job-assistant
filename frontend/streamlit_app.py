@@ -47,6 +47,43 @@ def validation_messages(validation):
         )
     return messages
 
+FLAG_LABELS = {"unsupported_job_terms": "job term", "mixed_source_terms": "from another source"}
+
+
+def draft_with_edits(draft, version):
+    """The draft with the user's current edits to summary, bullets and placement."""
+    edited = {**draft, "summary": st.session_state.get(f"summary_{version}", draft.get("summary", ""))}
+    edited["suggested_bullets"] = []
+    for index, item in enumerate(draft.get("suggested_bullets", [])):
+        edited["suggested_bullets"].append({
+            **item,
+            "proposed_bullet": st.session_state.get(
+                f"bullet_{version}_{index}", item.get("proposed_bullet", "")),
+            "suggested_position_id": st.session_state.get(
+                f"position_{version}_{index}", item.get("suggested_position_id")),
+        })
+    return edited
+
+
+def recheck_draft(job_id, draft, version):
+    """Re-run the evidence checks on the edited draft and show the result."""
+    try:
+        response = requests.post(
+            f"{API}/jobs/{job_id}/recheck", json={"draft": draft_with_edits(draft, version)},
+            timeout=30,
+        )
+    except requests.RequestException as exc:
+        st.error(str(exc))
+        return
+    if not response.ok:
+        show_error(response)
+        return
+    st.session_state["draft"] = response.json()
+    st.session_state["draft_version"] = version + 1
+    st.session_state.pop("export_file", None)
+    st.rerun()
+
+
 def api_get(path):
     response = requests.get(f"{API}{path}", timeout=20)
     response.raise_for_status()
@@ -397,6 +434,32 @@ with experience_tab:
         except requests.RequestException as exc:
             st.error(str(exc))
 
+    st.markdown("#### Confirmed wording")
+    st.caption(
+        "Words you confirmed as accurate for your work when a draft flagged them. "
+        "They are not flagged again. Remove one to have it checked again."
+    )
+    try:
+        accepted_terms = api_get("/accepted-terms")
+    except requests.RequestException:
+        accepted_terms = []
+    if not accepted_terms:
+        st.caption("None yet.")
+    for term in accepted_terms:
+        term_col, remove_col = st.columns([4, 1])
+        with term_col:
+            st.write(
+                f"**{term['word']}** ({FLAG_LABELS.get(term['kind'], term['kind'])})"
+                + (f" — {term['note']}" if term["note"] else "")
+            )
+        with remove_col:
+            if st.button("Remove", key=f"remove_term_{term['id']}"):
+                response = requests.delete(f"{API}/accepted-terms/{term['id']}", timeout=20)
+                if response.status_code == 204:
+                    st.rerun()
+                else:
+                    show_error(response)
+
 with job_tab:
     st.subheader("Add a target opportunity")
     with st.form("job_form"):
@@ -551,6 +614,29 @@ with draft_tab:
             with st.expander("Review and edit", expanded=bool(messages)):
                 for message in messages:
                     st.warning(message)
+                validation = item.get("validation") or {}
+                acceptable = [
+                    (word, kind) for kind in FLAG_LABELS for word in validation.get(kind, [])
+                ]
+                if acceptable:
+                    chosen = st.multiselect(
+                        "Confirm words that are accurate for your work",
+                        list(range(len(acceptable))),
+                        format_func=lambda i, a=acceptable: f"{a[i][0]} ({FLAG_LABELS[a[i][1]]})",
+                        key=f"accept_{version}_{index}",
+                        help="Confirmed words are not flagged again in any draft. "
+                             "Manage them in the Experience library tab.",
+                    )
+                    if st.button("Confirm and re-check", key=f"accept_btn_{version}_{index}",
+                                 disabled=not chosen):
+                        for kind in FLAG_LABELS:
+                            words = [acceptable[i][0] for i in chosen if acceptable[i][1] == kind]
+                            if words:
+                                requests.post(f"{API}/accepted-terms",
+                                              json={"words": words, "kind": kind}, timeout=20)
+                        recheck_draft(draft_job_id, draft, version)
+                if validation.get("accepted_terms"):
+                    st.caption("Confirmed by you: " + ", ".join(validation["accepted_terms"]))
                 st.write("**Original context:**", item.get("original_context", ""))
                 st.write("**Evidence used:**", item.get("evidence_used", ""))
                 cited = item.get("evidence_ids", [])
@@ -589,6 +675,11 @@ with draft_tab:
                 "Keywords to list under Skills in the export",
                 keywords, default=keywords, key=f"keywords_{version}"
             )
+
+        if st.button("Re-check edited text",
+                     help="Runs the evidence checks again on your edited summary and bullets. "
+                          "Does not call the model."):
+            recheck_draft(draft_job_id, draft, version)
 
         st.markdown("### Export")
         total = len(draft.get("suggested_bullets", []))

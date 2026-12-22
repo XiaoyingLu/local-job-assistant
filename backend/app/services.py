@@ -1,7 +1,7 @@
 import json
 import re
 from backend.app.ollama_client import generate
-from backend.app.matching import GENERIC_KEYS, SCOPE_KEYS, key_set, keyed_terms
+from backend.app.matching import GENERIC_KEYS, SCOPE_KEYS, canonical, key_set, keyed_terms
 
 STOPWORDS = {
     "and", "or", "the", "a", "an", "to", "of", "in", "for", "with", "on",
@@ -55,7 +55,8 @@ def format_evidence(item: dict) -> str:
         f"Evidence note: {item['evidence_note']}"
     )
 
-def tailor_resume(job_description: str, resume_text: str, evidence: list[dict]) -> dict:
+def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
+                  accepted: dict[str, set[str]] | None = None) -> dict:
     """Generate a tailored draft from the resume and verified evidence records.
 
     Each item in evidence is a serialized experience record (with id). The model
@@ -101,7 +102,7 @@ EXPERIENCE EVIDENCE:
             raise ValueError("suggested_bullets must be an array")
     except (json.JSONDecodeError, ValueError, TypeError) as exc:
         raise RuntimeError(f"Invalid tailoring JSON: {raw}") from exc
-    return validate_draft(data, job_description, resume_text, evidence)
+    return validate_draft(data, job_description, resume_text, evidence, accepted)
 
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 
@@ -216,26 +217,51 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
     result["needs_review"] = any(result.values())
     return result
 
+# Flags the user may confirm as accurate. Unsupported numbers and invalid evidence
+# ids are not acceptable: they need a fix in the sources or the bullet.
+ACCEPTABLE_KINDS = ("unsupported_job_terms", "mixed_source_terms")
+FLAG_KINDS = ("invalid_evidence_ids", "unsupported_numbers") + ACCEPTABLE_KINDS
+
+def apply_accepted(validation: dict, accepted: dict[str, set[str]] | None) -> dict:
+    """Move flagged words the user has confirmed into accepted_terms and recompute
+    needs_review. accepted maps a flag kind to canonical keys of confirmed words."""
+    validation["accepted_terms"] = []
+    for kind in ACCEPTABLE_KINDS:
+        keys = (accepted or {}).get(kind, set())
+        kept = []
+        for word in validation[kind]:
+            if canonical(str(word)) in keys:
+                validation["accepted_terms"].append(str(word))
+            else:
+                kept.append(word)
+        validation[kind] = kept
+    validation["accepted_terms"] = sorted(set(validation["accepted_terms"]))
+    validation["needs_review"] = any(validation[kind] for kind in FLAG_KINDS)
+    return validation
+
 def validate_draft(draft: dict, job_description: str, resume_text: str,
-                   evidence: list[dict]) -> dict:
-    """Normalize evidence references and attach validation results to the draft."""
+                   evidence: list[dict], accepted: dict[str, set[str]] | None = None) -> dict:
+    """Normalize evidence references and attach validation results to the draft.
+
+    accepted holds words the user confirmed as accurate (see apply_accepted).
+    """
     evidence_by_id = {item["id"]: item for item in evidence}
     bullets = []
     for item in draft.get("suggested_bullets", []):
         if not isinstance(item, dict):
             item = {"proposed_bullet": str(item)}
         item["evidence_ids"] = parse_evidence_ids(item.get("evidence_ids"))
-        item["validation"] = check_claim(
+        item["validation"] = apply_accepted(check_claim(
             str(item.get("proposed_bullet", "")), item["evidence_ids"],
             job_description, resume_text, evidence_by_id
-        )
+        ), accepted)
         bullets.append(item)
     draft["suggested_bullets"] = bullets
     # The summary may draw on any supplied record, so check it against all of them.
-    draft["summary_validation"] = check_claim(
+    draft["summary_validation"] = apply_accepted(check_claim(
         str(draft.get("summary", "")), sorted(evidence_by_id), job_description, resume_text,
         evidence_by_id, check_mixing=False
-    )
+    ), accepted)
     draft["evidence_index"] = {
         str(item["id"]): " — ".join(
             p for p in (item["project"] or item["company"], item["role"]) if p
