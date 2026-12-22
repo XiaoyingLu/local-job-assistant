@@ -141,7 +141,14 @@ You can also write a case by hand: copy a file in `evals/cases/`. `mock_response
 
 A case passes when the draft has bullets, reports the expected gap, and every forbidden term or number that appears is flagged by the evidence checks. `--model` and `--compare` replace only the tailor model, since that is the step the eval exercises. Reports are written to `evals/results/`. Run the live eval after changing the model or the prompts.
 
-A sample comparison on the first three bundled cases (one local machine, `OLLAMA_TIMEOUT=600`): qwen3 and gemma4 both passed 3/3 with no forbidden claim left unflagged. gemma4 took about 71 s per case against 122 s for qwen3, but cited evidence less often (25% of bullets against 50%). qwen2.5-coder:14b did not answer within the timeout. With three cases this is a smoke test, not a ranking.
+A sample comparison on the six bundled cases (one run per model on one local machine, `OLLAMA_TIMEOUT=600`):
+
+| Model | Passed | Avg s/case | Cite rate | Flag rate | Unflagged forbidden |
+|---|---|---|---|---|---|
+| qwen3:latest | 6/6 | 101 | 31% | 25% | 0 |
+| gemma4:latest | 6/6 | 75 | 38% | 12% | 0 |
+
+Both models passed, and no false skill claim got past the checks. qwen3 upgraded "contributed" to "led" and "mentored" in `scope_inflation`; both words were flagged. gemma4 did not inflate scope. Neither model invented a metric or used the unverified record. The remaining false flags were "pipelines" in "CI/CD pipelines" (both models) and "times" in a bullet that combined a resume line with an evidence record (gemma4). In an earlier run on the first three cases, qwen2.5-coder:14b did not answer within the timeout. One run per model is not enough to choose a default; repeat runs before switching.
 
 ## Important limitations
 - Scanned PDFs are read with Tesseract OCR, which must be installed separately (macOS: `brew install tesseract`; Debian/Ubuntu: `sudo apt install tesseract-ocr`). Without it, a scanned PDF is rejected with these instructions. Set `OCR_LANGUAGE` (e.g. `eng+deu`) for other languages; check OCR text for recognition errors.
@@ -153,5 +160,5 @@ A sample comparison on the first three bundled cases (one local machine, `OLLAMA
 
 ## Next milestones
 1. Capture several real cases and tune the checks against them with `--recheck` (false flags vs. misses).
-2. Re-run `--compare` on all six bundled cases and pick a default tailor model from the result.
-3. Run the eval several times per model to measure how much results vary between runs.
+2. Run the eval several times per model to measure how much results vary between runs, then pick a default tailor model (gemma4 led on one run).
+3. Reduce the remaining false flags: nouns such as "pipelines" added to an abbreviation ("CI/CD"), and common words such as "times" in the mixed-source check.
