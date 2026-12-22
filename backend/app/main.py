@@ -5,6 +5,7 @@ from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_text
 from backend.app.schemas import JobCreate, ExperienceItemInput, ExportRequest
 from backend.app.exporter import build_resume_docx
+from backend.app.retrieval import select_evidence
 from backend.app.services import analyze_job, baseline_match, tailor_resume
 from backend.app.ollama_client import generate
 
@@ -197,27 +198,19 @@ def tailor(job_id: int):
         resume = conn.execute(
             "SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        evidence = conn.execute(
-            """SELECT company, project, role, category, content, skills, evidence_note,
-            verified FROM experience_items ORDER BY verified DESC, id"""
-        ).fetchall()
-    if not resume:
-        raise HTTPException(status_code=400, detail="Upload a resume first")
-    evidence_text = []
-    for row in evidence:
-        item = serialize_experience(row)
         # Only verified records may influence generated resume content. Unverified
         # records remain stored in the library for the user to validate later.
-        if not item["verified"]:
-            continue
-        evidence_text.append(
-            f"Company: {item['company']} | Project: {item['project']} | "
-            f"Role: {item['role']} | Category: {item['category']} | "
-            f"Details: {item['content']} | Skills: {', '.join(item['skills'])} | "
-            f"Verification: {'verified' if item['verified'] else 'unverified'} | "
-            f"Evidence note: {item['evidence_note']}"
+        rows = conn.execute(
+            "SELECT * FROM experience_items WHERE verified=1 ORDER BY id"
+        ).fetchall()
+        if not resume:
+            raise HTTPException(status_code=400, detail="Upload a resume first")
+        evidence, retrieval = select_evidence(
+            conn, [serialize_experience(row) for row in rows], job["description"]
         )
     try:
-        return tailor_resume(job["description"], resume["raw_text"], evidence_text)
+        draft = tailor_resume(job["description"], resume["raw_text"], evidence)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+    draft["retrieval"] = retrieval
+    return draft

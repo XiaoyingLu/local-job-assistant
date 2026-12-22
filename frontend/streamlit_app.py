@@ -20,6 +20,26 @@ def show_error(response):
         detail = response.text
     st.error(f"API error ({response.status_code}): {detail}")
 
+def validation_messages(validation):
+    """Turn a claim validation result from the API into readable warnings."""
+    if not validation:
+        return []
+    messages = []
+    if validation.get("invalid_evidence_ids"):
+        ids = ", ".join(f"E{i}" for i in validation["invalid_evidence_ids"])
+        messages.append(f"Cites evidence that was not supplied (unverified or unknown): {ids}")
+    if validation.get("unsupported_numbers"):
+        messages.append(
+            "Numbers not found in your resume or cited evidence: "
+            + ", ".join(validation["unsupported_numbers"])
+        )
+    if validation.get("unsupported_job_terms"):
+        messages.append(
+            "Job-description terms not found in any of your sources: "
+            + ", ".join(validation["unsupported_job_terms"])
+        )
+    return messages
+
 def api_get(path):
     response = requests.get(f"{API}{path}", timeout=20)
     response.raise_for_status()
@@ -314,9 +334,28 @@ with draft_tab:
         if draft_job_id != st.session_state.get("job_id"):
             st.info(f"This draft was generated for job #{draft_job_id}. Generate again for the selected job.")
         st.warning("Review every statement. The model can still make mistakes.")
+        retrieval = draft.get("retrieval", {})
+        if retrieval.get("mode") == "semantic":
+            st.caption(
+                f"Used the {retrieval['used']} most relevant of {retrieval['considered']} "
+                f"verified records (ranked with {retrieval['model']})."
+            )
+        elif retrieval:
+            st.caption(f"Used all {retrieval.get('used', 0)} verified record(s).")
+        if retrieval.get("note"):
+            st.caption(retrieval["note"])
+        stats = draft.get("validation_summary")
+        if stats and stats.get("bullets_needing_review"):
+            st.error(
+                f"{stats['bullets_needing_review']} of {stats['bullets']} bullet(s) contain claims "
+                "the checks could not trace to your sources. They are unticked below."
+            )
+        evidence_index = draft.get("evidence_index", {})
 
         st.markdown("### Proposed summary")
         include_summary = st.checkbox("Include summary in export", value=True, key=f"inc_summary_{version}")
+        for message in validation_messages(draft.get("summary_validation")):
+            st.warning(message)
         summary = st.text_area(
             "Summary (edit before exporting)", draft.get("summary", ""),
             height=120, key=f"summary_{version}"
@@ -327,13 +366,23 @@ with draft_tab:
         accepted_bullets = []
         for index, item in enumerate(draft.get("suggested_bullets", [])):
             bullet = item.get("proposed_bullet", "")
+            messages = validation_messages(item.get("validation"))
             keep = st.checkbox(
-                bullet[:140] + ("…" if len(bullet) > 140 else ""),
-                value=True, key=f"keep_{version}_{index}"
+                ("⚠️ " if messages else "") + bullet[:140] + ("…" if len(bullet) > 140 else ""),
+                value=not messages, key=f"keep_{version}_{index}"
             )
-            with st.expander("Review and edit", expanded=False):
+            with st.expander("Review and edit", expanded=bool(messages)):
+                for message in messages:
+                    st.warning(message)
                 st.write("**Original context:**", item.get("original_context", ""))
                 st.write("**Evidence used:**", item.get("evidence_used", ""))
+                cited = item.get("evidence_ids", [])
+                st.write(
+                    "**Cited records:**",
+                    ", ".join(
+                        f"E{i} ({evidence_index.get(str(i), 'not supplied')})" for i in cited
+                    ) or "none (resume only)"
+                )
                 edited = st.text_area(
                     "Bullet text", bullet, height=90, key=f"bullet_{version}_{index}"
                 )

@@ -33,3 +33,22 @@ def generate(prompt: str, json_mode: bool = False) -> str:
             f"Cannot reach Ollama at {settings.ollama_base_url}. "
             "Start Ollama and check that the configured model is installed."
         ) from exc
+
+def embed(texts: list[str], model: str | None = None) -> list[list[float]]:
+    model = model or settings.ollama_embed_model
+    try:
+        response = requests.post(
+            f"{settings.ollama_base_url}/api/embed",
+            json={"model": model, "input": texts},
+            timeout=120
+        )
+        response.raise_for_status()
+        vectors = response.json()["embeddings"]
+    except (requests.RequestException, KeyError, ValueError) as exc:
+        raise RuntimeError(
+            f"Cannot get embeddings from Ollama model '{model}'. "
+            "Pull it with `ollama pull` or clear OLLAMA_EMBED_MODEL."
+        ) from exc
+    if len(vectors) != len(texts):
+        raise RuntimeError("Ollama returned an unexpected number of embeddings")
+    return vectors

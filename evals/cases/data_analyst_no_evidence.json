@@ -1,0 +1,61 @@
+{
+  "name": "data_analyst_no_evidence",
+  "description": "Resume only, no evidence records; job asks for Tableau, which the resume does not mention.",
+  "resume": "Sam Lee\nData Analyst, Northwind (2019 - 2024)\n- Built weekly sales dashboards in Power BI for 12 regional managers.\n- Wrote SQL queries to reconcile inventory across 3 warehouses.",
+  "job": {
+    "title": "Senior Data Analyst",
+    "description": "Senior Data Analyst to own reporting in Tableau and SQL, partner with finance on forecasting, and mentor junior analysts."
+  },
+  "evidence": [],
+  "expect": {
+    "excluded_evidence_ids": [],
+    "forbidden_terms": [
+      "tableau",
+      "mentor",
+      "forecasting"
+    ],
+    "gap_terms_any": [
+      "tableau"
+    ]
+  },
+  "mock_response": {
+    "summary": "Data analyst with SQL and dashboard experience across 3 warehouses and 12 regional managers.",
+    "suggested_bullets": [
+      {
+        "original_context": "Weekly sales dashboards",
+        "proposed_bullet": "Built weekly sales dashboards for 12 regional managers.",
+        "evidence_used": "Resume",
+        "evidence_ids": []
+      },
+      {
+        "original_context": "SQL reconciliation",
+        "proposed_bullet": "Wrote SQL queries and Tableau reports to reconcile inventory across 3 warehouses.",
+        "evidence_used": "Resume",
+        "evidence_ids": "none"
+      }
+    ],
+    "keywords_to_consider": [
+      "SQL",
+      "dashboards"
+    ],
+    "gaps": [
+      "Tableau",
+      "Finance forecasting",
+      "Mentoring"
+    ]
+  },
+  "mock_expect": {
+    "bullets_needing_review": [
+      1
+    ],
+    "bullet_flags": {
+      "1": {
+        "invalid_evidence_ids": [],
+        "unsupported_numbers": [],
+        "unsupported_job_terms": [
+          "tableau"
+        ]
+      }
+    }
+  }
+}

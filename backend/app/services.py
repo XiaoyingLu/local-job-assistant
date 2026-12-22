@@ -9,11 +9,10 @@ STOPWORDS = {
 }
 
 def terms(text: str) -> set[str]:
-    return {
-        token.lower()
-        for token in re.findall(r"[A-Za-z][A-Za-z0-9+#.-]{1,}", text)
-        if token.lower() not in STOPWORDS
-    }
+    # Strip sentence punctuation so "Kubernetes." matches "Kubernetes", while
+    # keeping inner dots and symbols such as "node.js", "c++" and "c#".
+    tokens = (token.rstrip(".-").lower() for token in re.findall(r"[A-Za-z][A-Za-z0-9+#.-]{1,}", text))
+    return {token for token in tokens if len(token) > 1 and token not in STOPWORDS}
 
 def baseline_match(job_description: str, resume_text: str) -> dict:
     job_terms, resume_terms = terms(job_description), terms(resume_text)
@@ -44,16 +43,39 @@ JOB DESCRIPTION:
     except (json.JSONDecodeError, ValueError, TypeError) as exc:
         raise RuntimeError(f"Invalid job analysis JSON: {raw}") from exc
 
-def tailor_resume(job_description: str, resume_text: str, evidence: list[str]) -> dict:
-    evidence_block = "\n".join(f"- {item}" for item in evidence) or "(No separate evidence records)"
+def format_evidence(item: dict) -> str:
+    """One evidence line, labelled [E<id>] so the model can cite it."""
+    return (
+        f"[E{item['id']}] Company: {item['company']} | Project: {item['project']} | "
+        f"Role: {item['role']} | Category: {item['category']} | "
+        f"Details: {item['content']} | Skills: {', '.join(item['skills'])} | "
+        f"Evidence note: {item['evidence_note']}"
+    )
+
+def tailor_resume(job_description: str, resume_text: str, evidence: list[dict]) -> dict:
+    """Generate a tailored draft from the resume and verified evidence records.
+
+    Each item in evidence is a serialized experience record (with id). The model
+    must cite record ids per bullet; the result is then checked by validate_draft.
+    """
+    if evidence:
+        evidence_block = "\n".join(format_evidence(item) for item in evidence)
+        valid_ids = ", ".join(str(item["id"]) for item in evidence)
+        id_rule = f"The only valid evidence ids are: {valid_ids}. Never cite any other id."
+    else:
+        evidence_block = "(No separate evidence records)"
+        id_rule = "There are no evidence records, so evidence_ids must always be []."
     prompt = f"""
 Tailor the resume for the target job. Use only facts explicitly present in the source
 resume or evidence. Do not add facts or upgrade seniority. Preserve employer names,
 dates, technologies and metrics. Never claim a job skill without source evidence.
+Each evidence record starts with an id such as [E12]. {id_rule}
 
 Return JSON with:
 - summary: proposed professional summary
-- suggested_bullets: array of objects with original_context, proposed_bullet, evidence_used
+- suggested_bullets: array of objects with original_context, proposed_bullet,
+  evidence_used (short explanation), evidence_ids (array of the integer ids of the
+  evidence records the bullet relies on, e.g. [12]; empty if it relies only on the resume)
 - keywords_to_consider: array of source-supported terms
 - gaps: array of requirements not evidenced in the source
 
@@ -72,6 +94,84 @@ EXPERIENCE EVIDENCE:
         for key in ("summary", "suggested_bullets", "keywords_to_consider", "gaps"):
             if key not in data:
                 raise ValueError(f"Missing {key}")
-        return data
+        if not isinstance(data["suggested_bullets"], list):
+            raise ValueError("suggested_bullets must be an array")
     except (json.JSONDecodeError, ValueError, TypeError) as exc:
         raise RuntimeError(f"Invalid tailoring JSON: {raw}") from exc
+    return validate_draft(data, job_description, resume_text, evidence)
+
+NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+
+def numbers(text: str) -> set[str]:
+    """Numeric facts in text, normalized so 1,200 and 1200 compare equal."""
+    return {match.replace(",", "") for match in NUMBER_RE.findall(text or "")}
+
+def parse_evidence_ids(value) -> list[int]:
+    """Accept ids as ints or strings such as 'E12' or '12'."""
+    if not isinstance(value, list):
+        value = [value] if value not in (None, "") else []
+    ids = []
+    for entry in value:
+        match = re.search(r"\d+", str(entry))
+        if match and int(match.group()) not in ids:
+            ids.append(int(match.group()))
+    return ids
+
+def check_claim(text: str, cited_ids: list[int], job_description: str, resume_text: str,
+                evidence_by_id: dict[int, dict]) -> dict:
+    """Deterministic checks for one generated statement.
+
+    - invalid_evidence_ids: cited ids that were not supplied to the model
+    - unsupported_numbers: numbers absent from the resume and the cited evidence
+    - unsupported_job_terms: job-description terms absent from every source, which
+      often means a requirement was copied into the claim without evidence
+    """
+    valid_ids = [i for i in cited_ids if i in evidence_by_id]
+    cited_text = " ".join(
+        f"{evidence_by_id[i]['content']} {evidence_by_id[i]['start_date']} {evidence_by_id[i]['end_date']}"
+        for i in valid_ids
+    )
+    all_sources = resume_text + " " + " ".join(
+        f"{e['company']} {e['project']} {e['role']} {e['content']} {' '.join(e['skills'])}"
+        for e in evidence_by_id.values()
+    )
+    unsupported_terms = (terms(text) & terms(job_description)) - terms(all_sources)
+    result = {
+        "invalid_evidence_ids": [i for i in cited_ids if i not in evidence_by_id],
+        "unsupported_numbers": sorted(numbers(text) - numbers(resume_text + " " + cited_text)),
+        "unsupported_job_terms": sorted(unsupported_terms),
+    }
+    result["needs_review"] = any(result.values())
+    return result
+
+def validate_draft(draft: dict, job_description: str, resume_text: str,
+                   evidence: list[dict]) -> dict:
+    """Normalize evidence references and attach validation results to the draft."""
+    evidence_by_id = {item["id"]: item for item in evidence}
+    bullets = []
+    for item in draft.get("suggested_bullets", []):
+        if not isinstance(item, dict):
+            item = {"proposed_bullet": str(item)}
+        item["evidence_ids"] = parse_evidence_ids(item.get("evidence_ids"))
+        item["validation"] = check_claim(
+            str(item.get("proposed_bullet", "")), item["evidence_ids"],
+            job_description, resume_text, evidence_by_id
+        )
+        bullets.append(item)
+    draft["suggested_bullets"] = bullets
+    # The summary may draw on any supplied record, so check it against all of them.
+    draft["summary_validation"] = check_claim(
+        str(draft.get("summary", "")), sorted(evidence_by_id), job_description, resume_text, evidence_by_id
+    )
+    draft["evidence_index"] = {
+        str(item["id"]): " — ".join(
+            p for p in (item["project"] or item["company"], item["role"]) if p
+        ) or item["category"]
+        for item in evidence
+    }
+    draft["validation_summary"] = {
+        "bullets": len(bullets),
+        "bullets_needing_review": sum(b["validation"]["needs_review"] for b in bullets),
+        "bullets_with_evidence": sum(bool(b["evidence_ids"]) for b in bullets),
+    }
+    return draft

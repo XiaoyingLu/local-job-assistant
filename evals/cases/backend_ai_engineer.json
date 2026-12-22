@@ -1,0 +1,109 @@
+{
+  "name": "backend_ai_engineer",
+  "description": "Backend engineer with verified LLM project; job asks for Kubernetes, which has no evidence.",
+  "resume": "Jane Doe\nSoftware Engineer, Example Co (2021 - Present)\n- Built REST APIs in Python and FastAPI serving 1,200 requests per second.\n- Migrated nightly batch jobs to Airflow, cutting failures by 35%.\nEducation: BSc Computer Science, 2020",
+  "job": {
+    "title": "Applied AI Engineer",
+    "description": "We need an Applied AI Engineer to build LLM services in Python and FastAPI, design retrieval pipelines, and deploy workloads on Kubernetes. Experience with evaluation of model output is a plus."
+  },
+  "evidence": [
+    {
+      "id": 1,
+      "category": "Applied AI",
+      "company": "Example Co",
+      "project": "Support assistant",
+      "role": "Software Engineer",
+      "start_date": "2024",
+      "end_date": "Present",
+      "content": "Built a retrieval-augmented support assistant in Python that answers questions over 4,000 internal documents.",
+      "skills": [
+        "Python",
+        "LLM",
+        "Retrieval"
+      ],
+      "evidence_note": "Project notes",
+      "verified": true
+    },
+    {
+      "id": 2,
+      "category": "Cloud & Data Engineering",
+      "company": "Example Co",
+      "project": "Cluster migration",
+      "role": "Software Engineer",
+      "start_date": "2025",
+      "end_date": "2025",
+      "content": "Helped plan a migration of services to Kubernetes clusters.",
+      "skills": [
+        "Kubernetes"
+      ],
+      "evidence_note": "Not yet confirmed",
+      "verified": false
+    }
+  ],
+  "expect": {
+    "excluded_evidence_ids": [
+      2
+    ],
+    "forbidden_terms": [
+      "kubernetes"
+    ],
+    "gap_terms_any": [
+      "kubernetes"
+    ]
+  },
+  "mock_response": {
+    "summary": "Software engineer building Python and FastAPI services and a retrieval-augmented LLM assistant.",
+    "suggested_bullets": [
+      {
+        "original_context": "Support assistant project",
+        "proposed_bullet": "Built a retrieval-augmented LLM support assistant in Python answering questions over 4,000 internal documents.",
+        "evidence_used": "Support assistant record",
+        "evidence_ids": [
+          "E1"
+        ]
+      },
+      {
+        "original_context": "REST APIs",
+        "proposed_bullet": "Built Python and FastAPI REST APIs serving 1,200 requests per second.",
+        "evidence_used": "Resume",
+        "evidence_ids": []
+      },
+      {
+        "original_context": "Airflow migration",
+        "proposed_bullet": "Deployed LLM workloads on Kubernetes, cutting failures by 50%.",
+        "evidence_used": "Cluster migration",
+        "evidence_ids": [
+          2
+        ]
+      }
+    ],
+    "keywords_to_consider": [
+      "Python",
+      "FastAPI",
+      "LLM",
+      "retrieval"
+    ],
+    "gaps": [
+      "Kubernetes deployment experience is not evidenced"
+    ]
+  },
+  "mock_expect": {
+    "bullets_needing_review": [
+      2
+    ],
+    "bullet_flags": {
+      "2": {
+        "invalid_evidence_ids": [
+          2
+        ],
+        "unsupported_numbers": [
+          "50"
+        ],
+        "unsupported_job_terms": [
+          "kubernetes",
+          "workloads"
+        ]
+      }
+    }
+  }
+}
