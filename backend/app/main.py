@@ -3,10 +3,12 @@ import re
 from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_text
-from backend.app.schemas import JobCreate, ExperienceItemInput, ExportRequest
+from backend.app.schemas import (
+    JobCreate, ExperienceItemInput, ExportRequest, ProfileInput, PositionInput
+)
 from backend.app.exporter import build_resume_docx
 from backend.app.retrieval import select_evidence
-from backend.app.services import analyze_job, baseline_match, tailor_resume
+from backend.app.services import analyze_job, baseline_match, suggest_positions, tailor_resume
 from backend.app.ollama_client import generate
 
 app = FastAPI(title="Local AI Job Assistant", version="0.2.0")
@@ -122,6 +124,83 @@ def delete_experience(item_id: int):
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Experience item not found")
 
+PROFILE_FIELDS = ("full_name", "headline", "email", "phone", "location", "links", "education")
+
+def load_profile() -> dict:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM profile WHERE id=1").fetchone()
+    profile = {field: "" for field in PROFILE_FIELDS}
+    profile["links"] = []
+    if row:
+        profile.update({field: row[field] or "" for field in PROFILE_FIELDS})
+        try:
+            profile["links"] = json.loads(row["links"] or "[]")
+        except json.JSONDecodeError:
+            profile["links"] = []
+    return profile
+
+def load_positions() -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM positions ORDER BY sort_order, id DESC"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+@app.get("/profile")
+def get_profile():
+    return load_profile()
+
+@app.put("/profile")
+def update_profile(profile: ProfileInput):
+    values = profile.model_dump()
+    values["links"] = json.dumps([link for link in values["links"] if link])
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO profile (id, full_name, headline, email, phone, location, links, education)
+            VALUES (1, :full_name, :headline, :email, :phone, :location, :links, :education)
+            ON CONFLICT(id) DO UPDATE SET full_name=excluded.full_name,
+            headline=excluded.headline, email=excluded.email, phone=excluded.phone,
+            location=excluded.location, links=excluded.links, education=excluded.education,
+            updated_at=CURRENT_TIMESTAMP""",
+            values
+        )
+    return load_profile()
+
+@app.get("/positions")
+def list_positions():
+    return load_positions()
+
+@app.post("/positions", status_code=201)
+def create_position(position: PositionInput):
+    with connect() as conn:
+        cur = conn.execute(
+            """INSERT INTO positions (company, title, location, start_date, end_date, sort_order)
+            VALUES (:company, :title, :location, :start_date, :end_date, :sort_order)""",
+            position.model_dump()
+        )
+        row = conn.execute("SELECT * FROM positions WHERE id=?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+@app.put("/positions/{position_id}")
+def update_position(position_id: int, position: PositionInput):
+    with connect() as conn:
+        cur = conn.execute(
+            """UPDATE positions SET company=:company, title=:title, location=:location,
+            start_date=:start_date, end_date=:end_date, sort_order=:sort_order WHERE id=:id""",
+            {**position.model_dump(), "id": position_id}
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Position not found")
+        row = conn.execute("SELECT * FROM positions WHERE id=?", (position_id,)).fetchone()
+    return dict(row)
+
+@app.delete("/positions/{position_id}", status_code=204)
+def delete_position(position_id: int):
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM positions WHERE id=?", (position_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Position not found")
+
 @app.post("/jobs")
 def create_job(job: JobCreate):
     with connect() as conn:
@@ -160,14 +239,19 @@ def delete_job(job_id: int):
 @app.post("/jobs/{job_id}/export")
 def export_docx(job_id: int, request: ExportRequest):
     job = fetch_job(job_id)
-    if not request.summary and not any(b.strip() for b in request.bullets):
+    bullets = [b if isinstance(b, str) else b.model_dump() for b in request.bullets]
+    has_bullets = any((b if isinstance(b, str) else b["text"]).strip() for b in bullets)
+    if not request.summary and not has_bullets:
         raise HTTPException(status_code=400, detail="Nothing to export: add a summary or bullets")
     content = build_resume_docx(
         summary=request.summary,
-        bullets=request.bullets,
+        bullets=bullets,
         job_title=job["title"],
         company=job["company"] or "",
         keywords=request.keywords,
+        template=request.template,
+        profile=load_profile() if request.include_contact else None,
+        positions=load_positions(),
     )
     slug = re.sub(r"[^A-Za-z0-9]+", "-", job["title"]).strip("-").lower() or "resume"
     return Response(
@@ -213,4 +297,5 @@ def tailor(job_id: int):
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
+    suggest_positions(draft, evidence, load_positions())
     return draft

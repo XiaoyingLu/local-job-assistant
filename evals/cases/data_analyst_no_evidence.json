@@ -53,6 +53,7 @@
         "invalid_evidence_ids": [],
         "unsupported_numbers": [],
         "unsupported_job_terms": [
+          "reports",
           "tableau"
         ]
       }

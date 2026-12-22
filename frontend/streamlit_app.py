@@ -85,6 +85,109 @@ with resume_tab:
     if st.session_state.get("resume_text"):
         st.text_area("Extracted text", st.session_state["resume_text"], height=320, disabled=True)
 
+    st.divider()
+    st.subheader("Profile and work history")
+    st.caption(
+        "Used by the Classic and Compact export templates for your contact details, "
+        "positions and education."
+    )
+    try:
+        profile = api_get("/profile")
+        positions = api_get("/positions")
+    except requests.RequestException:
+        profile, positions = None, []
+        st.warning("Cannot load profile. Make sure the FastAPI backend is running.")
+
+    if profile is not None:
+        with st.form("profile_form"):
+            name_col, headline_col = st.columns(2)
+            with name_col:
+                p_name = st.text_input("Full name", profile["full_name"])
+            with headline_col:
+                p_headline = st.text_input("Headline", profile["headline"],
+                                           placeholder="e.g. Backend & Applied AI Engineer")
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                p_email = st.text_input("Email", profile["email"])
+            with c2:
+                p_phone = st.text_input("Phone", profile["phone"])
+            with c3:
+                p_location = st.text_input("Location", profile["location"])
+            p_links = st.text_area("Links (one per line)", "\n".join(profile["links"]), height=80)
+            p_education = st.text_area(
+                "Education (one entry per line)", profile["education"], height=80,
+                placeholder="e.g. BSc Computer Science, University Name, 2020"
+            )
+            save_profile = st.form_submit_button("Save profile")
+        if save_profile:
+            payload = {
+                "full_name": p_name, "headline": p_headline, "email": p_email,
+                "phone": p_phone, "location": p_location,
+                "links": [line.strip() for line in p_links.splitlines() if line.strip()],
+                "education": p_education,
+            }
+            try:
+                response = requests.put(f"{API}/profile", json=payload, timeout=20)
+                if response.ok:
+                    st.success("Profile saved.")
+                    st.rerun()
+                else:
+                    show_error(response)
+            except requests.RequestException as exc:
+                st.error(str(exc))
+
+        st.markdown("#### Positions")
+        st.caption("Listed in the export by order (lowest first). Put your current role first.")
+
+        def position_form(key, position=None):
+            position = position or {}
+            with st.form(key):
+                f1, f2 = st.columns(2)
+                with f1:
+                    title_value = st.text_input("Job title", position.get("title", ""))
+                    location_value = st.text_input("Location", position.get("location", ""))
+                    start_value = st.text_input("Start date", position.get("start_date", ""),
+                                                placeholder="e.g. Jun 2022")
+                with f2:
+                    company_value = st.text_input("Company", position.get("company", ""))
+                    order_value = st.number_input("Order", value=int(position.get("sort_order", 0)),
+                                                  step=1)
+                    end_value = st.text_input("End date", position.get("end_date", ""),
+                                              placeholder="e.g. Present")
+                submitted_form = st.form_submit_button("Save position")
+            payload = {
+                "title": title_value, "company": company_value, "location": location_value,
+                "start_date": start_value, "end_date": end_value, "sort_order": int(order_value),
+            }
+            return submitted_form, payload
+
+        for position in positions:
+            dates = " – ".join(d for d in (position["start_date"], position["end_date"]) if d)
+            with st.expander(f"{position['title']}, {position['company']}" + (f" ({dates})" if dates else "")):
+                saved, payload = position_form(f"position_{position['id']}", position)
+                if saved:
+                    response = requests.put(f"{API}/positions/{position['id']}", json=payload, timeout=20)
+                    if response.ok:
+                        st.rerun()
+                    else:
+                        show_error(response)
+                if st.button("Delete position", key=f"delete_position_{position['id']}"):
+                    response = requests.delete(f"{API}/positions/{position['id']}", timeout=20)
+                    if response.status_code == 204:
+                        st.rerun()
+                    else:
+                        show_error(response)
+
+        with st.expander("Add a position", expanded=not positions):
+            added, payload = position_form("new_position")
+            if added:
+                response = requests.post(f"{API}/positions", json=payload, timeout=20)
+                if response.status_code == 201:
+                    st.success("Position added.")
+                    st.rerun()
+                else:
+                    show_error(response)
+
 with experience_tab:
     st.subheader("Build your experience knowledge base")
     st.write(
@@ -351,6 +454,12 @@ with draft_tab:
                 "the checks could not trace to your sources. They are unticked below."
             )
         evidence_index = draft.get("evidence_index", {})
+        try:
+            draft_positions = api_get("/positions")
+        except requests.RequestException:
+            draft_positions = []
+        position_labels = {None: "Selected highlights"}
+        position_labels.update({p["id"]: f"{p['title']}, {p['company']}" for p in draft_positions})
 
         st.markdown("### Proposed summary")
         include_summary = st.checkbox("Include summary in export", value=True, key=f"inc_summary_{version}")
@@ -387,8 +496,16 @@ with draft_tab:
                     "Bullet text", bullet, height=90, key=f"bullet_{version}_{index}"
                 )
                 st.code(edited, language=None)
+                suggested = item.get("suggested_position_id")
+                options = list(position_labels)
+                placed = st.selectbox(
+                    "Place under", options,
+                    index=options.index(suggested) if suggested in options else 0,
+                    format_func=position_labels.get, key=f"position_{version}_{index}",
+                    help="Used by the Classic and Compact templates."
+                )
             if keep and edited.strip():
-                accepted_bullets.append(edited.strip())
+                accepted_bullets.append({"text": edited.strip(), "position_id": placed})
 
         gaps = draft.get("gaps", [])
         if gaps:
@@ -408,11 +525,25 @@ with draft_tab:
         st.markdown("### Export")
         total = len(draft.get("suggested_bullets", []))
         st.caption(f"{len(accepted_bullets)} of {total} bullet(s) selected.")
+        template_labels = {
+            "classic": "Classic: contact, summary, experience, skills, education",
+            "compact": "Compact: smaller type, skills before experience",
+            "highlights": "Highlights only: tailored summary, bullets and skills",
+        }
+        t_col, c_col = st.columns([3, 1])
+        with t_col:
+            template = st.selectbox("Template", list(template_labels), format_func=template_labels.get)
+        with c_col:
+            include_contact = st.checkbox("Include contact details", value=True)
+        if template != "highlights" and not draft_positions:
+            st.caption("Add positions in the Master resume tab to include your work history.")
         if st.button("Build DOCX", disabled=not draft_job_id):
             payload = {
                 "summary": summary if include_summary else "",
                 "bullets": accepted_bullets,
                 "keywords": selected_keywords,
+                "template": template,
+                "include_contact": include_contact,
             }
             try:
                 response = requests.post(
