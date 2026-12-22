@@ -1,4 +1,5 @@
 import os
+import re
 import requests
 import streamlit as st
 
@@ -234,6 +235,17 @@ with job_tab:
             }
             selected = st.selectbox("Saved jobs", list(labels))
             st.session_state["job_id"] = labels[selected]
+            if st.button("Delete selected job"):
+                response = requests.delete(
+                    f"{API}/jobs/{st.session_state['job_id']}", timeout=20
+                )
+                if response.status_code == 204:
+                    for key in ("job_id", "analysis"):
+                        st.session_state.pop(key, None)
+                    st.success("Job deleted.")
+                    st.rerun()
+                else:
+                    show_error(response)
             if st.button("Analyze requirements"):
                 response = requests.post(
                     f"{API}/jobs/{st.session_state['job_id']}/analyze", timeout=240
@@ -286,27 +298,48 @@ with draft_tab:
                 )
             if response.ok:
                 st.session_state["draft"] = response.json()
+                st.session_state["draft_job_id"] = st.session_state["job_id"]
+                # A new version number gives the review widgets fresh keys, so
+                # choices made on a previous draft do not carry over.
+                st.session_state["draft_version"] = st.session_state.get("draft_version", 0) + 1
+                st.session_state.pop("export_file", None)
             else:
                 show_error(response)
         except requests.RequestException as exc:
             st.error(str(exc))
     draft = st.session_state.get("draft")
     if draft:
+        version = st.session_state.get("draft_version", 0)
+        draft_job_id = st.session_state.get("draft_job_id")
+        if draft_job_id != st.session_state.get("job_id"):
+            st.info(f"This draft was generated for job #{draft_job_id}. Generate again for the selected job.")
         st.warning("Review every statement. The model can still make mistakes.")
 
         st.markdown("### Proposed summary")
-        summary = draft.get("summary", "")
-        st.write(summary)
-        st.code(summary, language=None)
+        include_summary = st.checkbox("Include summary in export", value=True, key=f"inc_summary_{version}")
+        summary = st.text_area(
+            "Summary (edit before exporting)", draft.get("summary", ""),
+            height=120, key=f"summary_{version}"
+        )
 
         st.markdown("### Suggested bullets")
+        st.caption("Tick the bullets you want to keep and edit their wording before exporting.")
+        accepted_bullets = []
         for index, item in enumerate(draft.get("suggested_bullets", [])):
-            bullet = item.get("proposed_bullet", f"Suggestion {index + 1}")
-            with st.expander(bullet[:120] + ("…" if len(bullet) > 120 else "")):
+            bullet = item.get("proposed_bullet", "")
+            keep = st.checkbox(
+                bullet[:140] + ("…" if len(bullet) > 140 else ""),
+                value=True, key=f"keep_{version}_{index}"
+            )
+            with st.expander("Review and edit", expanded=False):
                 st.write("**Original context:**", item.get("original_context", ""))
                 st.write("**Evidence used:**", item.get("evidence_used", ""))
-                st.markdown("**Copy-ready bullet:**")
-                st.code(bullet, language=None)
+                edited = st.text_area(
+                    "Bullet text", bullet, height=90, key=f"bullet_{version}_{index}"
+                )
+                st.code(edited, language=None)
+            if keep and edited.strip():
+                accepted_bullets.append(edited.strip())
 
         gaps = draft.get("gaps", [])
         if gaps:
@@ -315,6 +348,42 @@ with draft_tab:
                 st.warning(gap)
 
         keywords = draft.get("keywords_to_consider", [])
+        selected_keywords = []
         if keywords:
             st.markdown("### Supported keywords")
-            st.info(", ".join(keywords))
+            selected_keywords = st.multiselect(
+                "Keywords to list under Skills in the export",
+                keywords, default=keywords, key=f"keywords_{version}"
+            )
+
+        st.markdown("### Export")
+        total = len(draft.get("suggested_bullets", []))
+        st.caption(f"{len(accepted_bullets)} of {total} bullet(s) selected.")
+        if st.button("Build DOCX", disabled=not draft_job_id):
+            payload = {
+                "summary": summary if include_summary else "",
+                "bullets": accepted_bullets,
+                "keywords": selected_keywords,
+            }
+            try:
+                response = requests.post(
+                    f"{API}/jobs/{draft_job_id}/export", json=payload, timeout=60
+                )
+                if response.ok:
+                    disposition = response.headers.get("content-disposition", "")
+                    match = re.search(r'filename="([^"]+)"', disposition)
+                    st.session_state["export_file"] = (
+                        match.group(1) if match else "tailored-resume.docx",
+                        response.content,
+                    )
+                else:
+                    show_error(response)
+            except requests.RequestException as exc:
+                st.error(str(exc))
+        export_file = st.session_state.get("export_file")
+        if export_file:
+            st.download_button(
+                "Download DOCX", data=export_file[1], file_name=export_file[0],
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                type="primary",
+            )

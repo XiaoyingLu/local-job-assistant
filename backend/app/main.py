@@ -1,8 +1,10 @@
 import json
-from fastapi import FastAPI, HTTPException, UploadFile, File
+import re
+from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_text
-from backend.app.schemas import JobCreate, ExperienceItemInput
+from backend.app.schemas import JobCreate, ExperienceItemInput, ExportRequest
+from backend.app.exporter import build_resume_docx
 from backend.app.services import analyze_job, baseline_match, tailor_resume
 from backend.app.ollama_client import generate
 
@@ -58,6 +60,16 @@ def list_experience():
             "SELECT * FROM experience_items ORDER BY verified DESC, updated_at DESC, id DESC"
         ).fetchall()
     return [serialize_experience(row) for row in rows]
+
+@app.get("/experience/{item_id}")
+def get_experience(item_id: int):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM experience_items WHERE id=?", (item_id,)
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Experience item not found")
+    return serialize_experience(row)
 
 @app.post("/experience", status_code=201)
 def create_experience(item: ExperienceItemInput):
@@ -132,6 +144,36 @@ def fetch_job(job_id: int):
     if not row:
         raise HTTPException(status_code=404, detail="Job not found")
     return dict(row)
+
+@app.get("/jobs/{job_id}")
+def get_job(job_id: int):
+    return fetch_job(job_id)
+
+@app.delete("/jobs/{job_id}", status_code=204)
+def delete_job(job_id: int):
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Job not found")
+
+@app.post("/jobs/{job_id}/export")
+def export_docx(job_id: int, request: ExportRequest):
+    job = fetch_job(job_id)
+    if not request.summary and not any(b.strip() for b in request.bullets):
+        raise HTTPException(status_code=400, detail="Nothing to export: add a summary or bullets")
+    content = build_resume_docx(
+        summary=request.summary,
+        bullets=request.bullets,
+        job_title=job["title"],
+        company=job["company"] or "",
+        keywords=request.keywords,
+    )
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", job["title"]).strip("-").lower() or "resume"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="tailored-{slug}-{job_id}.docx"'},
+    )
 
 @app.post("/jobs/{job_id}/analyze")
 def job_analysis(job_id: int):

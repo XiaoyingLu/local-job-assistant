@@ -17,3 +17,9 @@ class ExperienceItemInput(BaseModel):
     end_date: str = Field(default="", max_length=40)
     evidence_note: str = Field(default="", max_length=2000)
     verified: bool = False
+
+class ExportRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    summary: str = Field(default="", max_length=5000)
+    bullets: list[str] = Field(default_factory=list, max_length=100)
+    keywords: list[str] = Field(default_factory=list, max_length=200)
