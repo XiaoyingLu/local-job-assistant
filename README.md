@@ -87,6 +87,8 @@ Mark a record verified only after checking it against a reliable source or your 
 ## Cover letters
 The "Cover letter" tab writes 3–4 paragraphs for the selected job from your resume and verified evidence (`POST /jobs/{id}/cover-letter`, using the tailor model). The prompt (`LETTER_RULES`) applies the same rules as resume drafts, and every paragraph gets the evidence checks below, with two differences: naming the role and the company, phrases about the employer ("your emphasis on security and auditability", up to the end of the sentence, or to I, my, me or a word that starts a new clause such as "because" or "having", where your own claims are checked again), and application phrasing such as "join", "opportunity" or "excited", are not flagged as job terms; and the mixed-source check is off, since a paragraph naturally connects several pieces of work. Confirmed words apply to letters too.
 
+**Length.** The prompt asks for 250–350 words, but models often write far less (qwen3 averaged about 120). Every letter reports its length (`length` in the response: `words`, `min`, `max`, `short`, `long`), and the tab says when it is short. A letter under 200 words is lengthened once, automatically: a second request gets the letter and the source facts it does not use yet, meaning resume lines and uncited records that share fewer than two specific words with it (headings, contact lines and lines under five words are left out). It is asked to add one or two paragraphs, or sentences, from those facts only, under the same rules, keeping the existing paragraphs. The result is checked like any letter. If the request fails, finds nothing unused, or does not come back longer, the first letter is kept and `length.expand_note` says why. `length.expanded_from` gives the word count before lengthening. This costs one more model call; set `LETTER_EXPAND=false` to turn it off. "Lengthen letter" in the tab (`POST /jobs/{id}/cover-letter/expand` with `{"letter": ...}`) does the same for an edited letter, keeping your edits.
+
 Edit the paragraphs, then "Re-check edited letter" (`POST /jobs/{id}/cover-letter/recheck` with `{"letter": ...}`, no model call). Export (`POST /jobs/{id}/cover-letter/export`) builds a plain single-column DOCX with your contact details, the date, a "Re:" line with the role, your greeting, the paragraphs, your closing and your name:
 ```json
 {"paragraphs": ["..."], "greeting": "Dear Hiring Manager,", "closing": "Sincerely,", "include_contact": true}
@@ -198,10 +200,11 @@ The letter sentence "I also designed workflows for agent orchestration" used to 
 - Keyword overlap is a simple baseline, not an ATS score.
 - Generated content must be reviewed; the model can still make mistakes.
 - The checks look for specific words and numbers, added outcome clauses and upgraded main-clause verbs. Embellishment in other forms, such as an inflated object ("coordinated the company-wide transition" where the source mentions one team) or a verb in a subordinate clause ("a project where my role was to lead …"), is not flagged.
+- A short cover letter is lengthened with a second request, which can roughly double its generation time; added sentences can still embellish and are checked like the rest.
 - Reasoning models such as qwen3 can take minutes per request. Raise `OLLAMA_TIMEOUT` (seconds, default 600) if requests time out.
 - The experience library is local SQLite data. Back up the database file if you need to preserve it.
 
 ## Next milestones
 1. Capture real cases for more jobs (`python -m evals.capture`), label them, and keep tuning with `--recheck`: so far one real job and resume are covered.
 2. Run `--compare qwen3:latest,gemma4:latest --repeat 3` and pick a default tailor model from the result (gemma4 led on one run).
-3. Get cover letters to the requested length: qwen3 ignores the length instruction (about 120 words). Options: a "letter is short" note in the UI, or a second request that expands the letter from unused source facts.
+3. Measure the letter lengthening on live runs (`--task letter`; the comparison table shows words before lengthening and how many letters were lengthened) and tune `LETTER_EXPAND_BELOW` and the prompt from the result.

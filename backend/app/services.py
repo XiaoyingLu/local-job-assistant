@@ -654,21 +654,42 @@ LETTER_RULES = """\
    "ensuring reliability", "improving efficiency" or "demonstrating my ability to ...".
    State what was done and the result the source gives, and stop there."""
 
+# The length the letter prompt asks for, in words, and the length below which a
+# letter is expanded once from source facts it does not use yet.
+LETTER_MIN_WORDS, LETTER_MAX_WORDS = 250, 350
+LETTER_EXPAND_BELOW = 200
+
+def letter_sources(evidence: list[dict]) -> tuple[str, str]:
+    """The evidence block and the evidence-id rule for a letter prompt."""
+    if evidence:
+        valid_ids = ", ".join(str(item["id"]) for item in evidence)
+        return ("\n".join(format_evidence(item) for item in evidence),
+                f"The only valid evidence ids are: {valid_ids}. Never cite any other id.")
+    return ("(No separate evidence records)",
+            "There are no evidence records, so evidence_ids must always be [].")
+
+def parse_letter(raw: str) -> dict:
+    try:
+        data = json.loads(raw)
+        if not isinstance(data.get("paragraphs"), list) or not data["paragraphs"]:
+            raise ValueError("paragraphs must be a non-empty array")
+    except (json.JSONDecodeError, ValueError, TypeError, AttributeError) as exc:
+        raise RuntimeError(f"Invalid cover letter JSON: {raw}") from exc
+    return {"paragraphs": data["paragraphs"], "gaps": data.get("gaps") or []}
+
 def write_cover_letter(job_description: str, job_title: str, company: str,
                        resume_text: str, evidence: list[dict],
-                       accepted: dict[str, set[str]] | None = None) -> dict:
+                       accepted: dict[str, set[str]] | None = None,
+                       expand: bool | None = None) -> dict:
     """Draft a cover letter body from the resume and verified evidence records.
 
     Returns paragraphs (each with evidence_ids and a validation) and gaps. The
-    greeting, closing and contact details are added at export.
+    greeting, closing and contact details are added at export. Models often write
+    much less than asked; a letter under LETTER_EXPAND_BELOW words is expanded once
+    from unused source facts (see expand_cover_letter) unless expand is False
+    (default: settings.letter_expand).
     """
-    if evidence:
-        evidence_block = "\n".join(format_evidence(item) for item in evidence)
-        valid_ids = ", ".join(str(item["id"]) for item in evidence)
-        id_rule = f"The only valid evidence ids are: {valid_ids}. Never cite any other id."
-    else:
-        evidence_block = "(No separate evidence records)"
-        id_rule = "There are no evidence records, so evidence_ids must always be []."
+    evidence_block, id_rule = letter_sources(evidence)
     target = " at ".join(part for part in (job_title.strip(), company.strip()) if part)
     prompt = f"""
 Write the body of a cover letter for the role{f" of {target}" if target else ""}.
@@ -676,7 +697,7 @@ Use only facts explicitly present in the source resume or evidence. Say what the
 company does only as the job description states it; do not invent reasons, products
 or values. Each evidence record starts with an id such as [E12]. {id_rule}
 
-Write 3 or 4 short paragraphs, 250 to 350 words in total, in the first person:
+Write 3 or 4 short paragraphs, {LETTER_MIN_WORDS} to {LETTER_MAX_WORDS} words in total, in the first person:
 an opening that names the role, one or two paragraphs that connect specific source
 facts to the job's main requirements, and a short closing. No greeting, sign-off,
 name or contact details: they are added later.
@@ -699,15 +720,88 @@ EXPERIENCE EVIDENCE:
 {evidence_block}
 """
     raw = generate(prompt, json_mode=True, model=settings.model_for("tailor"))
+    letter = validate_letter(parse_letter(raw), job_description, job_title, company,
+                             resume_text, evidence, accepted)
+    if (settings.letter_expand if expand is None else expand) and \
+            letter["length"]["words"] < LETTER_EXPAND_BELOW:
+        letter = expand_cover_letter(letter, job_description, job_title, company,
+                                     resume_text, evidence, accepted)
+    return letter
+
+def letter_words(letter: dict) -> int:
+    return sum(len(str(p.get("text", "")).split()) for p in letter.get("paragraphs", []))
+
+def unused_source_facts(letter: dict, resume_text: str, evidence: list[dict]) -> list[str]:
+    """Resume lines and evidence records the letter does not draw on yet: those
+    sharing fewer than two specific words with it. Headings, contact lines and
+    lines under five words are left out, and so are cited records."""
+    used = specific_keys(" ".join(str(p.get("text", "")) for p in letter.get("paragraphs", [])))
+    cited = {i for p in letter.get("paragraphs", []) for i in parse_evidence_ids(p.get("evidence_ids"))}
+    facts = []
+    for line in resume_lines(resume_text):
+        if (is_heading(line) or len(line.split()) < 5 or "@" in line
+                or len(specific_keys(line) & used) >= 2):
+            continue
+        facts.append(f"[resume] {line}")
+    for item in evidence:
+        # Only the details count: the company or role named in the letter is no fact used.
+        if item["id"] not in cited and len(specific_keys(item["content"]) & used) < 2:
+            facts.append(format_evidence(item))
+    return facts
+
+def expand_cover_letter(letter: dict, job_description: str, job_title: str, company: str,
+                        resume_text: str, evidence: list[dict],
+                        accepted: dict[str, set[str]] | None = None) -> dict:
+    """Lengthen a short letter with one more request that adds source facts the
+    letter does not use yet, under the same rules. The result is checked like any
+    letter. If the request fails, there are no unused facts, or the result is not
+    longer, the original letter is returned. letter["length"] records the outcome."""
+    before = letter_words(letter)
+    facts = unused_source_facts(letter, resume_text, evidence)
+    if not facts:
+        letter["length"]["expand_note"] = "No unused source facts to add."
+        return letter
+    current = json.dumps({
+        "paragraphs": [{"text": p.get("text", ""), "evidence_ids": p.get("evidence_ids", [])}
+                       for p in letter.get("paragraphs", [])],
+        "gaps": letter.get("gaps", []),
+    }, indent=1)
+    _, id_rule = letter_sources(evidence)
+    prompt = f"""
+This cover letter body has {before} words; it should have {LETTER_MIN_WORDS} to
+{LETTER_MAX_WORDS}. Lengthen it by adding one or two paragraphs, or sentences to the
+middle paragraphs, built only from the UNUSED SOURCE FACTS below: pick those most
+relevant to the job. Keep the existing paragraphs, their facts and their order; do not
+make an existing claim bigger. Do not repeat a fact the letter already states. Do not
+pad with general statements about yourself or the company. {id_rule}
+
+Rules for every paragraph:
+{LETTER_RULES}
+
+Return the whole letter as JSON with paragraphs (array of objects with text and
+evidence_ids) and gaps, in the same form as the current letter.
+
+CURRENT LETTER:
+{current}
+
+JOB DESCRIPTION:
+{job_description}
+
+UNUSED SOURCE FACTS:
+{chr(10).join(facts)}
+"""
     try:
-        data = json.loads(raw)
-        if not isinstance(data.get("paragraphs"), list) or not data["paragraphs"]:
-            raise ValueError("paragraphs must be a non-empty array")
-    except (json.JSONDecodeError, ValueError, TypeError, AttributeError) as exc:
-        raise RuntimeError(f"Invalid cover letter JSON: {raw}") from exc
-    letter = {"paragraphs": data["paragraphs"], "gaps": data.get("gaps") or []}
-    return validate_letter(letter, job_description, job_title, company, resume_text,
-                           evidence, accepted)
+        raw = generate(prompt, json_mode=True, model=settings.model_for("tailor"))
+        longer = validate_letter(parse_letter(raw), job_description, job_title, company,
+                                 resume_text, evidence, accepted)
+    except RuntimeError as exc:
+        letter["length"]["expand_note"] = f"Could not lengthen the letter: {str(exc)[:200]}"
+        return letter
+    if longer["length"]["words"] <= before:
+        letter["length"]["expand_note"] = "The lengthened letter was not longer; kept the original."
+        return letter
+    longer["length"]["expanded_from"] = before
+    return longer
 
 def validate_letter(letter: dict, job_description: str, job_title: str, company: str,
                     resume_text: str, evidence: list[dict],
@@ -740,5 +834,12 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
     letter["validation_summary"] = {
         "paragraphs": len(paragraphs),
         "paragraphs_needing_review": sum(p["validation"]["needs_review"] for p in paragraphs),
+    }
+    words = letter_words(letter)
+    letter["length"] = {
+        **{k: v for k, v in (letter.get("length") or {}).items()
+           if k in ("expanded_from", "expand_note")},
+        "words": words, "min": LETTER_MIN_WORDS, "max": LETTER_MAX_WORDS,
+        "short": words < LETTER_MIN_WORDS, "long": words > LETTER_MAX_WORDS,
     }
     return letter

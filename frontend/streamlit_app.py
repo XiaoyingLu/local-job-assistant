@@ -165,13 +165,21 @@ def letter_with_edits(letter, version):
     return {**letter, "paragraphs": paragraphs}
 
 
-def recheck_letter(job_id, letter, version):
-    """Re-run the checks on the edited letter and show the result."""
+def recheck_letter(job_id, letter, version, action="recheck"):
+    """Re-run the checks on the edited letter (action "recheck"), or lengthen it with
+    unused source facts (action "expand", one model call), and show the result."""
     try:
-        response = requests.post(
-            f"{API}/jobs/{job_id}/cover-letter/recheck",
-            json={"letter": letter_with_edits(letter, version)}, timeout=30,
-        )
+        if action == "expand":
+            with st.spinner("Lengthening with your local Ollama model..."):
+                response = requests.post(
+                    f"{API}/jobs/{job_id}/cover-letter/expand",
+                    json={"letter": letter_with_edits(letter, version)}, timeout=LLM_TIMEOUT,
+                )
+        else:
+            response = requests.post(
+                f"{API}/jobs/{job_id}/cover-letter/recheck",
+                json={"letter": letter_with_edits(letter, version)}, timeout=30,
+            )
     except requests.RequestException as exc:
         st.error(str(exc))
         return
@@ -872,6 +880,21 @@ with letter_tab:
                 f"{stats['paragraphs_needing_review']} of {stats['paragraphs']} paragraph(s) "
                 "contain claims the checks could not trace to your sources."
             )
+        length = letter.get("length") or {}
+        if length:
+            target = f"{length.get('min')}–{length.get('max')} words"
+            if length.get("expanded_from"):
+                st.caption(f"Lengthened from {length['expanded_from']} to {length['words']} "
+                           "words with source facts the first draft did not use. Check the "
+                           "added sentences like the rest.")
+            if length.get("short"):
+                st.info(f"This letter has {length['words']} words; the target is {target}. "
+                        "Use \"Lengthen letter\" below to add unused facts from your sources, "
+                        "or add your own.")
+            elif length.get("long"):
+                st.info(f"This letter has {length['words']} words; the target is {target}.")
+            if length.get("expand_note"):
+                st.caption(length["expand_note"])
         evidence_index = letter.get("evidence_index", {})
         for index, item in enumerate(letter.get("paragraphs", [])):
             messages = validation_messages(item.get("validation"))
@@ -900,6 +923,11 @@ with letter_tab:
                      help="Runs the evidence checks again on your edited paragraphs. "
                           "Does not call the model."):
             recheck_letter(letter_job_id, letter, version)
+        if length.get("short") and st.button(
+                "Lengthen letter", disabled=not letter_job_id,
+                help="Asks the model to add facts from your resume and evidence that the "
+                     "letter does not use yet, keeping your edits. The result is checked again."):
+            recheck_letter(letter_job_id, letter, version, action="expand")
 
         eval_case_form(letter_job_id, f"eval_letter_{version}",
                        letter=letter_with_edits(letter, version))

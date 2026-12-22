@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     # Optional semantic retrieval. Leave empty to send every verified record.
     ollama_embed_model: str = ""
     evidence_top_k: int = 8
+    # Lengthen a cover letter that comes back much shorter than asked with one more
+    # request that adds unused source facts.
+    letter_expand: bool = True
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     def model_for(self, task: str) -> str:
