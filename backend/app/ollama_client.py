@@ -24,10 +24,20 @@ def generate(prompt: str, json_mode: bool = False) -> str:
         response = requests.post(
             f"{settings.ollama_base_url}/api/chat",
             json=payload,
-            timeout=180
+            timeout=settings.ollama_timeout
         )
         response.raise_for_status()
         return response.json()["message"]["content"]
+    except requests.Timeout as exc:
+        raise RuntimeError(
+            f"Ollama model '{settings.ollama_model}' did not answer within "
+            f"{settings.ollama_timeout}s. Increase OLLAMA_TIMEOUT or use a faster model."
+        ) from exc
+    except requests.HTTPError as exc:
+        raise RuntimeError(
+            f"Ollama returned an error for model '{settings.ollama_model}': "
+            f"{exc.response.text[:300] if exc.response is not None else exc}"
+        ) from exc
     except requests.RequestException as exc:
         raise RuntimeError(
             f"Cannot reach Ollama at {settings.ollama_base_url}. "

@@ -130,3 +130,38 @@ def test_tailor_endpoint_returns_validated_draft(tmp_path, monkeypatch):
     assert draft["suggested_bullets"][0]["validation"]["needs_review"] is False
     assert draft["evidence_index"] == {"1": "Search"}
     assert draft["retrieval"]["mode"] == "all"
+
+
+MIX_RESUME = "Engineer, Example Co\n- Migrated nightly batch jobs to Airflow, cutting failures by 35%."
+MIX_EVIDENCE = {
+    1: {"id": 1, "company": "Example Co", "project": "Support assistant", "role": "Engineer",
+        "category": "AI", "content": "Built a retrieval-augmented support assistant in Python.",
+        "skills": ["Python"], "start_date": "2024", "end_date": "", "evidence_note": ""},
+    2: {"id": 2, "company": "Example Co", "project": "Billing", "role": "Engineer",
+        "category": "Backend", "content": "Rewrote billing exports in Go for 300 clients.",
+        "skills": ["Go"], "start_date": "2022", "end_date": "", "evidence_note": ""},
+}
+
+
+def test_mixed_source_terms_flag_facts_from_other_work():
+    result = check_claim(
+        "Built a retrieval support assistant on Airflow in Go, cutting failures by 35%",
+        [1], "AI engineer", MIX_RESUME, MIX_EVIDENCE,
+    )
+    assert result["mixed_source_terms"] == ["35", "airflow", "failures", "go"]
+    assert result["needs_review"] is True
+
+
+def test_mixed_source_terms_ignore_generic_words_and_cited_facts():
+    result = check_claim(
+        "Built and improved a retrieval-augmented support assistant in Python for the team",
+        [1], "AI engineer", MIX_RESUME + "\nImproved team processes.", MIX_EVIDENCE,
+    )
+    assert result["mixed_source_terms"] == []
+    assert result["needs_review"] is False
+
+
+def test_mixed_source_terms_only_apply_when_records_are_cited():
+    result = check_claim("Moved batch jobs to Airflow, cutting failures by 35%", [],
+                         "Data engineer", MIX_RESUME, MIX_EVIDENCE)
+    assert result["mixed_source_terms"] == []

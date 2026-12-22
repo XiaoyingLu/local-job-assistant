@@ -7,3 +7,4 @@ data/*
 !data/.gitkeep
 .DS_Store
 evals/results/
+evals/cases/private/

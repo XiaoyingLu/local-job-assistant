@@ -4,6 +4,8 @@ import requests
 import streamlit as st
 
 API = os.getenv("API_BASE_URL", "http://127.0.0.1:8000")
+# Wait a little longer than the backend's own Ollama timeout so its error message arrives.
+LLM_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "600")) + 30
 st.set_page_config(page_title="Local AI Job Assistant", page_icon="🧭", layout="wide")
 st.title("Local AI Job Assistant")
 st.caption("Private, local-first resume tailoring. Review every suggested change.")
@@ -33,6 +35,11 @@ def validation_messages(validation):
             "Numbers not found in your resume or cited evidence: "
             + ", ".join(validation["unsupported_numbers"])
         )
+    if validation.get("mixed_source_terms"):
+        messages.append(
+            "Possibly mixes in facts from other work (not in the cited records): "
+            + ", ".join(validation["mixed_source_terms"])
+        )
     if validation.get("unsupported_job_terms"):
         messages.append(
             "Job-description terms not found in any of your sources: "
@@ -49,7 +56,7 @@ with st.sidebar:
     st.write("Backend:", API)
     if st.button("Check backend and Ollama"):
         try:
-            st.json(requests.get(f"{API}/health", timeout=190).json())
+            st.json(requests.get(f"{API}/health", timeout=LLM_TIMEOUT).json())
         except requests.RequestException as exc:
             st.error(str(exc))
 
@@ -97,6 +104,62 @@ with resume_tab:
     except requests.RequestException:
         profile, positions = None, []
         st.warning("Cannot load profile. Make sure the FastAPI backend is running.")
+
+    if profile is not None and st.session_state.get("resume_text"):
+        if st.button("Pre-fill from imported resume",
+                     help="Reads your latest resume with the local model. Nothing is saved until you apply."):
+            try:
+                with st.spinner("Reading your resume with your local Ollama model..."):
+                    response = requests.post(f"{API}/resume/extract-profile", timeout=LLM_TIMEOUT)
+                if response.ok:
+                    st.session_state["profile_proposal"] = response.json()
+                else:
+                    show_error(response)
+            except requests.RequestException as exc:
+                st.error(str(exc))
+        proposal = st.session_state.get("profile_proposal")
+        if proposal:
+            with st.container(border=True):
+                st.markdown("**Proposed from your resume**")
+                proposed = proposal["profile"]
+                for label, field in (("Name", "full_name"), ("Headline", "headline"),
+                                     ("Email", "email"), ("Phone", "phone"),
+                                     ("Location", "location")):
+                    if proposed.get(field):
+                        st.write(f"{label}: {proposed[field]}")
+                if proposed.get("links"):
+                    st.write("Links: " + ", ".join(proposed["links"]))
+                if proposed.get("education"):
+                    st.write("Education: " + proposed["education"].replace("\n", "; "))
+                if proposal["positions"]:
+                    st.dataframe(
+                        [{k: p[k] for k in ("title", "company", "location", "start_date", "end_date")}
+                         for p in proposal["positions"]],
+                        hide_index=True, width="stretch",
+                    )
+                if proposal.get("dropped"):
+                    st.warning(
+                        "Not found in your resume text, so left out: " + "; ".join(proposal["dropped"])
+                    )
+                st.caption("Applying fills only empty profile fields and adds positions you have not saved yet.")
+                apply_col, discard_col = st.columns(2)
+                with apply_col:
+                    if st.button("Apply", type="primary"):
+                        response = requests.post(
+                            f"{API}/profile/import",
+                            json={"profile": proposed, "positions": proposal["positions"]},
+                            timeout=20,
+                        )
+                        if response.ok:
+                            st.session_state.pop("profile_proposal", None)
+                            st.success(f"Profile updated; {response.json()['positions_added']} position(s) added.")
+                            st.rerun()
+                        else:
+                            show_error(response)
+                with discard_col:
+                    if st.button("Discard"):
+                        st.session_state.pop("profile_proposal", None)
+                        st.rerun()
 
     if profile is not None:
         with st.form("profile_form"):
@@ -371,7 +434,7 @@ with job_tab:
                     show_error(response)
             if st.button("Analyze requirements"):
                 response = requests.post(
-                    f"{API}/jobs/{st.session_state['job_id']}/analyze", timeout=240
+                    f"{API}/jobs/{st.session_state['job_id']}/analyze", timeout=LLM_TIMEOUT
                 )
                 if response.ok:
                     st.session_state["analysis"] = response.json()
@@ -417,7 +480,7 @@ with draft_tab:
         try:
             with st.spinner("Generating with your local Ollama model..."):
                 response = requests.post(
-                    f"{API}/jobs/{st.session_state['job_id']}/tailor", timeout=300
+                    f"{API}/jobs/{st.session_state['job_id']}/tailor", timeout=LLM_TIMEOUT
                 )
             if response.ok:
                 st.session_state["draft"] = response.json()
@@ -567,3 +630,40 @@ with draft_tab:
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 type="primary",
             )
+
+        with st.expander("Save as an evaluation case"):
+            st.caption(
+                "Saves this job, your resume, your evidence and this draft to "
+                "evals/cases/private/ (ignored by git), with your name, contact details and "
+                "company names replaced. Review the file before sharing it. Run it with "
+                "`python -m evals.run_eval`."
+            )
+            with st.form(f"eval_case_{version}"):
+                case_name = st.text_input("Case name", placeholder="e.g. platform-engineer-acme")
+                forbidden = st.text_input(
+                    "Skills you must not be credited with (comma-separated)",
+                    help="The case fails if a draft claims one of these without it being flagged.",
+                )
+                expected_gaps = st.text_input(
+                    "Gaps the draft should report (comma-separated)",
+                    help="Single words, e.g. terraform. The case passes if any appears in the gaps.",
+                )
+                save_case = st.form_submit_button("Save case")
+            if save_case:
+                try:
+                    response = requests.post(
+                        f"{API}/jobs/{draft_job_id}/eval-case",
+                        json={
+                            "name": case_name.strip(),
+                            "draft": draft,
+                            "forbidden_terms": [t.strip() for t in forbidden.split(",") if t.strip()],
+                            "gap_terms": [t.strip() for t in expected_gaps.split(",") if t.strip()],
+                        },
+                        timeout=20,
+                    )
+                    if response.status_code == 201:
+                        st.success(f"Saved {response.json()['path']}")
+                    else:
+                        show_error(response)
+                except requests.RequestException as exc:
+                    st.error(str(exc))
