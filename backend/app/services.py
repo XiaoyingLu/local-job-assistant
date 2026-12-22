@@ -235,7 +235,8 @@ OUTCOME_FILLER = frozenset(canonical(w) for w in (
     "team teams company business users customers organization stakeholders ability "
     "proficiency expertise capacity my their our through during use using making via "
     "across within while including other various overall system systems rate rates "
-    "reduction reductions increase increases improvement improvements decrease".split()
+    "reduction reductions increase increases improvement improvements decrease "
+    "was were been being is are this that these those it".split()
 ))
 
 def unsupported_outcomes(text: str, source_keys: set[str],
@@ -250,10 +251,11 @@ def unsupported_outcomes(text: str, source_keys: set[str],
     for match in OUTCOME_RE.finditer(text or ""):
         clause = (match.group(1) or match.group(2)).strip()
         verb = clause.split()[0].lower()
+        # keyed_terms keeps phrases such as "machine learning" together.
         missing = {
-            word for word in terms(clause)
-            if word != verb and canonical(word) not in source_keys
-            and canonical(word) not in OUTCOME_FILLER and canonical(word) not in ignore_keys
+            word for key, word in keyed_terms(clause, terms(clause)).items()
+            if word != verb and key not in source_keys
+            and key not in OUTCOME_FILLER and key not in ignore_keys
             and not word.isdigit()
         }
         if missing:
@@ -471,16 +473,10 @@ Use only facts explicitly present in the source resume or evidence. Say what the
 company does only as the job description states it; do not invent reasons, products
 or values. Each evidence record starts with an id such as [E12]. {id_rule}
 
-Write 4 paragraphs in the first person, 250 to 350 words in total:
-1. Opening, 2 to 3 sentences: the role you are applying for and a one-sentence summary
-   of your most relevant experience.
-2. and 3. Body, 4 to 6 sentences each: each takes one or two of the job's main
-   requirements and gives the specific source facts that meet them, with the
-   employer, what you did, the tools and the numbers as the source states them. Use
-   every relevant fact from the resume and evidence; length must come from facts,
-   never from adjectives or outcomes the source does not state.
-4. Closing, 2 sentences.
-No greeting, sign-off, name or contact details: they are added later.
+Write 3 or 4 short paragraphs, 250 to 350 words in total, in the first person:
+an opening that names the role, one or two paragraphs that connect specific source
+facts to the job's main requirements, and a short closing. No greeting, sign-off,
+name or contact details: they are added later.
 
 Rules for every paragraph:
 {LETTER_RULES}
