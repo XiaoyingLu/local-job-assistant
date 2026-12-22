@@ -59,9 +59,12 @@ class ProfileImport(BaseModel):
 class EvalCaseCapture(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(min_length=3, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
-    draft: dict
+    draft: dict | None = None
+    letter: dict | None = None
     forbidden_terms: list[str] = Field(default_factory=list, max_length=50)
     gap_terms: list[str] = Field(default_factory=list, max_length=50)
+    # Words accurate for you that no source states: flagging them is a false flag.
+    allowed_terms: list[str] = Field(default_factory=list, max_length=50)
 
 class AcceptedTermsInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)

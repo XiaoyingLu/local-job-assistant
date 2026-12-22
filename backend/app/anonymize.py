@@ -15,6 +15,7 @@ def build_replacements(profile: dict, companies: list[str]) -> dict[str, str]:
     if name:
         replacements[name] = "Alex Candidate"
         for part in name.split():
+            part = part.strip("()[]\"',.")
             if len(part) > 2:
                 replacements[part] = "Candidate"
     for field, placeholder in (("email", "candidate@example.com"), ("phone", "555-0100"),

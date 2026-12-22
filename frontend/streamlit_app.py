@@ -85,6 +85,60 @@ def confirm_words(validation, key, on_confirm):
         st.caption("Confirmed by you: " + ", ".join(validation["accepted_terms"]))
 
 
+def split_words(value):
+    return [t.strip() for t in value.split(",") if t.strip()]
+
+
+def eval_case_form(job_id, key, draft=None, letter=None):
+    """Save the current draft or letter as a private evaluation case."""
+    output = "draft" if draft else "letter"
+    with st.expander("Save as an evaluation case"):
+        st.caption(
+            f"Saves this job, your resume, your evidence and this {output} to "
+            "evals/cases/private/ (ignored by git), with your name, contact details and "
+            "company names replaced. Review the file before sharing it. Run it with "
+            "`python -m evals.run_eval`, and tune the checks with "
+            "`python -m evals.run_eval --recheck`."
+        )
+        with st.form(key):
+            case_name = st.text_input("Case name", placeholder="e.g. platform-engineer-acme")
+            forbidden = st.text_input(
+                "Skills you must not be credited with (comma-separated)",
+                help=f"The case fails if the {output} claims one of these without it being "
+                     "flagged. A flag missed on one of these counts as a miss.",
+            )
+            allowed = st.text_input(
+                "Flagged words that are accurate for you (comma-separated)",
+                help="Words the checks flagged although they are true of your work. "
+                     "Each one counts as a false flag when tuning the checks.",
+            )
+            expected_gaps = st.text_input(
+                f"Gaps the {output} should report (comma-separated)",
+                help="Single words, e.g. terraform. The case passes if any appears in the gaps.",
+            )
+            save_case = st.form_submit_button("Save case")
+        if save_case:
+            try:
+                response = requests.post(
+                    f"{API}/jobs/{job_id}/eval-case",
+                    json={
+                        "name": case_name.strip(), "draft": draft, "letter": letter,
+                        "forbidden_terms": split_words(forbidden),
+                        "allowed_terms": split_words(allowed),
+                        "gap_terms": split_words(expected_gaps),
+                    },
+                    timeout=20,
+                )
+                if response.status_code == 201:
+                    st.success(f"Saved {response.json()['path']}")
+                    for warning in response.json().get("warnings", []):
+                        st.warning(warning)
+                else:
+                    show_error(response)
+            except requests.RequestException as exc:
+                st.error(str(exc))
+
+
 def retrieval_caption(retrieval):
     if retrieval.get("mode") == "semantic":
         st.caption(
@@ -774,42 +828,7 @@ with draft_tab:
                 type="primary",
             )
 
-        with st.expander("Save as an evaluation case"):
-            st.caption(
-                "Saves this job, your resume, your evidence and this draft to "
-                "evals/cases/private/ (ignored by git), with your name, contact details and "
-                "company names replaced. Review the file before sharing it. Run it with "
-                "`python -m evals.run_eval`."
-            )
-            with st.form(f"eval_case_{version}"):
-                case_name = st.text_input("Case name", placeholder="e.g. platform-engineer-acme")
-                forbidden = st.text_input(
-                    "Skills you must not be credited with (comma-separated)",
-                    help="The case fails if a draft claims one of these without it being flagged.",
-                )
-                expected_gaps = st.text_input(
-                    "Gaps the draft should report (comma-separated)",
-                    help="Single words, e.g. terraform. The case passes if any appears in the gaps.",
-                )
-                save_case = st.form_submit_button("Save case")
-            if save_case:
-                try:
-                    response = requests.post(
-                        f"{API}/jobs/{draft_job_id}/eval-case",
-                        json={
-                            "name": case_name.strip(),
-                            "draft": draft,
-                            "forbidden_terms": [t.strip() for t in forbidden.split(",") if t.strip()],
-                            "gap_terms": [t.strip() for t in expected_gaps.split(",") if t.strip()],
-                        },
-                        timeout=20,
-                    )
-                    if response.status_code == 201:
-                        st.success(f"Saved {response.json()['path']}")
-                    else:
-                        show_error(response)
-                except requests.RequestException as exc:
-                    st.error(str(exc))
+        eval_case_form(draft_job_id, f"eval_case_{version}", draft=draft)
 
 with letter_tab:
     st.subheader("Draft a cover letter")
@@ -875,6 +894,9 @@ with letter_tab:
                      help="Runs the evidence checks again on your edited paragraphs. "
                           "Does not call the model."):
             recheck_letter(letter_job_id, letter, version)
+
+        eval_case_form(letter_job_id, f"eval_letter_{version}",
+                       letter=letter_with_edits(letter, version))
 
         st.markdown("### Export")
         g_col, c_col, i_col = st.columns([2, 2, 1])

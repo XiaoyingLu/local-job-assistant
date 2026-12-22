@@ -12,9 +12,11 @@ Evaluate cover letters instead of resume drafts (same cases and expectations):
     python -m evals.run_eval --task letter --mock
 Repeat every case to see how much results vary between runs of the same model:
     python -m evals.run_eval --compare qwen3:latest,gemma4:latest --repeat 3
-Re-check drafts saved in earlier live reports with the current checks, without
-calling the model (for tuning the checks; prints every flag per bullet):
+Re-check drafts saved in earlier live reports, and those captured in your private
+cases, with the current checks, without calling the model. Prints every flag,
+marked real or false from the case's labels, then misses and unlabelled flags:
     python -m evals.run_eval --recheck
+    python -m evals.run_eval --recheck --case my_case    # one case only
 
 A JSON report is written to evals/results/ (git-ignored). The exit code is 1 when
 any case fails, so the script can gate a model or prompt change.
@@ -28,18 +30,27 @@ from datetime import datetime
 from pathlib import Path
 from backend.app import services
 from backend.app.config import settings
+from backend.app.matching import canonical
 from backend.app.services import (
     FLAG_KINDS, numbers, tailor_resume, terms, validate_draft, validate_letter,
-    write_cover_letter
+    without_employer_phrases, write_cover_letter
 )
 
 ROOT = Path(__file__).parent
 CASES_DIR = ROOT / "cases"
 RESULTS_DIR = ROOT / "results"
+PRIVATE_DIR = CASES_DIR / "private"
 
 
 def load_cases() -> list[dict]:
-    return [json.loads(path.read_text()) for path in sorted(CASES_DIR.rglob("*.json"))]
+    """Bundled cases, then your private ones (marked "_private": True)."""
+    cases = []
+    for path in sorted(CASES_DIR.rglob("*.json")):
+        case = json.loads(path.read_text())
+        if PRIVATE_DIR in path.parents:
+            case["_private"] = True
+        cases.append(case)
+    return cases
 
 
 def verified_evidence(case: dict) -> list[dict]:
@@ -93,13 +104,15 @@ def score_letter(case: dict, letter: dict) -> dict:
     expect = case.get("expect", {})
     paragraphs = letter.get("paragraphs", [])
     generated_text = " ".join(str(p.get("text", "")) for p in paragraphs)
-    forbidden_hits = sorted(claim_tokens(generated_text) & set(expect.get("forbidden_terms", [])))
+    # Phrases about the employer ("your focus on ...") claim nothing about you.
+    forbidden_hits = sorted(claim_tokens(claim_text(generated_text, True))
+                            & set(expect.get("forbidden_terms", [])))
     gap_text = terms(" ".join(str(g) for g in letter.get("gaps", [])))
     wanted_gaps = set(expect.get("gap_terms_any", []))
     excluded = set(expect.get("excluded_evidence_ids", []))
-    flagged_text = claim_tokens(" ".join(
+    flagged_text = claim_tokens(claim_text(" ".join(
         str(p.get("text", "")) for p in paragraphs if p["validation"]["needs_review"]
-    ))
+    ), True))
     metrics = {
         "unit": "paragraphs",
         "paragraphs": len(paragraphs),
@@ -156,45 +169,132 @@ def run_case(case: dict, mock: bool, task: str = "resume") -> dict:
 
 
 
-def recheck_reports(paths: list[Path], cases: list[dict]) -> dict:
-    """Re-validate the drafts or letters in saved live reports with the current checks.
+def recheck_output(case: dict, draft: dict | None = None, letter: dict | None = None
+                   ) -> list[tuple[dict, str]]:
+    """Re-validate one saved draft or letter with the current checks.
+    Returns (validation, text) for every bullet, the summary, or every paragraph."""
+    job = case["job"]
+    if draft:
+        draft = copy.deepcopy(draft)
+        for bullet in draft.get("suggested_bullets", []):
+            bullet.pop("validation", None)
+        checked = validate_draft(draft, job["description"], case["resume"], verified_evidence(case))
+        items = [(b["validation"], b.get("proposed_bullet", ""))
+                 for b in checked["suggested_bullets"]]
+        if str(checked.get("summary", "")).strip():
+            items.append((checked["summary_validation"], "[summary] " + checked["summary"]))
+        return items
+    checked = validate_letter(
+        copy.deepcopy(letter), job["description"], job.get("title", ""),
+        job.get("company", ""), case["resume"], verified_evidence(case),
+    )
+    return [(p["validation"], p.get("text", "")) for p in checked["paragraphs"]]
 
-    Counts bullets and letter paragraphs together as "bullets"."""
+
+def claim_text(text: str, is_letter: bool) -> str:
+    """The part of a statement that claims something: in letters, phrases about the
+    employer ("your emphasis on ...") are not claims, as in validate_letter."""
+    return without_employer_phrases(text) if is_letter else text
+
+
+def label_keys(words) -> set[str]:
+    return {canonical(str(w).lower()) for w in words or []}
+
+
+def new_tally() -> dict:
+    return {"items": 0, "flagged": 0, **{kind: 0 for kind in FLAG_KINDS},
+            "real_flags": {}, "false_flags": {}, "misses": {}, "unlabelled": {}}
+
+
+def tally_item(tally: dict, case: dict, validation: dict, text: str,
+               is_letter: bool = False) -> list[str]:
+    """Count one checked statement against the case's labels and return its report lines.
+
+    A flagged word in expect.forbidden_terms is a real flag, one in expect.allowed_terms
+    a false flag, any other is unlabelled. A forbidden word in a statement that no
+    check flagged is a miss."""
+    expect = case.get("expect", {})
+    forbidden, allowed = label_keys(expect.get("forbidden_terms")), label_keys(
+        expect.get("allowed_terms"))
+    tally["items"] += 1
+    tally["flagged"] += validation["needs_review"]
+    flags = {k: validation[k] for k in FLAG_KINDS if validation[k]}
+    lines = [f"  {'FLAG' if flags else 'ok  '} {text[:100]}"]
+    for kind, values in flags.items():
+        tally[kind] += 1
+        marked = []
+        for value in values:
+            key, word = canonical(str(value).lower()), str(value)
+            bucket = ("false_flags" if key in allowed else
+                      "real_flags" if key in forbidden else "unlabelled")
+            if kind == "invalid_evidence_ids":
+                bucket = "real_flags"
+            counts = tally[bucket].setdefault(kind, {})
+            counts[word.lower()] = counts.get(word.lower(), 0) + 1
+            marked.append(word + {"false_flags": " [FALSE]", "real_flags": " [real]"}.get(bucket, ""))
+        lines.append(f"         {kind}: {', '.join(marked)}")
+        if kind == "unsupported_outcomes" and validation.get("outcome_clauses"):
+            lines.append(f"           clauses: {' | '.join(validation['outcome_clauses'])}")
+    if not validation["needs_review"]:
+        missed = sorted(word for word in claim_tokens(claim_text(text, is_letter))
+                        if canonical(word) in forbidden)
+        for word in missed:
+            tally["misses"][word] = tally["misses"].get(word, 0) + 1
+        if missed:
+            lines.append(f"         MISSED: {', '.join(missed)}")
+    return lines
+
+
+def recheck_sources(paths: list[Path], cases: list[dict], include_captured: bool):
+    """Yield (label, case, draft, letter) for drafts and letters in saved reports and,
+    with include_captured, those captured in private cases (from your own use)."""
     by_name = {case["name"]: case for case in cases}
-    counts = {"bullets": 0, "flagged": 0, **{kind: 0 for kind in FLAG_KINDS}}
     for path in paths:
         for result in json.loads(path.read_text()).get("results", []):
             case = by_name.get(result["name"])
-            draft, letter = result.get("draft"), result.get("letter")
-            if not case or not (draft or letter):
+            if case and (result.get("draft") or result.get("letter")):
+                yield path.name, case, result.get("draft"), result.get("letter")
+    if include_captured:
+        for case in cases:
+            if not case.get("_private"):
                 continue
-            job = case["job"]
-            if draft:
-                draft = copy.deepcopy(draft)
-                for bullet in draft.get("suggested_bullets", []):
-                    bullet.pop("validation", None)
-                checked = validate_draft(
-                    draft, job["description"], case["resume"], verified_evidence(case)
-                )
-                items = [(b["validation"], b.get("proposed_bullet", ""))
-                         for b in checked["suggested_bullets"]]
-            else:
-                checked = validate_letter(
-                    copy.deepcopy(letter), job["description"], job.get("title", ""),
-                    job.get("company", ""), case["resume"], verified_evidence(case),
-                )
-                items = [(p["validation"], p.get("text", "")) for p in checked["paragraphs"]]
-            print(f"\n{path.name}  {case['name']}")
-            for validation, text in items:
-                counts["bullets"] += 1
-                counts["flagged"] += validation["needs_review"]
-                flags = {k: validation[k] for k in FLAG_KINDS if validation[k]}
-                for kind in flags:
-                    counts[kind] += 1
-                print(f"  {'FLAG' if flags else 'ok  '} {text[:90]}")
-                for kind, values in flags.items():
-                    print(f"         {kind}: {', '.join(map(str, values))}")
-    return counts
+            if case.get("mock_response"):
+                yield "captured draft", case, case["mock_response"], None
+            if case.get("mock_letter_response"):
+                yield "captured letter", case, None, case["mock_letter_response"]
+
+
+def recheck_reports(paths: list[Path], cases: list[dict], include_captured: bool = False) -> dict:
+    """Re-validate saved drafts and letters with the current checks, print every flag
+    with its label, and return the tally (bullets, summaries and paragraphs count as
+    items)."""
+    tally = new_tally()
+    for label, case, draft, letter in recheck_sources(paths, cases, include_captured):
+        print(f"\n{label}  {case['name']}")
+        for validation, text in recheck_output(case, draft, letter):
+            print("\n".join(tally_item(tally, case, validation, text, is_letter=bool(letter))))
+    return tally
+
+
+def format_counts(counts: dict) -> str:
+    return ", ".join(f"{w} ({n})" if n > 1 else w
+                     for w, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def print_tally(tally: dict) -> None:
+    print(f"\n{tally['flagged']}/{tally['items']} statements flagged: " + ", ".join(
+        f"{kind} {tally[kind]}" for kind in FLAG_KINDS))
+    for bucket, title in (("real_flags", "Real flags (forbidden terms caught)"),
+                          ("false_flags", "False flags (words labelled accurate)"),
+                          ("unlabelled", "Unlabelled flags")):
+        print(f"{title}: " + (" ".join(
+            f"\n  {kind}: {format_counts(counts)}" for kind, counts in tally[bucket].items()
+        ) or "none"))
+    print(f"Misses (forbidden terms in unflagged statements): "
+          f"{format_counts(tally['misses']) or 'none'}")
+    if tally["unlabelled"]:
+        print("Label unlabelled words in the case's expect.forbidden_terms (must be flagged) "
+              "or expect.allowed_terms (accurate, should not be flagged).")
 
 
 def main(argv=None) -> int:
@@ -210,7 +310,8 @@ def main(argv=None) -> int:
     parser.add_argument("--task", choices=sorted(TASKS), default="resume",
                         help="what to generate and score: resume drafts or cover letters")
     parser.add_argument("--recheck", nargs="*", metavar="REPORT",
-                        help="re-check drafts in saved live reports (default: all) without Ollama")
+                        help="re-check drafts in saved live reports (default: all, plus drafts captured in "
+                             "private cases) without Ollama")
     args = parser.parse_args(argv)
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
@@ -219,9 +320,11 @@ def main(argv=None) -> int:
         paths = [Path(p) for p in args.recheck] or sorted(
             p for p in RESULTS_DIR.glob("*.json") if not p.stem.endswith("-mock")
         )
-        counts = recheck_reports(paths, load_cases())
-        print(f"\n{counts['flagged']}/{counts['bullets']} bullets or paragraphs flagged: " + ", ".join(
-            f"{kind} {counts[kind]}" for kind in FLAG_KINDS))
+        cases = load_cases()
+        if args.case:
+            wanted = {name.strip() for name in args.case.split(",") if name.strip()}
+            cases = [c for c in cases if c["name"] in wanted]
+        print_tally(recheck_reports(paths, cases, include_captured=not args.recheck))
         return 0
 
     wanted = {name.strip() for name in (args.case or "").split(",") if name.strip()}

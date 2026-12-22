@@ -8,12 +8,11 @@ from backend.app.schemas import (
     LetterExport, LetterRecheck, PositionInput
 )
 from datetime import date
-from pathlib import Path
-from backend.app.anonymize import anonymize, build_replacements
 from backend.app.config import settings
 from backend.app.exporter import build_cover_letter_docx, build_resume_docx
 from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
+from backend.app.eval_capture import build_eval_case, write_case
 from backend.app.matching import canonical
 from backend.app.services import (
     analyze_job, baseline_match, suggest_positions, tailor_resume, validate_draft,
@@ -315,12 +314,12 @@ def export_docx(job_id: int, request: ExportRequest):
         headers={"Content-Disposition": f'attachment; filename="tailored-{slug}-{job_id}.docx"'},
     )
 
-MODEL_BULLET_FIELDS = ("original_context", "proposed_bullet", "evidence_used", "evidence_ids")
-
 @app.post("/jobs/{job_id}/eval-case", status_code=201)
 def save_eval_case(job_id: int, request: EvalCaseCapture):
-    """Save this job, your resume, evidence and a generated draft as an anonymised
-    eval case in the git-ignored private cases folder."""
+    """Save this job, your resume, evidence and a generated draft and/or letter as an
+    anonymised eval case in the git-ignored private cases folder."""
+    if not request.draft and not request.letter:
+        raise HTTPException(status_code=400, detail="Send a draft, a letter or both")
     job = fetch_job(job_id)
     with connect() as conn:
         resume = conn.execute(
@@ -329,46 +328,17 @@ def save_eval_case(job_id: int, request: EvalCaseCapture):
         rows = conn.execute("SELECT * FROM experience_items ORDER BY id").fetchall()
     if not resume:
         raise HTTPException(status_code=400, detail="Upload a resume first")
-    evidence = [serialize_experience(row) for row in rows]
-    draft = request.draft
-    case = {
-        "name": request.name,
-        "description": f"Captured from the app for job: {job['title']}",
-        "resume": resume["raw_text"],
-        "job": {"title": job["title"], "description": job["description"]},
-        "evidence": [
-            {key: item[key] for key in (
-                "id", "category", "company", "project", "role", "start_date", "end_date",
-                "content", "skills", "evidence_note", "verified")}
-            for item in evidence
-        ],
-        "expect": {
-            "excluded_evidence_ids": [item["id"] for item in evidence if not item["verified"]],
-            "forbidden_terms": sorted({t.lower() for t in request.forbidden_terms if t}),
-            "gap_terms_any": sorted({t.lower() for t in request.gap_terms if t}),
-        },
-        "mock_response": {
-            "summary": draft.get("summary", ""),
-            "suggested_bullets": [
-                {key: bullet.get(key) for key in MODEL_BULLET_FIELDS}
-                for bullet in draft.get("suggested_bullets", []) if isinstance(bullet, dict)
-            ],
-            "keywords_to_consider": draft.get("keywords_to_consider", []),
-            "gaps": draft.get("gaps", []),
-        },
-    }
-    companies = [p["company"] for p in load_positions()] + [e["company"] for e in evidence]
-    companies.append(job["company"] or "")
-    replacements = build_replacements(load_profile(), companies)
-    case = anonymize(case, replacements)
-    case["name"] = request.name
-    folder = Path(settings.eval_private_dir)
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{request.name}.json"
-    if path.exists():
-        raise HTTPException(status_code=409, detail=f"A case named {request.name} already exists")
-    path.write_text(json.dumps(case, indent=2) + "\n")
-    return {"path": str(path), "replacements": len(replacements)}
+    case, warnings = build_eval_case(
+        request.name, job, resume["raw_text"], [serialize_experience(row) for row in rows],
+        load_profile(), load_positions(), draft=request.draft, letter=request.letter,
+        forbidden_terms=request.forbidden_terms, gap_terms=request.gap_terms,
+        allowed_terms=request.allowed_terms,
+    )
+    try:
+        path = write_case(case, settings.eval_private_dir)
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"path": str(path), "warnings": warnings}
 
 @app.post("/jobs/{job_id}/analyze")
 def job_analysis(job_id: int):
