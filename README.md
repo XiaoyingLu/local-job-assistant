@@ -60,7 +60,7 @@ streamlit run frontend/streamlit_app.py
 ### Kind of role
 Each job has a kind of role: `solutions_engineer`, `data_analyst`, `software_engineer` or `other`. Choose it when saving the job or later. It may be left out when saving (`kind_of_role` is then `null`, as for jobs saved by earlier versions), but drafting, writing or lengthening a letter returns 400 until you choose one: the app never guesses.
 
-The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). There is one set so far, `original`, and every kind uses it.
+The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). Software engineer and other jobs use `original`. Solutions engineer and data analyst jobs use `sentence`: the same prompts, with checks that flag sentences (see [Checks by sentence](#checks-by-sentence)).
 
 ## Profile and work history API
 - `GET /profile` / `PUT /profile` — name, headline, email, phone, location, links, education
@@ -118,6 +118,25 @@ The job-term check also ignores those common words, except verbs that claim scop
 Terms are compared after light normalisation (`backend/app/matching.py`): plurals and verb forms (`pipelines`/`pipeline`, `times`/`time`, `built`/`building`), derived nouns (`automation`/`automate`), common abbreviations and job wording (`k8s`/Kubernetes, `agentic`/agent, `ML`/machine learning, `CI/CD`/continuous integration, with "CI/CD pipelines" read as CI/CD) and a few verbs that make the same claim (`ran`/`operated`, `developed`/`built`). Verbs that claim scope, such as owned, led or managed, are deliberately not treated as synonyms.
 
 Flagged bullets are unticked in the draft tab with the reasons shown. The checks are word-based, so they can flag an accurate bullet that uses different words. Tick a bullet again after checking it.
+
+### Checks by sentence
+For solutions engineer and data analyst jobs, every sentence of a bullet, the summary or a letter paragraph is checked on its own (`backend/app/sentence_checks.py`), when drafting and when re-checking. Bullets and paragraphs carry `sentences`, and the draft carries `summary_sentences`:
+
+```json
+{"text": "Analyzed inventory records with SQL queries.",
+ "source": {"type": "resume", "record_id": null, "employer": "Fabrikam",
+            "text": "Wrote SQL queries to check inventory records."},
+ "flags": [{"kind": "borderline_rewording", "word": "analyzed", "confirmable": true,
+            "check": "unsupported_job_terms"}],
+ "confirmed_words": []}
+```
+
+- `source` is the resume line or record that shares the most specific words and numbers with the sentence, or `null` when none shares two. `employer` comes from the record, or from the title, employer and dates lines above a resume line; it is empty when they do not make it clear.
+- The checks are those above with two changes. "at", "also", "where" and "such" are never flagged. Inflating words ("adept", "complex", "proven" …) are flagged whenever no source uses them, even if the job description does not either.
+- `kind` is `changed_number`, `scope_verb`, `inflating_word`, `added_outcome`, `other_source`, `unsupported_term` (a tool, a practice term or anything unclear), `invalid_reference` or `borderline_rewording`. `check` names the check above that raised it.
+- Only `borderline_rewording` is confirmable: an ordinary activity verb, clearly used as a verb, in a sentence whose source describes an activity. If the source describes a minor part ("assisted with the migration"), the verb ("migrated") is a `scope_verb` instead. Words confirmed earlier clear only confirmable flags.
+
+`validation` on each bullet, paragraph and summary still holds all flags of the passage, for the evals.
 
 ### Confirming flagged words and re-checking edits
 When a flagged word is accurate for your work (for example "designed" where your notes say "built"), select it under the bullet and choose "Confirm and re-check". Confirmed words are stored locally and not flagged again by the same check in any later draft; they are listed under "Confirmed wording" in the Experience library tab, where you can remove them. Only job-term and mixed-source flags can be confirmed: an unsupported number or an invalid evidence id needs a fix in the bullet or a new evidence record instead.

@@ -98,6 +98,45 @@ def confirm_words(validation, key, on_confirm):
         st.caption("Confirmed by you: " + ", ".join(validation["accepted_terms"]))
 
 
+SENTENCE_FLAG_LABELS = {
+    "invalid_reference": "cites a record that was not supplied (unverified or unknown)",
+    "changed_number": "number not found in its source",
+    "scope_verb": "claims a bigger part than its source states",
+    "inflating_word": "inflating word that no source uses",
+    "added_outcome": "outcome or ability your sources do not state",
+    "other_source": "comes from other work",
+    "unsupported_term": "not found in your sources",
+    "borderline_rewording": "may suggest a different kind of work; you can confirm it",
+}
+
+
+def show_sentences(sentences, key, on_confirm):
+    """List the flagged sentences of a passage with their flags and source, and the source
+    of the others. Used for the kinds of role whose drafts are checked by sentence."""
+    for sentence in sentences:
+        source = sentence.get("source")
+        origin = "no clear match in your sources"
+        if source:
+            record = f"E{source['record_id']}, " if source["type"] == "evidence" else ""
+            employer = f"{source['employer']}: " if source["employer"] else ""
+            origin = f"{record}{employer}{source['text']}"
+        if sentence["flags"]:
+            st.warning(f"“{sentence['text']}”")
+            # Plain text, so that symbols in a draft are not read as formatting.
+            st.text("\n".join(
+                f"• {flag['word']}: {SENTENCE_FLAG_LABELS.get(flag['kind'], flag['kind'])}"
+                for flag in sentence["flags"]) + f"\nClosest source: {origin}")
+        else:
+            st.text(f"✓ “{sentence['text']}”\nClosest source: {origin}")
+    confirmable = {}
+    for sentence in sentences:
+        for flag in sentence["flags"]:
+            if flag["confirmable"]:
+                confirmable.setdefault(flag["check"], []).append(flag["word"])
+    confirmed = sorted({w for s in sentences for w in s["confirmed_words"]})
+    confirm_words({**confirmable, "accepted_terms": confirmed}, key, on_confirm)
+
+
 def split_words(value):
     return [t.strip() for t in value.split(",") if t.strip()]
 
@@ -782,8 +821,12 @@ with draft_tab:
 
         st.markdown("### Proposed summary")
         include_summary = st.checkbox("Include summary in export", value=True, key=f"inc_summary_{version}")
-        for message in validation_messages(draft.get("summary_validation")):
-            st.warning(message)
+        if "summary_sentences" in draft:
+            show_sentences(draft["summary_sentences"], f"summary_{version}",
+                           lambda: recheck_draft(draft_job_id, draft, version))
+        else:
+            for message in validation_messages(draft.get("summary_validation")):
+                st.warning(message)
         summary = st.text_area(
             "Summary (edit before exporting)", draft.get("summary", ""),
             height=120, key=f"summary_{version}"
@@ -800,12 +843,16 @@ with draft_tab:
                 value=not messages, key=f"keep_{version}_{index}"
             )
             with st.expander("Review and edit", expanded=bool(messages)):
-                for message in messages:
-                    st.warning(message)
-                confirm_words(
-                    item.get("validation") or {}, f"{version}_{index}",
-                    lambda: recheck_draft(draft_job_id, draft, version),
-                )
+                if "sentences" in item:
+                    show_sentences(item["sentences"], f"{version}_{index}",
+                                   lambda: recheck_draft(draft_job_id, draft, version))
+                else:
+                    for message in messages:
+                        st.warning(message)
+                    confirm_words(
+                        item.get("validation") or {}, f"{version}_{index}",
+                        lambda: recheck_draft(draft_job_id, draft, version),
+                    )
                 st.write("**Original context:**", item.get("original_context", ""))
                 st.write("**Evidence used:**", item.get("evidence_used", ""))
                 cited = item.get("evidence_ids", [])
@@ -956,9 +1003,12 @@ with letter_tab:
                 ("⚠️ " if messages else "") + f"Paragraph {index + 1}", item.get("text", ""),
                 height=140, key=f"letter_p_{version}_{index}",
             )
-            for message in messages:
-                st.warning(message)
-            if messages or (item.get("validation") or {}).get("accepted_terms"):
+            if "sentences" in item:
+                show_sentences(item["sentences"], f"letter_{version}_{index}",
+                               lambda: recheck_letter(letter_job_id, letter, version))
+            else:
+                for message in messages:
+                    st.warning(message)
                 confirm_words(
                     item.get("validation") or {}, f"letter_{version}_{index}",
                     lambda: recheck_letter(letter_job_id, letter, version),

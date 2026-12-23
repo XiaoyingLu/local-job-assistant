@@ -122,7 +122,7 @@ def test_drafting_without_a_kind_asks_for_one_and_does_not_guess(client, prompts
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_every_kind_gets_the_original_prompts_checks_and_export(client, prompts, kind):
+def test_every_kind_gets_the_original_prompts_and_flags_the_same_claims(client, prompts, kind):
     job_id = client.post("/jobs", json={**JOB, "kind_of_role": kind}).json()["id"]
 
     draft = client.post(f"/jobs/{job_id}/tailor").json()

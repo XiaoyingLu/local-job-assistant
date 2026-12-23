@@ -410,6 +410,13 @@ def source_actions(text: str) -> set[str]:
              if looks_like_action(w, present=False)}
     return keys
 
+def own_sources(sentence: str, cited_texts: list[str], resume_text: str) -> list[str]:
+    """A sentence's own sources: the cited records that share at least two specific words
+    with it, and the resume line it most likely rewrites."""
+    wanted = specific_keys(sentence)
+    line = best_resume_line(sentence, resume_text)
+    return [t for t in cited_texts if len(wanted & specific_keys(t)) >= 2] + ([line] if line else [])
+
 def unsupported_actions(text: str, cited_texts: list[str], resume_text: str,
                         all_sources: str,
                         ignore_keys: frozenset[str] | set[str] = frozenset()) -> list[str]:
@@ -431,10 +438,7 @@ def unsupported_actions(text: str, cited_texts: list[str], resume_text: str,
         verbs = action_verbs(sentence)
         if not verbs:
             continue
-        wanted = specific_keys(sentence)
-        line = best_resume_line(sentence, resume_text)
-        own = [t for t in cited_texts if len(wanted & specific_keys(t)) >= 2]
-        own_text = " ".join(own + ([line] if line else []))
+        own_text = " ".join(own_sources(sentence, cited_texts, resume_text))
         own_keys = source_actions(own_text)
         minor_part = bool({canonical(w) for w in own_keys} & WEAK_ACTIONS)
         if not own_text:
@@ -452,6 +456,12 @@ def unsupported_actions(text: str, cited_texts: list[str], resume_text: str,
 # does not use the word, unlike other job terms (always_check in check_claim).
 PRAISE_KEYS = frozenset(canonical(w) for w in (
     "expert", "expertise", "proficient", "proficiency", "robust"))
+
+def all_source_text(resume_text: str, evidence_by_id: dict[int, dict]) -> str:
+    return resume_text + " " + " ".join(
+        f"{e['company']} {e['project']} {e['role']} {e['content']} {' '.join(e['skills'])}"
+        for e in evidence_by_id.values()
+    )
 
 def check_claim(text: str, cited_ids: list[int], job_description: str, resume_text: str,
                 evidence_by_id: dict[int, dict], check_mixing: bool = True,
@@ -480,10 +490,7 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
         f"{evidence_by_id[i]['content']} {evidence_by_id[i]['start_date']} {evidence_by_id[i]['end_date']}"
         for i in valid_ids
     )
-    all_sources = resume_text + " " + " ".join(
-        f"{e['company']} {e['project']} {e['role']} {e['content']} {' '.join(e['skills'])}"
-        for e in evidence_by_id.values()
-    )
+    all_sources = all_source_text(resume_text, evidence_by_id)
     job_keys = key_set(job_description, terms(job_description))
     source_keys = key_set(all_sources, terms(all_sources))
     unsupported_terms = {
@@ -564,6 +571,8 @@ def validate_draft(draft: dict, job_description: str, resume_text: str,
     for item in draft.get("suggested_bullets", []):
         if not isinstance(item, dict):
             item = {"proposed_bullet": str(item)}
+        # Left by the sentence checks if the job's kind of role was changed since.
+        item.pop("sentences", None)
         item["proposed_bullet"], inline_ids = split_inline_citations(
             str(item.get("proposed_bullet", "")))
         item["evidence_ids"] = parse_evidence_ids(
@@ -574,6 +583,7 @@ def validate_draft(draft: dict, job_description: str, resume_text: str,
         ), accepted)
         bullets.append(item)
     draft["suggested_bullets"] = bullets
+    draft.pop("summary_sentences", None)
     # The summary may draw on any supplied record, so check it against all of them.
     draft["summary"] = split_inline_citations(str(draft.get("summary", "")))[0]
     draft["summary_validation"] = apply_accepted(check_claim(
@@ -850,6 +860,15 @@ UNUSED SOURCE FACTS:
     longer["length"]["expanded_from"] = before
     return longer
 
+def checked_letter_text(text: str, job_title: str, company: str) -> str:
+    """The part of a letter that may claim something about the user: without phrases about
+    the employer, set phrases, the role title and the company name."""
+    checked = LETTER_PHRASE_RE.sub(" ", without_employer_phrases(text, company))
+    for name in (job_title, company):
+        if name and name.strip():
+            checked = re.sub(re.escape(name.strip()), " ", checked, flags=re.IGNORECASE)
+    return checked
+
 def validate_letter(letter: dict, job_description: str, job_title: str, company: str,
                     resume_text: str, evidence: list[dict],
                     accepted: dict[str, set[str]] | None = None) -> dict:
@@ -860,18 +879,15 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
     on ...") are removed before checking, since they claim nothing about you.
     """
     evidence_by_id = {item["id"]: item for item in evidence}
-    names = [n.strip() for n in (job_title, company) if n and n.strip()]
     paragraphs = []
     for item in letter.get("paragraphs", []):
         if not isinstance(item, dict):
             item = {"text": str(item)}
+        item.pop("sentences", None)
         item["text"], inline_ids = split_inline_citations(str(item.get("text", "")))
         item["evidence_ids"] = parse_evidence_ids(
             parse_evidence_ids(item.get("evidence_ids")) + inline_ids)
-        checked = LETTER_PHRASE_RE.sub(
-            " ", without_employer_phrases(item["text"], company))
-        for name in names:
-            checked = re.sub(re.escape(name), " ", checked, flags=re.IGNORECASE)
+        checked = checked_letter_text(item["text"], job_title, company)
         item["validation"] = apply_accepted(check_claim(
             checked, item["evidence_ids"], job_description, resume_text, evidence_by_id,
             check_mixing=False, ignore_keys=LETTER_KEYS, always_check=PRAISE_KEYS,

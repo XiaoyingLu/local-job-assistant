@@ -4,7 +4,7 @@ A job's kind of role decides which set the app uses; the evals choose one by nam
 """
 from collections.abc import Callable
 from dataclasses import dataclass
-from backend.app import services
+from backend.app import sentence_checks, services
 
 
 @dataclass(frozen=True)
@@ -26,12 +26,22 @@ ORIGINAL = RuleSet(
     validate_letter=services.validate_letter,
 )
 
-RULE_SETS = {rules.name: rules for rules in (ORIGINAL,)}
+# The original prompts, with checks that flag sentences.
+SENTENCE = RuleSet(
+    name="sentence",
+    tailor_resume=sentence_checks.tailor_resume,
+    validate_draft=sentence_checks.validate_draft,
+    write_cover_letter=sentence_checks.write_cover_letter,
+    expand_cover_letter=sentence_checks.expand_cover_letter,
+    validate_letter=sentence_checks.validate_letter,
+)
+
+RULE_SETS = {rules.name: rules for rules in (ORIGINAL, SENTENCE)}
 
 # The set each kind of role uses.
 KIND_RULES = {
-    "solutions_engineer": ORIGINAL,
-    "data_analyst": ORIGINAL,
+    "solutions_engineer": SENTENCE,
+    "data_analyst": SENTENCE,
     "software_engineer": ORIGINAL,
     "other": ORIGINAL,
 }

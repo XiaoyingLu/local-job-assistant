@@ -1,0 +1,299 @@
+"""Evidence checks by sentence, for solutions engineer and data analyst jobs.
+
+Every sentence of a bullet, summary or letter paragraph gets its closest source fact
+and its own flags. The checks are those in services.py, without a few words that claim
+nothing and with a list of inflating words. The backend decides whether a flag can be confirmed.
+"""
+import re
+from backend.app import services
+from backend.app.matching import SCOPE_KEYS, canonical
+from backend.app.services import (
+    FLAG_KINDS, LETTER_KEYS, NEUTRAL_ACTIONS, OUTCOME_RE, STRONG_ACTIONS,
+    WEAK_ACTIONS, action_verbs, all_source_text, check_claim,
+    checked_letter_text, evidence_source_text, own_sources, source_actions, terms,
+)
+from backend.app.source_facts import SourceFact, closest_fact, source_facts
+
+# --- Sentences ---------------------------------------------------------------------
+
+BOUNDARY_RE = re.compile(r"(?<=[.!?])[\"'”’)\]]*\s+(?=[\"'“‘(\[]*[A-Z0-9])|\s*\n\s*")
+ABBREVIATION_RE = re.compile(
+    r"(?:\b(?:e\.g|i\.e|vs|approx|no|inc|ltd|co|corp|dr|mr|ms|mrs|prof|sr|jr|st|dept)"
+    r"|\b[A-Za-z]\.[A-Za-z])\.$", re.IGNORECASE)
+
+
+def split_sentences(text: str) -> list[str]:
+    parts, start = [], 0
+    for match in BOUNDARY_RE.finditer(text):
+        if "\n" not in match.group() and ABBREVIATION_RE.search(text[:match.start()]):
+            continue
+        parts.append(text[start:match.end()].strip())
+        start = match.end()
+    parts.append(text[start:].strip())
+    return [part for part in parts if part]
+
+
+# --- Words -------------------------------------------------------------------------
+
+# Words that claim nothing. Removed before checking, so they can neither be flagged
+# nor help to match a sentence with a source.
+NO_CLAIM_RE = re.compile(r"(?<![\w-])(?:at|also|where|such)(?![\w-])", re.IGNORECASE)
+
+# Inflating words, one family per line: a source that says "proficient" supports
+# "proficiency".
+INFLATING_FAMILIES = {
+    canonical(word): group.split()[0]
+    for group in (
+        "adept adeptly", "complex complexity complexities", "proven", "expert expertly expert-level",
+        "expertise", "proficient proficiency proficiently", "robust robustly robustness",
+        "sophisticated", "seasoned", "seamless seamlessly", "cutting-edge",
+        "state-of-the-art", "world-class", "best-in-class", "exceptional exceptionally",
+        "outstanding", "extensive extensively", "comprehensive comprehensively", "advanced",
+        "skilled", "mastery", "in-depth", "detailed", "innovative", "mission-critical",
+        "enterprise-grade", "production-grade", "high-impact",
+    )
+    for word in group.split()
+}
+# "cutting edge" is "cutting-edge".
+INFLATING_PHRASE_RE = re.compile(
+    r"\b(?:" + "|".join(key.replace("-", "[- ]") for key in INFLATING_FAMILIES if "-" in key)
+    + r")\b", re.IGNORECASE)
+
+
+def inflating_words(text: str) -> dict[str, str]:
+    """The inflating words of a text, each with its family."""
+    words = sorted(terms(text)) + [m.lower() for m in INFLATING_PHRASE_RE.findall(text)]
+    families = {w: INFLATING_FAMILIES.get(canonical(w.replace(" ", "-"))) for w in words}
+    return {word: family for word, family in families.items() if family}
+
+
+def past_tense(verb: str) -> str:
+    if verb.endswith("e"):
+        return verb + "d"
+    return verb[:-1] + "ied" if verb.endswith("fy") or verb.endswith("ry") else verb + "ed"
+
+
+# Verbs for an ordinary activity: rewording with one may suggest a different kind of
+# work, but not a bigger part in it. Only these can be confirmed, so when in doubt a
+# word stays off the list. canonical() may give the two forms of a verb different keys.
+ORDINARY_VERBS = frozenset(canonical(form) for w in (
+    "analyze analyse present explain document demonstrate summarize investigate test check "
+    "validate verify compare calculate measure track monitor report research collect gather "
+    "clean prepare compile organize record query debug troubleshoot diagnose install "
+    "configure integrate update edit draft write visualize chart plot interview answer "
+    "respond discuss communicate share show describe identify examine evaluate assess "
+    "resolve fix migrate convert extract load connect deploy translate map survey schedule "
+    "conduct perform refactor interpret inspect".split()) for form in (w, past_tense(w))
+) - STRONG_ACTIONS - SCOPE_KEYS
+# Those whose base form is often a noun: "contributed to research" has no verb "research".
+NOUN_FORMS = frozenset(
+    "document test check report research record query draft chart plot interview answer "
+    "share show map survey schedule load track measure monitor update fix".split())
+IRREGULAR_VERBS = frozenset("wrote written shown".split())
+
+BEFORE_PAST = frozenset(
+    "i we and but then who which that have has had i've we've was were".split())
+BEFORE_ING = frozenset("by while when before after".split())
+BEFORE_BASE = frozenset("i we to can".split())
+
+
+def used_as_verb(key: str, sentence: str) -> bool:
+    """Whether every use of a word in a sentence is clearly a verb: "analyzed orders",
+    but not "A/B testing" or "documented requirements"."""
+    tokens = re.findall(r"[A-Za-z][A-Za-z0-9+#.'/-]*|,", sentence.replace("’", "'"))
+    actions = {verb.lower() for verb in action_verbs(sentence)}
+    found = False
+    for i, token in enumerate(tokens):
+        word = token.lower().rstrip(".'-/")
+        if canonical(word) != key:
+            continue
+        found = True
+        j = i - 1
+        while j >= 0 and tokens[j].lower().endswith("ly"):  # "I carefully analyzed"
+            j -= 1
+        before = tokens[j].lower() if j >= 0 else ""
+        if word.endswith("ed") or word in IRREGULAR_VERBS:
+            verb = j < 0 or before == "," or before in BEFORE_PAST or word in actions
+        elif word.endswith("ing"):
+            verb = before in BEFORE_ING
+        else:
+            verb = before in BEFORE_BASE and not (before == "to" and word in NOUN_FORMS)
+        if not verb:
+            return False
+    return found
+
+
+# --- Flags -------------------------------------------------------------------------
+
+# A minor part that is not worded with one of WEAK_ACTIONS.
+MINOR_PART_RE = re.compile(
+    r"\b(?:(?:took|taken|take|taking|played a) part|involved (?:in|with)|involvement in|"
+    r"(?:part|member) of (?:a|the)\b[\w ]{0,30}\bteam)\b", re.IGNORECASE)
+# "2021 - Present" says nothing about presenting.
+PRESENT_DATE_RE = re.compile(r"((?:[-–—]|\bto|\buntil)\s*)present\b", re.IGNORECASE)
+
+
+def source_verbs(text: str) -> set[str]:
+    """Verbs of a source, including the first word of a line in the present tense
+    ("Assist with ..."), which source_actions does not read as a verb."""
+    first = re.match(r"\W*(?:I |We )?([A-Za-z]+)", text)
+    keys = {canonical(key) for key in source_actions(text)}
+    known = ORDINARY_VERBS | WEAK_ACTIONS | STRONG_ACTIONS | NEUTRAL_ACTIONS
+    if first and canonical(first.group(1)) in known:
+        keys.add(canonical(first.group(1)))
+    return keys
+
+
+def describes_minor_part(text: str) -> bool:
+    return bool(source_verbs(text) & WEAK_ACTIONS or MINOR_PART_RE.search(text))
+
+
+def flag(kind: str, word: str, check: str, confirmable: bool = False) -> dict:
+    """check is the check in services.py that raised the flag; today's confirmed words
+    are stored under it."""
+    return {"kind": kind, "word": word, "confirmable": confirmable, "check": check}
+
+
+def word_flag(word: str, check: str, sentence: str, outcome_keys: set[str],
+              source: SourceFact | None, minor_part: bool) -> dict:
+    key = canonical(word)
+    if check == "unsupported_numbers" or word[:1].isdigit():
+        return flag("changed_number", word, check)
+    if key in INFLATING_FAMILIES:
+        return flag("inflating_word", word, check)
+    if key in STRONG_ACTIONS or key in SCOPE_KEYS or check == "unsupported_actions":
+        return flag("scope_verb", word, check)
+    if check == "unsupported_outcomes" or key in outcome_keys:
+        return flag("added_outcome", word, check)
+    if key in ORDINARY_VERBS and used_as_verb(key, sentence):
+        if minor_part:
+            return flag("scope_verb", word, check)
+        # A confirmation is for one source fact, so there must be an activity to reword.
+        if source and source_verbs(source.text):
+            return flag("borderline_rewording", word, check, confirmable=True)
+    return flag("other_source" if check == "mixed_source_terms" else "unsupported_term",
+                word, check)
+
+
+class Sources:
+    """The sources and posting that the sentences of one draft are checked against."""
+
+    def __init__(self, job_description: str, resume_text: str, evidence: list[dict],
+                 accepted: dict[str, set[str]] | None):
+        self.job_description = job_description
+        self.resume_text = PRESENT_DATE_RE.sub(r"\1", resume_text)
+        self.by_id = {item["id"]: item for item in evidence}
+        self.accepted = accepted or {}
+        self.facts = source_facts(resume_text, evidence)
+        self.inflating = set(inflating_words(all_source_text(resume_text, self.by_id)).values())
+
+    def check_sentence(self, text: str, claim: str, cited_ids: list[int], **options) -> dict:
+        """The source fact and flags of one sentence. claim is the part of it that says
+        something about the user."""
+        claim = NO_CLAIM_RE.sub(" ", claim)
+        source = closest_fact(claim, self.facts, cited_ids)
+        found = check_claim(claim, cited_ids, self.job_description, self.resume_text,
+                            self.by_id, **options)
+        cited_texts = [evidence_source_text(self.by_id[i]) for i in cited_ids if i in self.by_id]
+        own_texts = own_sources(claim, cited_texts, self.resume_text)
+        if source:
+            own_texts.append(source.text)
+        minor_part = any(describes_minor_part(t) for t in own_texts)
+        outcome_keys = {canonical(w) for m in OUTCOME_RE.finditer(claim)
+                        for w in terms(m.group())}
+        flags = {}
+        for check in FLAG_KINDS[1:]:  # invalid record references are not words
+            for word in found[check]:
+                flags.setdefault(canonical(word), word_flag(
+                    word, check, claim, outcome_keys, source, minor_part))
+        for word, family in inflating_words(claim).items():
+            if family not in self.inflating:
+                flags.setdefault(canonical(word),
+                                 flag("inflating_word", word, "unsupported_job_terms"))
+        # Words confirmed in the app clear only what may be confirmed.
+        confirmed = [f for key, f in flags.items()
+                     if f["confirmable"] and key in self.accepted.get(f["check"], ())]
+        return {"text": text, "source": source.as_dict() if source else None,
+                "flags": [f for f in flags.values() if f not in confirmed],
+                "confirmed_words": [f["word"] for f in confirmed]}
+
+    def check_passage(self, text: str, cited_ids: list[int], claim_of=lambda s: s,
+                      **options) -> tuple[list[dict], dict]:
+        """The checked sentences of a passage, and the same flags for the whole passage in
+        the form of services.check_claim, which the evals and summaries count."""
+        sentences = [self.check_sentence(s, claim_of(s), cited_ids, **options)
+                     for s in split_sentences(text)]
+        if sentences:
+            # A reference belongs to the passage, so it is reported once.
+            sentences[0]["flags"] = [
+                flag("invalid_reference", f"E{i}", "invalid_evidence_ids")
+                for i in cited_ids if i not in self.by_id] + sentences[0]["flags"]
+        flags = [f for s in sentences for f in s["flags"]]
+        validation = {check: sorted({f["word"] for f in flags if f["check"] == check})
+                      for check in FLAG_KINDS}
+        validation["invalid_evidence_ids"] = [i for i in cited_ids if i not in self.by_id]
+        validation["accepted_terms"] = sorted(
+            {w for s in sentences for w in s["confirmed_words"]})
+        validation["needs_review"] = bool(flags)
+        return sentences, validation
+
+
+# --- Drafts ------------------------------------------------------------------------
+
+def validate_draft(draft: dict, job_description: str, resume_text: str, evidence: list[dict],
+                   accepted: dict[str, set[str]] | None = None) -> dict:
+    """As services.validate_draft, with sentences on each bullet and summary_sentences."""
+    draft = services.validate_draft(draft, job_description, resume_text, evidence)
+    sources = Sources(job_description, resume_text, evidence, accepted)
+    for bullet in draft["suggested_bullets"]:
+        bullet["sentences"], bullet["validation"] = sources.check_passage(
+            bullet["proposed_bullet"], bullet["evidence_ids"])
+    # The summary may draw on any supplied record.
+    draft["summary_sentences"], draft["summary_validation"] = sources.check_passage(
+        draft["summary"], sorted(sources.by_id), check_mixing=False)
+    draft["validation_summary"]["bullets_needing_review"] = sum(
+        b["validation"]["needs_review"] for b in draft["suggested_bullets"])
+    return draft
+
+
+def validate_letter(letter: dict, job_description: str, job_title: str, company: str,
+                    resume_text: str, evidence: list[dict],
+                    accepted: dict[str, set[str]] | None = None) -> dict:
+    """As services.validate_letter, with sentences on each paragraph."""
+    letter = services.validate_letter(letter, job_description, job_title, company,
+                                      resume_text, evidence)
+    sources = Sources(job_description, resume_text, evidence, accepted)
+    for paragraph in letter["paragraphs"]:
+        paragraph["sentences"], paragraph["validation"] = sources.check_passage(
+            paragraph["text"], paragraph["evidence_ids"],
+            claim_of=lambda s: checked_letter_text(s, job_title, company),
+            check_mixing=False, ignore_keys=LETTER_KEYS)
+    letter["validation_summary"]["paragraphs_needing_review"] = sum(
+        p["validation"]["needs_review"] for p in letter["paragraphs"])
+    return letter
+
+
+# Today's prompts, with their output checked by sentence.
+
+def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
+                  accepted: dict[str, set[str]] | None = None) -> dict:
+    draft = services.tailor_resume(job_description, resume_text, evidence)
+    return validate_draft(draft, job_description, resume_text, evidence, accepted)
+
+
+def write_cover_letter(job_description: str, job_title: str, company: str, resume_text: str,
+                       evidence: list[dict], accepted: dict[str, set[str]] | None = None,
+                       expand: bool | None = None) -> dict:
+    letter = services.write_cover_letter(job_description, job_title, company, resume_text,
+                                         evidence, expand=expand)
+    return validate_letter(letter, job_description, job_title, company, resume_text,
+                           evidence, accepted)
+
+
+def expand_cover_letter(letter: dict, job_description: str, job_title: str, company: str,
+                        resume_text: str, evidence: list[dict],
+                        accepted: dict[str, set[str]] | None = None) -> dict:
+    letter = services.expand_cover_letter(letter, job_description, job_title, company,
+                                          resume_text, evidence)
+    return validate_letter(letter, job_description, job_title, company, resume_text,
+                           evidence, accepted)
