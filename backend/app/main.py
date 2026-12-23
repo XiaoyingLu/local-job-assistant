@@ -9,7 +9,7 @@ from backend.app.schemas import (
 )
 from datetime import date
 from backend.app.config import settings
-from backend.app.confirmations import Confirmations, WordConfirmation, same_text
+from backend.app.confirmations import Confirmations, WordConfirmation, same_fact
 from backend.app.exporter import build_cover_letter_docx, build_resume_docx
 from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
@@ -17,7 +17,7 @@ from backend.app.eval_capture import build_eval_case, write_case
 from backend.app.matching import canonical
 from backend.app.rule_sets import ORIGINAL, RuleSet, rules_for
 from backend.app.services import analyze_job, baseline_match, suggest_positions
-from backend.app.source_facts import source_facts
+from backend.app.source_facts import SourceFact, source_facts
 from backend.app.ollama_client import generate
 
 app = FastAPI(title="Local AI Job Assistant", version="0.2.0")
@@ -414,13 +414,21 @@ def load_confirmed(rules: RuleSet) -> Confirmations | dict[str, set[str]]:
     """What the user confirmed, in the form a rule set takes."""
     return load_confirmations() if rules.confirms_by_fact else load_accepted_keys()
 
+def confirmed_source(row) -> SourceFact:
+    return SourceFact(row["source_text"], row["employer"], row["record_id"])
+
 def load_confirmations() -> Confirmations:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM word_confirmations ORDER BY id").fetchall()
     return Confirmations(
-        words=tuple(WordConfirmation(row["term_key"], row["record_id"], row["source_text"])
-                    for row in rows),
-        everywhere=frozenset().union(*load_accepted_keys().values()))
+        words=tuple(WordConfirmation(row["term_key"], confirmed_source(row)) for row in rows),
+        everywhere=frozenset().union(*load_accepted_keys().values()),
+        records=load_verified_records())
+
+def load_verified_records() -> tuple[dict, ...]:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM experience_items WHERE verified=1 ORDER BY id").fetchall()
+    return tuple(serialize_experience(row) for row in rows)
 
 @app.post("/jobs/{job_id}/confirmations", status_code=201)
 def confirm_word(job_id: int, request: WordConfirmationInput):
@@ -432,7 +440,8 @@ def confirm_word(job_id: int, request: WordConfirmationInput):
                             "fact in jobs of this kind of role; use the confirmed words instead")
     if (request.draft is None) == (request.letter is None):
         raise HTTPException(status_code=400, detail="Send either a draft or a letter")
-    nothing = Confirmations()  # so that a word confirmed before is found too
+    # Without the confirmations, so that a word confirmed before is found too.
+    nothing = Confirmations(records=load_verified_records())
     if request.draft is not None:
         checked = check_draft(job, request.draft, nothing)
         passages = [b["sentences"] for b in checked["suggested_bullets"]]
@@ -440,12 +449,11 @@ def confirm_word(job_id: int, request: WordConfirmationInput):
     else:
         checked = check_letter(job, request.letter, nothing)
         passages = [p["sentences"] for p in checked["paragraphs"]]
-    shown = request.source
+    shown = request.source and SourceFact(**request.source.model_dump())
     sentences = [
-        s for passage in passages for s in passage if s["text"] == request.sentence and (
-            s["source"] is None if shown is None else s["source"] is not None
-            and s["source"]["record_id"] == shown.record_id
-            and same_text(s["source"]["text"], shown.text))]
+        s for passage in passages for s in passage if s["text"] == request.sentence
+        and (same_fact(shown, source_fact(s)) if shown and s["source"]
+             else not shown and not s["source"])]
     if not sentences:
         raise HTTPException(status_code=409, detail="This sentence or its source has changed; "
                             "re-check the draft first")
@@ -456,37 +464,40 @@ def confirm_word(job_id: int, request: WordConfirmationInput):
     if not all(f["confirmable"] for f in flags):
         raise HTTPException(status_code=400, detail="This flag cannot be confirmed; "
                             "edit the sentence or its source instead")
-    source = sentences[0]["source"]
+    source = source_fact(sentences[0])
     with connect() as conn:
-        same = conn.execute("SELECT * FROM word_confirmations WHERE term_key=? AND record_id IS ?",
-                            (key, source["record_id"])).fetchall()
-        row = next((r for r in same if same_text(r["source_text"], source["text"])), None)
+        same_word = conn.execute(
+            "SELECT * FROM word_confirmations WHERE term_key=?", (key,)).fetchall()
+        row = next((r for r in same_word if same_fact(confirmed_source(r), source)), None)
         if not row:
             cur = conn.execute(
                 """INSERT INTO word_confirmations (term_key, word, record_id, source_text, employer)
                 VALUES (?, ?, ?, ?, ?)""",
-                (key, flags[0]["word"], source["record_id"], source["text"], source["employer"]))
+                (key, flags[0]["word"], source.record_id, source.text, source.employer))
             row = conn.execute("SELECT * FROM word_confirmations WHERE id=?",
                                (cur.lastrowid,)).fetchone()
     return serialize_confirmation(row)
 
+def source_fact(sentence: dict) -> SourceFact:
+    """The source fact of a checked sentence that has one."""
+    source = sentence["source"]
+    return SourceFact(source["text"], source["employer"], source["record_id"])
+
 def serialize_confirmation(row) -> dict:
     return {"id": row["id"], "word": row["word"], "created_at": row["created_at"],
-            "source": {"type": "resume" if row["record_id"] is None else "evidence",
-                       "record_id": row["record_id"], "text": row["source_text"],
-                       "employer": row["employer"]}}
+            "source": confirmed_source(row).as_dict()}
 
 @app.get("/confirmations")
 def list_confirmations():
-    """Every confirmation, with whether its source still has the text it was given for."""
+    """Every confirmation, with whether its source is still as it was then."""
     with connect() as conn:
         rows = conn.execute("SELECT * FROM word_confirmations ORDER BY word, id").fetchall()
         resume = conn.execute("SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1").fetchone()
         records = conn.execute("SELECT * FROM experience_items").fetchall()
     facts = source_facts(resume["raw_text"] if resume else "", [dict(r) for r in records])
-    return [{**serialize_confirmation(row), "applies": any(
-        WordConfirmation(row["term_key"], row["record_id"], row["source_text"]).covers(fact)
-        for fact in facts)} for row in rows]
+    return [{**serialize_confirmation(row),
+             "applies": any(same_fact(confirmed_source(row), fact) for fact in facts)}
+            for row in rows]
 
 @app.delete("/confirmations/{confirmation_id}", status_code=204)
 def delete_confirmation(confirmation_id: int):

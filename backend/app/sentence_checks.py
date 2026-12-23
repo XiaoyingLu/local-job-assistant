@@ -216,6 +216,9 @@ class Sources:
         self.by_id = {item["id"]: item for item in evidence}
         self.confirmed = confirmed or Confirmations()
         self.facts = source_facts(resume_text, evidence)
+        # What the source of a sentence is chosen from. A draft may be given only some records.
+        self.all_facts = source_facts(resume_text, evidence + [
+            item for item in self.confirmed.records if item["id"] not in self.by_id])
         self.inflating = set(inflating_words(all_source_text(resume_text, self.by_id)).values())
 
     def check_sentence(self, text: str, claim: str, cited_ids: list[int],
@@ -223,7 +226,7 @@ class Sources:
         """The source fact and flags of one sentence. claim is the part of it that says
         something about the user, named the employers its letter paragraph last named."""
         claim = NO_CLAIM_RE.sub(" ", claim)
-        source = closest_fact(claim, self.facts, cited_ids)
+        source = closest_fact(claim, self.all_facts, cited_ids)
         found = check_claim(claim, cited_ids, self.job_description, self.resume_text,
                             self.by_id, **options)
         cited_texts = [evidence_source_text(self.by_id[i]) for i in cited_ids if i in self.by_id]
@@ -243,17 +246,17 @@ class Sources:
                 flags.setdefault(canonical(word),
                                  flag("inflating_word", word, "unsupported_job_terms"))
         # A confirmation clears only what may be confirmed.
-        confirmed = [f for key, f in flags.items()
-                     if f["confirmable"] and self.confirmed.accept(key, source)]
+        cleared = [f for key, f in flags.items()
+                   if f["confirmable"] and self.confirmed.covers(key, source)]
         for key, f in flags.items():
-            earlier = self.confirmed.earlier(key, source, self.facts, f["confirmable"])
-            if earlier and f not in confirmed:
+            earlier = self.confirmed.earlier(key, source, self.all_facts, f["confirmable"])
+            if earlier and f not in cleared:
                 f["earlier_confirmation"] = earlier
         matches = clear_matches(claim, self.facts)
         rules = dropped_qualifier(text, matches) + wrong_employer(text, matches, named)
         return {"text": text, "source": source.as_dict() if source else None,
-                "flags": [f for f in flags.values() if f not in confirmed] + rules,
-                "confirmed_words": [f["word"] for f in confirmed]}
+                "flags": [f for f in flags.values() if f not in cleared] + rules,
+                "confirmed_words": [f["word"] for f in cleared]}
 
     def check_passage(self, text: str, cited_ids: list[int], claim_of=lambda s: s,
                       check_employers: bool = False, **options) -> tuple[list[dict], dict]:

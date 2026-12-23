@@ -119,8 +119,9 @@ def flag_text(flag):
     text += SENTENCE_FLAG_LABELS.get(flag["kind"], flag["kind"]).format(**flag)
     earlier = flag.get("earlier_confirmation") or {}
     if earlier.get("reason") == "source_changed":
+        employer = f"{earlier['employer']}: " if earlier["employer"] else ""
         text += ("\n  You confirmed this word, but the source has changed since. It was: "
-                 f"{earlier['source_text']}")
+                 f"{employer}{earlier['source_text']}")
     elif earlier.get("reason") == "confirmed_everywhere":
         text += "\n  You confirmed this word before, for all your work rather than this source."
     return text

@@ -83,6 +83,7 @@ class AcceptedTermsInput(BaseModel):
 class ConfirmedSource(BaseModel):
     record_id: int | None = None
     text: str
+    employer: str = ""
 
 class WordConfirmationInput(BaseModel):
     """A flagged word of one sentence, with the draft or letter it is in and the source

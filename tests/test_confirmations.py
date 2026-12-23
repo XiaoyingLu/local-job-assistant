@@ -55,7 +55,7 @@ def test_editing_the_resume_line_lapses_the_confirmation_and_the_flag_says_why(a
     sentence = api.sentence(ANALYZED)
     assert flags(sentence) == BORDERLINE
     assert earlier(sentence) == {
-        "reason": "source_changed",
+        "reason": "source_changed", "employer": "Fabrikam",
         "source_text": "Wrote SQL queries to check inventory records after each nightly import."}
     # Another fact was never confirmed, so nothing is said about it.
     assert earlier(api.sentence(OTHER_FACT)) is None
@@ -81,7 +81,8 @@ def test_editing_a_record_lapses_its_confirmation(api):
         **RECORD, "content": "Showed two warehouse supervisors the returns screen."})
     sentence = api.sentence(text, description=description)
     assert flags(sentence) == {"explained": ("borderline_rewording", True)}
-    assert earlier(sentence) == {"reason": "source_changed", "source_text": RECORD["content"]}
+    assert earlier(sentence) == {"reason": "source_changed", "source_text": RECORD["content"],
+                                 "employer": "Northwind"}
 
 
 def test_a_changed_source_is_mentioned_when_the_word_can_no_longer_be_confirmed(api):
@@ -200,3 +201,58 @@ def test_confirmations_are_listed_and_removed(api):
     assert api.client.get("/confirmations").json() == []
     assert flags(api.sentence(ANALYZED)) == BORDERLINE
     assert api.client.delete(f"/confirmations/{saved['id']}").status_code == 404
+
+
+# --- Which fact a sentence restates -------------------------------------------------------
+
+def recheck_with(api, text, *record_ids):
+    """The sentence of a draft made from only these records, as when retrieval left others out."""
+    draft = {**api.resume_draft(text), "evidence_index": {str(i): "" for i in record_ids}}
+    draft = api.client.post(f"/jobs/{api.job()}/recheck", json={"draft": draft}).json()
+    return draft["suggested_bullets"][0]["sentences"][0]
+
+
+def test_a_confirmation_does_not_spread_to_a_record_the_draft_was_not_given(api):
+    confirm_analyzed(api)
+    content = "Presented inventory records for a hospital audit."
+    api.client.post("/experience", json={
+        **RECORD, "role": "Technician", "company": "Litware", "content": content})
+    sentence = recheck_with(api, "Analyzed inventory records for a hospital audit.", api.record_id)
+    assert sentence["source"]["text"] == content
+    assert flags(sentence)["analyzed"] == BORDERLINE["analyzed"]
+
+
+def test_a_record_repeating_a_resume_line_is_the_same_fact(api):
+    confirm_analyzed(api)
+    record_id = api.client.post("/experience", json={
+        **RECORD, "role": "Software Engineer", "company": "Fabrikam",
+        "content": "Wrote SQL queries to check inventory records after each nightly import.",
+    }).json()["id"]
+    sentence = api.sentence(ANALYZED, ids=[record_id])
+    assert sentence["source"]["record_id"] == record_id and sentence["flags"] == []
+
+
+def test_the_same_text_under_another_employer_is_another_fact(api):
+    confirm_analyzed(api)
+    upload(api, RESUME.replace("Fabrikam", "Tailspin"))
+    sentence = api.sentence(ANALYZED)
+    assert flags(sentence) == BORDERLINE
+    assert earlier(sentence)["employer"] == "Fabrikam"
+
+
+def test_a_line_kept_under_another_employer_does_not_hide_the_change(api):
+    confirm_analyzed(api)
+    line = "- Wrote SQL queries to check inventory records after each nightly import."
+    upload(api, RESUME.replace(line, "- Wrote SQL queries to check inventory records weekly.")
+           .replace("SKILLS", f"{line}\nSKILLS"))
+    sentence = api.sentence("Analyzed inventory records weekly with SQL queries.")
+    assert sentence["source"]["employer"] == "Fabrikam"
+    assert earlier(sentence)["reason"] == "source_changed"
+
+
+def test_a_larger_edit_of_a_resume_line_is_still_recognised(api):
+    confirm_analyzed(api)
+    upload(api, RESUME.replace(
+        "Wrote SQL queries to check inventory records after each nightly import.",
+        "Queried inventory records with Python."))
+    assert earlier(api.sentence("Analyzed inventory records."))["reason"] == "source_changed"
