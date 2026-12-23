@@ -106,6 +106,8 @@ SENTENCE_FLAG_LABELS = {
     "added_outcome": "outcome or ability your sources do not state",
     "other_source": "comes from other work",
     "unsupported_term": "not found in your sources",
+    "dropped_qualifier": "label left out; say so in this sentence",
+    "wrong_employer": "wrong employer; your source places this work at {source_employer}",
     "borderline_rewording": "may suggest a different kind of work; you can confirm it",
 }
 
@@ -124,7 +126,7 @@ def show_sentences(sentences, key, on_confirm):
             st.warning(f"“{sentence['text']}”")
             # Plain text, so that symbols in a draft are not read as formatting.
             st.text("\n".join(
-                f"• {flag['word']}: {SENTENCE_FLAG_LABELS.get(flag['kind'], flag['kind'])}"
+                f"• {flag['word']}: {SENTENCE_FLAG_LABELS.get(flag['kind'], flag['kind']).format(**flag)}"
                 for flag in sentence["flags"]) + f"\nClosest source: {origin}")
         else:
             st.text(f"✓ “{sentence['text']}”\nClosest source: {origin}")

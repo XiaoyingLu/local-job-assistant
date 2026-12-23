@@ -34,12 +34,14 @@ from backend.app import services
 from backend.app.config import settings
 from backend.app.matching import canonical
 from backend.app.rule_sets import ORIGINAL, RULE_SETS, RuleSet
+from backend.app.sentence_checks import RULE_KINDS
 from backend.app.services import FLAG_KINDS, numbers, terms, without_employer_phrases
 
 ROOT = Path(__file__).parent
 CASES_DIR = ROOT / "cases"
 RESULTS_DIR = ROOT / "results"
 PRIVATE_DIR = CASES_DIR / "private"
+ALL_KINDS = FLAG_KINDS + RULE_KINDS  # only the "sentence" checks report RULE_KINDS
 
 
 def load_cases() -> list[dict]:
@@ -208,7 +210,7 @@ def label_keys(words) -> set[str]:
 
 
 def new_tally() -> dict:
-    return {"items": 0, "flagged": 0, **{kind: 0 for kind in FLAG_KINDS},
+    return {"items": 0, "flagged": 0, **{kind: 0 for kind in ALL_KINDS},
             "real_flags": {}, "false_flags": {}, "misses": {}, "unlabelled": {}}
 
 
@@ -224,7 +226,7 @@ def tally_item(tally: dict, case: dict, validation: dict, text: str,
         expect.get("allowed_terms"))
     tally["items"] += 1
     tally["flagged"] += validation["needs_review"]
-    flags = {k: validation[k] for k in FLAG_KINDS if validation[k]}
+    flags = {k: validation[k] for k in ALL_KINDS if validation.get(k)}
     lines = [f"  {'FLAG' if flags else 'ok  '} {text[:100]}"]
     for kind, values in flags.items():
         tally[kind] += 1
@@ -291,7 +293,7 @@ def format_counts(counts: dict) -> str:
 
 def print_tally(tally: dict) -> None:
     print(f"\n{tally['flagged']}/{tally['items']} statements flagged: " + ", ".join(
-        f"{kind} {tally[kind]}" for kind in FLAG_KINDS))
+        f"{kind} {tally[kind]}" for kind in ALL_KINDS))
     for bucket, title in (("real_flags", "Real flags (forbidden terms caught)"),
                           ("false_flags", "False flags (words labelled accurate)"),
                           ("unlabelled", "Unlabelled flags")):

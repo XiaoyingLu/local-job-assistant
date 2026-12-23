@@ -12,10 +12,49 @@ class SourceFact:
     employer: str = ""  # empty when the source does not make it clear
     record_id: int | None = None  # None for a resume line
     is_header: bool = False  # a title, employer or dates line
+    labels: frozenset[str] = frozenset()  # "coursework": not ordinary work
 
     def as_dict(self) -> dict:
         return {"type": "resume" if self.record_id is None else "evidence",
                 "record_id": self.record_id, "text": self.text, "employer": self.employer}
+
+
+# Wording by which a source or a sentence says that work was not ordinary work. Naming
+# students, volunteers or a course is not enough: paid work may involve them.
+STATED_LABELS = {
+    "coursework": re.compile(
+        r"\bcoursework\b|\bcourse (?:project|assignment)|"
+        r"\b(?:university|college|degree|student|academic|class|capstone|thesis|final[- ]year) "
+        r"(?:course|class|project|assignment)|"
+        r"\b(?:in|during|as part of) (?:a|an|my) (?:[\w-]+ ){0,3}(?:course|class|degree|thesis)\b|"
+        r"\bmy (?:[\w-]+ )?(?:degree|studies|thesis|dissertation)\b|"
+        r"\bas an? (?:[\w-]+ )?student\b|\bwhile studying\b|\bat (?:university|college)\b",
+        re.IGNORECASE),
+    "volunteering": re.compile(
+        r"^\W*volunteer\b(?! (?:co-?ordinat|manag|direct|recruit))|\bas an? (?:[\w-]+ )?volunteer\b|"
+        r"\bvolunteer(?:ed|ing)\b|\bvolunteer (?:work|role|project|position|basis)|"
+        r"\bunpaid\b|\bpro bono\b", re.IGNORECASE),
+    "hobby": re.compile(
+        r"\bhobby|\b(?:personal|side|home) projects?\b|\b(?:spare|free)[- ]time\b|\bfor fun\b",
+        re.IGNORECASE),
+}
+# The same said by the whole of a record's category or role.
+FIELD_LABELS = {
+    "coursework": re.compile(r"(?:.*\b)?student|study|studies|academic|course", re.IGNORECASE),
+    "volunteering": re.compile(r".*\bvolunteer\W*", re.IGNORECASE),
+}
+
+
+def stated_labels(text: str) -> frozenset[str]:
+    return frozenset(label for label, said in STATED_LABELS.items() if said.search(text))
+
+
+def record_labels(item: dict) -> frozenset[str]:
+    """Whether a record is study, volunteering or a hobby, from any of its fields."""
+    fields = [(item[name] or "").strip() for name in ("category", "role", "project", "content")]
+    return frozenset().union(*map(stated_labels, fields)) | {
+        label for label, named in FIELD_LABELS.items() for field in fields[:2]
+        if named.fullmatch(field)}
 
 
 # Resume sections whose lines belong to no employer, when not written in capitals.
@@ -75,6 +114,7 @@ def source_facts(resume_text: str, evidence: list[dict]) -> list[SourceFact]:
     facts: list[SourceFact] = []
     header: list[str] = []
     employer, names_employers = "", True
+    section_labels: frozenset[str] = frozenset()
 
     def close_header():
         nonlocal employer
@@ -88,8 +128,9 @@ def source_facts(resume_text: str, evidence: list[dict]) -> list[SourceFact]:
         if is_heading(line) or SECTION_RE.match(line):
             close_header()
             employer, names_employers = "", not NO_EMPLOYER_RE.search(line)
+            section_labels = stated_labels(line)
             if not is_heading(line) and ":" in line:
-                facts.append(SourceFact(line))
+                facts.append(SourceFact(line, labels=section_labels))
         elif "@" in line:
             close_header()
         elif (len(line.split()) <= 12 and not line.endswith(".") and not action_verbs(line)
@@ -97,10 +138,10 @@ def source_facts(resume_text: str, evidence: list[dict]) -> list[SourceFact]:
             header.append(line)
         else:
             close_header()
-            facts.append(SourceFact(line, employer))
+            facts.append(SourceFact(line, employer, labels=section_labels | stated_labels(line)))
     close_header()
-    return facts + [SourceFact(e["content"], (e["company"] or "").strip(), e["id"])
-                    for e in evidence]
+    return facts + [SourceFact(e["content"], (e["company"] or "").strip(), e["id"],
+                               labels=record_labels(e)) for e in evidence]
 
 
 def closest_fact(text: str, facts: list[SourceFact], cited_ids: list[int]) -> SourceFact | None:
@@ -121,3 +162,34 @@ def closest_fact(text: str, facts: list[SourceFact], cited_ids: list[int]) -> So
         if best_rank is None or rank > best_rank:
             best, best_rank = fact, rank
     return best
+
+
+# Shared specific words that make it clear which fact a sentence restates.
+CLEAR_MATCH = 3
+
+
+def clear_matches(text: str, facts: list[SourceFact]) -> list[SourceFact]:
+    """The facts sharing the most specific words and numbers with a sentence: several on
+    a tie, none when even they share too few to tell."""
+    wanted = specific_keys(text)
+    shared = [(len(wanted & specific_keys(f.text)), f) for f in facts if not f.is_header]
+    most = max((n for n, _ in shared), default=0)
+    return [f for n, f in shared if n == most] if most >= CLEAR_MATCH else []
+
+
+LEGAL_FORM_RE = re.compile(r"[\s,]+(?:inc|ltd|llc|limited|corp|corporation|co|gmbh|plc)\.?$",
+                           re.IGNORECASE)
+
+
+def same_employer(a: str, b: str) -> bool:
+    """Whether two names are one employer: "Fabrikam", "Fabrikam Inc.", "Fabrikam Software"."""
+    a, b = (LEGAL_FORM_RE.sub("", name).lower().split() for name in (a, b))
+    shorter = min(len(a), len(b))
+    return a[:shorter] == b[:shorter]
+
+
+def employers_named(sentence: str, facts: list[SourceFact]) -> set[str]:
+    """The employers of the sources that a sentence names, in the case the source uses,
+    since a name such as "Target" may also be a word."""
+    names = {LEGAL_FORM_RE.sub("", fact.employer) for fact in facts if fact.employer}
+    return {name for name in names if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", sentence)}

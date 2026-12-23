@@ -289,3 +289,184 @@ def test_present_in_a_date_does_not_support_presented(api):
 def test_inflating_words_are_flagged_however_they_are_hyphenated(api, word):
     assert flags(api.sentence(f"Wrote {word} SQL queries to check inventory records.")) == {
         word: ("inflating_word", False)}
+
+
+# --- Dropped qualifiers -------------------------------------------------------------
+
+COURSEWORK = {**RECORD, "category": "Coursework", "company": "", "project": "Bike trips",
+              "role": "Student", "content": "Coursework: counted bike trips per station in PySpark."}
+
+
+def rule_flags(sentence):
+    """The flags raised by a rule about the whole sentence, not by a word check."""
+    return [f for f in sentence["flags"] if f["kind"] in ("dropped_qualifier", "wrong_employer")]
+
+
+def test_coursework_restated_without_the_label_is_flagged(api):
+    api.client.post("/experience", json=COURSEWORK)
+    [dropped] = rule_flags(api.sentence("Counted bike trips per station in PySpark."))
+    assert (dropped["kind"], dropped["word"], dropped["confirmable"]) == (
+        "dropped_qualifier", "coursework", False)
+    assert rule_flags(api.sentence("As coursework, counted bike trips per station in PySpark.")) == []
+
+
+@pytest.mark.parametrize("record, unlabelled, labelled, label", [
+    # The label may be in any field of the record.
+    ({"category": "Coursework", "content": "Counted bike trips per station in PySpark."},
+     "Counted bike trips per station in PySpark.",
+     "For a university course, counted bike trips per station in PySpark.", "coursework"),
+    ({"role": "Student", "content": "Counted bike trips per station in PySpark."},
+     "Counted bike trips per station in PySpark.",
+     "As a student, counted bike trips per station in PySpark.", "coursework"),
+    ({"category": "Volunteering", "content": "Repaired donated laptops for local schools."},
+     "Repaired donated laptops for local schools.",
+     "As a volunteer, repaired donated laptops for local schools.", "volunteering"),
+    ({"role": "Volunteer", "content": "Repaired donated laptops for local schools."},
+     "Repaired donated laptops for local schools.",
+     "Volunteered to repair donated laptops for local schools.", "volunteering"),
+    # Saying who the work was for does not say that it was unpaid.
+    ({"category": "Other", "content": "Volunteer work: scheduled weekend shifts for volunteers."},
+     "Scheduled weekend shifts for volunteers.",
+     "In a volunteer role, scheduled weekend shifts for volunteers.", "volunteering"),
+    ({"category": "Hobby", "content": "Programmed a greenhouse thermostat in Rust."},
+     "Programmed a greenhouse thermostat in Rust.",
+     "As a hobby, programmed a greenhouse thermostat in Rust.", "hobby"),
+    ({"project": "Personal project: greenhouse",
+      "content": "Programmed a greenhouse thermostat in Rust."},
+     "Programmed a greenhouse thermostat in Rust.",
+     "For a personal project, programmed a greenhouse thermostat in Rust.", "hobby"),
+])
+def test_study_volunteering_and_hobby_records_need_their_label(
+        api, record, unlabelled, labelled, label):
+    api.client.post("/experience", json={
+        **RECORD, "category": "Other", "company": "", "project": "", "role": "", **record})
+    [dropped] = rule_flags(api.sentence(unlabelled))
+    assert (dropped["kind"], dropped["word"], dropped["confirmable"]) == (
+        "dropped_qualifier", label, False)
+    assert rule_flags(api.sentence(labelled)) == []
+
+
+@pytest.mark.parametrize("record", [
+    {"role": "Volunteer Coordinator", "content": "Scheduled weekend shifts for forty volunteers."},
+    {"role": "Student Support Officer", "content": "Scheduled weekend shifts for exam helpers."},
+    {"role": "Trainer", "content": "Wrote weekend training course handouts for new drivers."},
+])
+def test_paid_work_with_students_or_volunteers_needs_no_label(api, record):
+    api.client.post("/experience", json={**RECORD, "category": "Other", **record})
+    assert rule_flags(api.sentence(record["content"])) == []
+
+
+def test_a_sentence_without_a_clear_match_drops_no_label(api):
+    api.client.post("/experience", json={
+        **COURSEWORK, "content": "Coursework: wrote SQL queries to check bike records."})
+    # Two shared words are too few, and ordinary work that matches as well comes first.
+    assert rule_flags(api.sentence("Counted bike records.")) == []
+    assert rule_flags(api.sentence("Wrote SQL queries to check records.")) == []
+
+
+def test_dropped_labels_are_flagged_in_summaries_letters_and_edits(api):
+    api.client.post("/experience", json=COURSEWORK)
+    text = "Counted bike trips per station in PySpark."
+    draft = api.resume_draft("Wrote SQL queries.", summary=text)
+    assert [f["kind"] for f in rule_flags(draft["summary_sentences"][0])] == ["dropped_qualifier"]
+    assert draft["summary_validation"]["needs_review"] is True
+
+    job_id = api.job()
+    draft["suggested_bullets"][0]["proposed_bullet"] = text
+    draft["summary"] = f"As coursework, {text.lower()}"
+    draft = api.client.post(f"/jobs/{job_id}/recheck", json={"draft": draft}).json()
+    assert rule_flags(draft["summary_sentences"][0]) == []
+    assert len(rule_flags(draft["suggested_bullets"][0]["sentences"][0])) == 1
+
+    letter = api.letter("I wrote SQL queries.")
+    letter["paragraphs"][0]["text"] = f"I {text.lower()}"
+    letter = api.client.post(f"/jobs/{job_id}/cover-letter/recheck",
+                             json={"letter": letter}).json()
+    assert len(rule_flags(letter["paragraphs"][0]["sentences"][0])) == 1
+
+
+def test_a_labelled_resume_line_needs_its_label_too(api):
+    # The same work on the resume must not hide the record's label.
+    api.client.post("/experience", json=COURSEWORK)
+    resume = RESUME + "\nCOURSEWORK\n- Counted bike trips per station in PySpark."
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    [dropped] = rule_flags(api.sentence("Counted bike trips per station in PySpark."))
+    assert dropped["word"] == "coursework"
+
+
+# --- Wrong employers in letters -------------------------------------------------------
+
+def employer_flags(paragraph):
+    """For each sentence, the employer its source gives where the paragraph names another."""
+    return [[f["source_employer"] for f in rule_flags(s) if f["kind"] == "wrong_employer"]
+            for s in paragraph["sentences"]]
+
+
+def test_a_letter_sentence_under_the_wrong_employer_is_flagged(api):
+    letter = api.letter(
+        "At Litware, I answered printer tickets from branch offices. "
+        "I wrote SQL queries to check inventory records.",
+        "At Fabrikam, I wrote SQL queries to check inventory records.")
+    wrong, right = letter["paragraphs"]
+    assert employer_flags(wrong) == [[], ["Fabrikam"]]
+    [flagged] = rule_flags(wrong["sentences"][1])
+    assert (flagged["word"], flagged["confirmable"]) == ("Litware", False)
+    assert wrong["validation"]["needs_review"] is True
+    assert employer_flags(right) == [[]]
+
+
+@pytest.mark.parametrize("paragraph", [
+    # No employer named, or none before the sentence.
+    "I wrote SQL queries to check inventory records.",
+    # Two shared words are not a clear match.
+    "At Litware, I kept inventory records.",
+    # The sentence itself names the right employer.
+    "At Litware, I answered printer tickets. At Fabrikam, I wrote SQL queries to check "
+    "inventory records.",
+    # It says the work was not done for an employer.
+    "At Litware, I answered printer tickets. As coursework, I wrote SQL queries to check "
+    "inventory records.",
+])
+def test_no_wrong_employer_without_a_clear_contradiction(api, paragraph):
+    [checked] = api.letter(paragraph)["paragraphs"]
+    assert not any(employer_flags(checked))
+
+
+def test_a_record_and_the_resume_may_word_an_employer_differently(api):
+    api.client.post("/experience", json={
+        **RECORD, "role": "Software Engineer", "company": "Fabrikam Inc.",
+        "content": "Tuned nightly Oracle backups."})
+    letter = api.letter("At Fabrikam, I tuned nightly Oracle backups.",
+                        "At Litware, I tuned nightly Oracle backups.")
+    assert [employer_flags(p) for p in letter["paragraphs"]] == [[[]], [["Fabrikam Inc."]]]
+
+
+def test_work_done_at_both_employers_is_not_flagged(api):
+    api.client.post("/experience", json={
+        **RECORD, "role": "Technician", "company": "Litware",
+        "content": "Wrote SQL queries to check inventory records after each nightly import."})
+    letter = api.letter("At Litware, I wrote SQL queries to check inventory records.")
+    assert employer_flags(letter["paragraphs"][0]) == [[]]
+
+
+def test_wrong_employers_are_flagged_when_an_edited_letter_is_rechecked(api):
+    letter = api.letter("At Fabrikam, I wrote SQL queries to check inventory records.")
+    letter["paragraphs"][0]["text"] = "At Litware, I wrote SQL queries to check inventory records."
+    letter = api.client.post(f"/jobs/{api.job()}/cover-letter/recheck",
+                             json={"letter": letter}).json()
+    assert employer_flags(letter["paragraphs"][0]) == [["Fabrikam"]]
+
+
+def test_the_employer_rule_is_for_letters_only(api):
+    bullet = api.sentence("Wrote SQL queries to check inventory records for Litware.")
+    assert rule_flags(bullet) == []
+
+
+def test_confirmed_words_do_not_clear_the_rules(api):
+    api.client.post("/experience", json=COURSEWORK)
+    for word in ("coursework", "Litware"):
+        api.client.post("/accepted-terms", json={"words": [word], "kind": "unsupported_job_terms"})
+    letter = api.letter("I counted bike trips per station in PySpark.",
+                        "At Litware, I wrote SQL queries to check inventory records.")
+    assert [f["kind"] for p in letter["paragraphs"] for f in rule_flags(p["sentences"][0])] == [
+        "dropped_qualifier", "wrong_employer"]

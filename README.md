@@ -133,7 +133,10 @@ For solutions engineer and data analyst jobs, every sentence of a bullet, the su
 
 - `source` is the resume line or record that shares the most specific words and numbers with the sentence, or `null` when none shares two. `employer` comes from the record, or from the title, employer and dates lines above a resume line; it is empty when they do not make it clear.
 - The checks are those above with two changes. "at", "also", "where" and "such" are never flagged. Inflating words ("adept", "complex", "proven" …) are flagged whenever no source uses them, even if the job description does not either.
-- `kind` is `changed_number`, `scope_verb`, `inflating_word`, `added_outcome`, `other_source`, `unsupported_term` (a tool, a practice term or anything unclear), `invalid_reference` or `borderline_rewording`. `check` names the check above that raised it.
+- `kind` is `changed_number`, `scope_verb`, `inflating_word`, `added_outcome`, `other_source`, `unsupported_term` (a tool, a practice term or anything unclear), `invalid_reference`, `borderline_rewording`, `dropped_qualifier` or `wrong_employer`. `check` names the check above that raised it.
+- `dropped_qualifier`: the sentence restates study, volunteering or a hobby without saying so. `word` is the missing label. A record counts as such when its category, role, project or details say so ("Coursework: ...", role "Volunteer"), and a resume line when it or its section heading does.
+- `wrong_employer` (letters only): the sentence restates work done for another employer than the last one its paragraph named. `word` is the employer named, `source_employer` the one the source gives. Sentences that say they describe study, volunteering or a hobby are skipped.
+- Both rules need a clear match: at least three specific words shared with the source, and no other source that matches as well and would make the sentence right.
 - Only `borderline_rewording` is confirmable: an ordinary activity verb, clearly used as a verb, in a sentence whose source describes an activity. If the source describes a minor part ("assisted with the migration"), the verb ("migrated") is a `scope_verb` instead. Words confirmed earlier clear only confirmable flags.
 
 `validation` on each bullet, paragraph and summary still holds all flags of the passage, for the evals.

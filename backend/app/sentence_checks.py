@@ -2,7 +2,8 @@
 
 Every sentence of a bullet, summary or letter paragraph gets its closest source fact
 and its own flags. The checks are those in services.py, without a few words that claim
-nothing and with a list of inflating words. The backend decides whether a flag can be confirmed.
+nothing and with a list of inflating words, plus two rules for errors that no word shows: a dropped
+qualifier and, in letters, a wrong employer. The backend decides whether a flag can be confirmed.
 """
 import re
 from backend.app import services
@@ -12,7 +13,10 @@ from backend.app.services import (
     WEAK_ACTIONS, action_verbs, all_source_text, check_claim,
     checked_letter_text, evidence_source_text, own_sources, source_actions, terms,
 )
-from backend.app.source_facts import SourceFact, closest_fact, source_facts
+from backend.app.source_facts import (
+    SourceFact, clear_matches, closest_fact, employers_named, same_employer, source_facts,
+    stated_labels,
+)
 
 # --- Sentences ---------------------------------------------------------------------
 
@@ -175,6 +179,31 @@ def word_flag(word: str, check: str, sentence: str, outcome_keys: set[str],
                 word, check)
 
 
+# Checks of a whole sentence, which no word check covers and no confirmation clears.
+RULE_KINDS = ("dropped_qualifier", "wrong_employer")
+
+
+def dropped_qualifier(sentence: str, matches: list[SourceFact]) -> list[dict]:
+    """A flag when a sentence restates work its source labels as study, volunteering or
+    a hobby without saying so. The word is the missing label."""
+    said = stated_labels(sentence)
+    if not matches or any(not fact.labels or fact.labels & said for fact in matches):
+        return []
+    return [flag("dropped_qualifier", min(matches[0].labels), "dropped_qualifier")]
+
+
+def wrong_employer(sentence: str, matches: list[SourceFact], named: set[str]) -> list[dict]:
+    """A flag when the work a sentence restates belongs to none of the employers its
+    paragraph names. The word is the employer named, source_employer the right one."""
+    if not matches or not named or stated_labels(sentence):
+        return []
+    if any(not fact.employer or same_employer(fact.employer, name)
+           for fact in matches for name in named):
+        return []
+    return [{**flag("wrong_employer", ", ".join(sorted(named)), "wrong_employer"),
+             "source_employer": matches[0].employer}]
+
+
 class Sources:
     """The sources and posting that the sentences of one draft are checked against."""
 
@@ -187,9 +216,10 @@ class Sources:
         self.facts = source_facts(resume_text, evidence)
         self.inflating = set(inflating_words(all_source_text(resume_text, self.by_id)).values())
 
-    def check_sentence(self, text: str, claim: str, cited_ids: list[int], **options) -> dict:
+    def check_sentence(self, text: str, claim: str, cited_ids: list[int],
+                       named: set[str] = frozenset(), **options) -> dict:
         """The source fact and flags of one sentence. claim is the part of it that says
-        something about the user."""
+        something about the user, named the employers its letter paragraph names."""
         claim = NO_CLAIM_RE.sub(" ", claim)
         source = closest_fact(claim, self.facts, cited_ids)
         found = check_claim(claim, cited_ids, self.job_description, self.resume_text,
@@ -213,16 +243,22 @@ class Sources:
         # Words confirmed in the app clear only what may be confirmed.
         confirmed = [f for key, f in flags.items()
                      if f["confirmable"] and key in self.accepted.get(f["check"], ())]
+        matches = clear_matches(claim, self.facts)
+        rules = dropped_qualifier(text, matches) + wrong_employer(text, matches, named)
         return {"text": text, "source": source.as_dict() if source else None,
-                "flags": [f for f in flags.values() if f not in confirmed],
+                "flags": [f for f in flags.values() if f not in confirmed] + rules,
                 "confirmed_words": [f["word"] for f in confirmed]}
 
     def check_passage(self, text: str, cited_ids: list[int], claim_of=lambda s: s,
-                      **options) -> tuple[list[dict], dict]:
+                      check_employers: bool = False, **options) -> tuple[list[dict], dict]:
         """The checked sentences of a passage, and the same flags for the whole passage in
         the form of services.check_claim, which the evals and summaries count."""
-        sentences = [self.check_sentence(s, claim_of(s), cited_ids, **options)
-                     for s in split_sentences(text)]
+        sentences, named = [], set()
+        for sentence in split_sentences(text):
+            if check_employers:  # a name holds until the paragraph gives another
+                named = employers_named(sentence, self.facts) or named
+            sentences.append(self.check_sentence(
+                sentence, claim_of(sentence), cited_ids, named, **options))
         if sentences:
             # A reference belongs to the passage, so it is reported once.
             sentences[0]["flags"] = [
@@ -230,7 +266,7 @@ class Sources:
                 for i in cited_ids if i not in self.by_id] + sentences[0]["flags"]
         flags = [f for s in sentences for f in s["flags"]]
         validation = {check: sorted({f["word"] for f in flags if f["check"] == check})
-                      for check in FLAG_KINDS}
+                      for check in FLAG_KINDS + RULE_KINDS}
         validation["invalid_evidence_ids"] = [i for i in cited_ids if i not in self.by_id]
         validation["accepted_terms"] = sorted(
             {w for s in sentences for w in s["confirmed_words"]})
@@ -267,7 +303,7 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
         paragraph["sentences"], paragraph["validation"] = sources.check_passage(
             paragraph["text"], paragraph["evidence_ids"],
             claim_of=lambda s: checked_letter_text(s, job_title, company),
-            check_mixing=False, ignore_keys=LETTER_KEYS)
+            check_employers=True, check_mixing=False, ignore_keys=LETTER_KEYS)
     letter["validation_summary"]["paragraphs_needing_review"] = sum(
         p["validation"]["needs_review"] for p in letter["paragraphs"])
     return letter
