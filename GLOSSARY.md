@@ -51,3 +51,27 @@ _Avoid_: Accepted term, whitelist
 **Headline focus**:
 A few source-supported terms shown after the held title in the headline, approved by the user for one job.
 _Avoid_: Tagline, subtitle
+
+**Claim**:
+A phrase in a draft that says or implies something about what the user has done, can do or is. A plain wish to do the job's work, or a description of the employer, is not a claim.
+_Avoid_: Statement, assertion
+
+**Unsupported claim**:
+A claim the sources do not back: a changed fixed fact, a practice term without a source, an inflating word, or a dropped qualifier that changes what the work was, such as leaving out "coursework".
+_Avoid_: Hallucination, error
+
+**Inflating word**:
+A word that raises the difficulty, quality, scale or skill level of real work beyond what the source says, such as "complex" or "robust".
+_Avoid_: Filler, embellishment
+
+**Missed claim**:
+An unsupported claim that no flag points at. A flag elsewhere in the same passage does not count as catching it.
+_Avoid_: False negative
+
+**False flag**:
+A flagged phrase that contains no unsupported claim and no borderline rewording. Counted per phrase, not per word.
+_Avoid_: Noise, false positive
+
+**Trust bar**:
+The limits on missed claims and false flags that the evidence checks must meet, on labelled drafts not used to tune them.
+_Avoid_: Accuracy target, quality gate
