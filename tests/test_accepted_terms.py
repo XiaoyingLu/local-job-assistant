@@ -55,7 +55,8 @@ def flags(draft):
 
 
 def test_accepted_words_are_not_flagged_in_later_drafts(client):
-    job_id = client.post("/jobs", json={"title": "AI", "description": JOB}).json()["id"]
+    job_id = client.post("/jobs", json={"title": "AI", "description": JOB,
+                                          "kind_of_role": "software_engineer"}).json()["id"]
     first = client.post(f"/jobs/{job_id}/tailor").json()
     assert flags(first) == [True, True, True]
     assert first["suggested_bullets"][0]["validation"]["unsupported_job_terms"] == ["designed"]
@@ -88,7 +89,8 @@ def test_delete_accepted_term(client):
 
 
 def test_recheck_validates_edited_text_without_the_model(client, monkeypatch):
-    job_id = client.post("/jobs", json={"title": "AI", "description": JOB}).json()["id"]
+    job_id = client.post("/jobs", json={"title": "AI", "description": JOB,
+                                          "kind_of_role": "software_engineer"}).json()["id"]
     draft = client.post(f"/jobs/{job_id}/tailor").json()
     monkeypatch.setattr(services, "generate", lambda *a, **k: pytest.fail("model called"))
     draft["suggested_bullets"][0]["proposed_bullet"] = (
@@ -104,5 +106,6 @@ def test_recheck_validates_edited_text_without_the_model(client, monkeypatch):
 
 
 def test_recheck_rejects_draft_without_bullets(client):
-    job_id = client.post("/jobs", json={"title": "AI", "description": JOB}).json()["id"]
+    job_id = client.post("/jobs", json={"title": "AI", "description": JOB,
+                                          "kind_of_role": "software_engineer"}).json()["id"]
     assert client.post(f"/jobs/{job_id}/recheck", json={"draft": {}}).status_code == 400

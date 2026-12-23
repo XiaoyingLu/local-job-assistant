@@ -4,7 +4,7 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
-    AcceptedTermsInput, DraftRecheck, EvalCaseCapture, JobCreate, ExperienceItemInput, ExportRequest, ProfileImport, ProfileInput,
+    AcceptedTermsInput, DraftRecheck, EvalCaseCapture, JobCreate, JobUpdate, ExperienceItemInput, ExportRequest, ProfileImport, ProfileInput,
     LetterExport, LetterRecheck, PositionInput
 )
 from datetime import date
@@ -14,10 +14,8 @@ from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
 from backend.app.eval_capture import build_eval_case, write_case
 from backend.app.matching import canonical
-from backend.app.services import (
-    analyze_job, baseline_match, expand_cover_letter, suggest_positions, tailor_resume,
-    validate_draft, validate_letter, write_cover_letter
-)
+from backend.app.rule_sets import ORIGINAL, RuleSet, rules_for
+from backend.app.services import analyze_job, baseline_match, suggest_positions
 from backend.app.ollama_client import generate
 
 app = FastAPI(title="Local AI Job Assistant", version="0.2.0")
@@ -259,16 +257,17 @@ def delete_position(position_id: int):
 def create_job(job: JobCreate):
     with connect() as conn:
         cur = conn.execute(
-            "INSERT INTO jobs(title, company, description) VALUES (?, ?, ?)",
-            (job.title, job.company, job.description)
+            "INSERT INTO jobs(title, company, description, kind_of_role) VALUES (?, ?, ?, ?)",
+            (job.title, job.company, job.description, job.kind_of_role)
         )
-    return {"id": cur.lastrowid, "title": job.title, "company": job.company}
+    return {"id": cur.lastrowid, "title": job.title, "company": job.company,
+            "kind_of_role": job.kind_of_role}
 
 @app.get("/jobs")
 def list_jobs():
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id,title,company,created_at FROM jobs ORDER BY id DESC"
+            "SELECT id,title,company,kind_of_role,created_at FROM jobs ORDER BY id DESC"
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -279,8 +278,30 @@ def fetch_job(job_id: int):
         raise HTTPException(status_code=404, detail="Job not found")
     return dict(row)
 
+def drafting_rules(job: dict) -> RuleSet:
+    """The prompts and checks for a job's kind of role, which the user must have chosen."""
+    if not job["kind_of_role"]:
+        raise HTTPException(status_code=400, detail="Choose a kind of role for this job first")
+    return rules_for(job["kind_of_role"])
+
+def recheck_rules(job: dict) -> RuleSet:
+    """As drafting_rules, but a job without a kind keeps the original checks: only a
+    draft made before jobs had a kind can be re-checked without one."""
+    return rules_for(job["kind_of_role"]) if job["kind_of_role"] else ORIGINAL
+
 @app.get("/jobs/{job_id}")
 def get_job(job_id: int):
+    return fetch_job(job_id)
+
+@app.patch("/jobs/{job_id}")
+def update_job(job_id: int, update: JobUpdate):
+    """Set or change the job's kind of role."""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE jobs SET kind_of_role=? WHERE id=?", (update.kind_of_role, job_id)
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Job not found")
     return fetch_job(job_id)
 
 @app.delete("/jobs/{job_id}", status_code=204)
@@ -358,11 +379,12 @@ def job_analysis(job_id: int):
 @app.post("/jobs/{job_id}/tailor")
 def tailor(job_id: int):
     job = fetch_job(job_id)
+    rules = drafting_rules(job)
     # Only verified records may influence generated content. Unverified records
     # remain stored in the library for the user to validate later.
     resume_text, evidence, retrieval = load_sources(job["description"])
     try:
-        draft = tailor_resume(job["description"], resume_text, evidence, load_accepted_keys())
+        draft = rules.tailor_resume(job["description"], resume_text, evidence, load_accepted_keys())
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
@@ -381,7 +403,8 @@ def recheck_draft(job_id: int, request: DraftRecheck):
     resume_text, evidence, _ = load_sources(
         job["description"], set(draft.get("evidence_index") or {})
     )
-    return validate_draft(draft, job["description"], resume_text, evidence, load_accepted_keys())
+    return recheck_rules(job).validate_draft(
+        draft, job["description"], resume_text, evidence, load_accepted_keys())
 
 def load_accepted_keys() -> dict[str, set[str]]:
     with connect() as conn:
@@ -447,9 +470,10 @@ def load_sources(job_description: str, used_ids: set[str] | None = None):
 @app.post("/jobs/{job_id}/cover-letter")
 def cover_letter(job_id: int):
     job = fetch_job(job_id)
+    rules = drafting_rules(job)
     resume_text, evidence, retrieval = load_sources(job["description"])
     try:
-        letter = write_cover_letter(
+        letter = rules.write_cover_letter(
             job["description"], job["title"], job["company"] or "", resume_text, evidence,
             load_accepted_keys(),
         )
@@ -468,7 +492,7 @@ def recheck_cover_letter(job_id: int, request: LetterRecheck):
     resume_text, evidence, _ = load_sources(
         job["description"], set(letter.get("evidence_index") or {})
     )
-    return validate_letter(
+    return recheck_rules(job).validate_letter(
         letter, job["description"], job["title"], job["company"] or "", resume_text,
         evidence, load_accepted_keys(),
     )
@@ -478,6 +502,7 @@ def expand_letter(job_id: int, request: LetterRecheck):
     """Lengthen an edited letter with source facts it does not use yet (one model call).
     The original letter comes back, with length.expand_note, if it cannot be lengthened."""
     job = fetch_job(job_id)
+    rules = drafting_rules(job)
     letter = request.letter
     if not isinstance(letter.get("paragraphs"), list) or not letter["paragraphs"]:
         raise HTTPException(status_code=400, detail="Letter has no paragraphs")
@@ -485,12 +510,12 @@ def expand_letter(job_id: int, request: LetterRecheck):
         job["description"], set(letter.get("evidence_index") or {})
     )
     accepted = load_accepted_keys()
-    letter = validate_letter(
+    letter = rules.validate_letter(
         letter, job["description"], job["title"], job["company"] or "", resume_text,
         evidence, accepted,
     )
     letter["length"].pop("expand_note", None)
-    return expand_cover_letter(
+    return rules.expand_cover_letter(
         letter, job["description"], job["title"], job["company"] or "", resume_text,
         evidence, accepted,
     )

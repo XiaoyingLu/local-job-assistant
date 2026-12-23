@@ -112,7 +112,8 @@ def client(tmp_path, monkeypatch):
 
 def create_job(client):
     return client.post("/jobs", json={"title": JOB_TITLE, "company": COMPANY,
-                                      "description": JOB}).json()["id"]
+                                      "description": JOB,
+                                      "kind_of_role": "software_engineer"}).json()["id"]
 
 
 def test_cover_letter_requires_a_resume(client):

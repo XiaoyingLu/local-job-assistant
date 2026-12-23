@@ -142,6 +142,10 @@ def test_capture_cli_generates_and_saves_private_cases(client, tmp_path, monkeyp
     client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})
     job_id = client.post("/jobs", json={"title": "Platform Engineer", "company": "Hooli",
         "description": "Operate Kubernetes clusters at Hooli and manage Terraform."}).json()["id"]
+    with pytest.raises(SystemExit):  # no kind of role chosen yet
+        capture.main(["--job", str(job_id), "--name", "cli-case"])
+    assert "no kind of role" in capsys.readouterr().err
+    client.patch(f"/jobs/{job_id}", json={"kind_of_role": "software_engineer"})
     responses = {
         "draft": {"summary": "Platform engineer.", "keywords_to_consider": [], "gaps": ["Terraform"],
                   "suggested_bullets": [{"proposed_bullet": "Managed Terraform for 40 services.",
@@ -161,3 +165,16 @@ def test_capture_cli_generates_and_saves_private_cases(client, tmp_path, monkeyp
         assert case["mock_letter_response"]["paragraphs"]
         assert case["expect"]["allowed_terms"] == ["ran"] and "Hooli" not in json.dumps(case)
     assert capture.main(["--job", str(job_id), "--name", "cli-case-1", "--task", "letter"]) == 1
+
+
+def test_capture_cli_can_choose_the_rules_for_a_job_without_a_kind(client, tmp_path, monkeypatch):
+    from backend.app import services
+    from evals import capture
+    client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})
+    job_id = client.post("/jobs", json={"title": "Platform Engineer", "company": "Hooli",
+        "description": "Operate Kubernetes clusters at Hooli and manage Terraform."}).json()["id"]
+    monkeypatch.setattr(services, "generate", lambda *a, **k: json.dumps(
+        {"paragraphs": [{"text": "I ran Kubernetes clusters.", "evidence_ids": []}], "gaps": []}))
+    assert capture.main(["--job", str(job_id), "--name", "named-rules", "--task", "letter",
+                         "--rules", "original"]) == 0
+    assert (tmp_path / "private" / "named-rules.json").exists()

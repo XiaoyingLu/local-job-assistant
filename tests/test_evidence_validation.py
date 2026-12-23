@@ -120,7 +120,7 @@ def test_tailor_endpoint_returns_validated_draft(tmp_path, monkeypatch):
                                          "project": "Search", "verified": True})
         client.post("/experience", json={"category": "AI", "content": "Unconfirmed Kafka work here.",
                                          "verified": False})
-        job_id = client.post("/jobs", json={"title": "Search", "description":
+        job_id = client.post("/jobs", json={"title": "Search", "kind_of_role": "other", "description":
                              "Search engineer improving latency for a large product."}).json()["id"]
         response = client.post(f"/jobs/{job_id}/tailor")
     assert response.status_code == 200, response.text
