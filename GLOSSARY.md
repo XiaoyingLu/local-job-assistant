@@ -45,7 +45,7 @@ A rewording where the work is the same but the new word suggests a different kin
 _Avoid_: Soft flag
 
 **Confirmation**:
-The user's statement that one word is accurate for one source fact. It does not extend to other facts, and lapses when that source is edited.
+The user's statement that one word is accurate for one source fact, or that one whole sentence of a draft is accurate. It does not extend to other facts or sentences, and lapses when that source or sentence is edited.
 _Avoid_: Accepted term, whitelist
 
 **Headline focus**:
@@ -69,11 +69,11 @@ Neighbouring flagged words with only small joining words, such as "of" or "and",
 _Avoid_: Flag group, hit
 
 **Missed claim**:
-An unsupported claim that no flag points at. A flag elsewhere in the same passage does not count as catching it.
+An unsupported claim in a sentence that carries no flag. A flag on another sentence of the same passage does not count as catching it.
 _Avoid_: False negative
 
 **False flag**:
-A flagged phrase that contains no unsupported claim and no borderline rewording. Counted per phrase, not per word.
+A flagged sentence that contains no unsupported claim and no borderline rewording. Counted per sentence, however many words in it are flagged.
 _Avoid_: Noise, false positive
 
 **Trust bar**:
