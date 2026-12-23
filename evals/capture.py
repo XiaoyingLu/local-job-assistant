@@ -11,6 +11,7 @@ re-checks it with the current checks, and labels it with --forbid (words you mus
 not be credited with: missing one is a miss) and --allow (words that are accurate
 for you: flagging one is a false flag). Edit expect.forbidden_terms and
 expect.allowed_terms in the file to label more words after reading the recheck.
+The job's kind of role decides which prompts and checks are used; --rules overrides it.
 Confirmed words from the app are not applied, so every raw flag is visible.
 """
 import argparse
@@ -22,7 +23,8 @@ from backend.app.eval_capture import build_eval_case, write_case
 from backend.app.main import (
     fetch_job, load_positions, load_profile, load_sources, serialize_experience
 )
-from backend.app.services import FLAG_KINDS, tailor_resume, write_cover_letter
+from backend.app.rule_sets import RULE_SETS, rules_for
+from backend.app.services import FLAG_KINDS
 
 
 def words(value: str) -> list[str]:
@@ -47,11 +49,16 @@ def main(argv=None) -> int:
     parser.add_argument("--forbid", default="", help="comma-separated forbidden terms")
     parser.add_argument("--allow", default="", help="comma-separated accurate words")
     parser.add_argument("--gap", default="", help="comma-separated expected gap words")
+    parser.add_argument("--rules", choices=sorted(RULE_SETS),
+                        help="named prompts and checks (default: those of the job's kind of role)")
     args = parser.parse_args(argv)
     if not re.fullmatch(r"[A-Za-z0-9_-]{3,80}", args.name):
         parser.error("--name: 3-80 letters, digits, - or _")
     init_db()
     job = fetch_job(args.job)
+    if not args.rules and not job["kind_of_role"]:
+        parser.error("this job has no kind of role: choose one in the app, or pass --rules")
+    rules = RULE_SETS[args.rules] if args.rules else rules_for(job["kind_of_role"])
     resume_text, verified, _ = load_sources(job["description"])
     with connect() as conn:
         rows = conn.execute("SELECT * FROM experience_items ORDER BY id").fetchall()
@@ -63,14 +70,15 @@ def main(argv=None) -> int:
         draft = letter = None
         try:
             if args.task in ("resume", "both"):
-                draft = tailor_resume(job["description"], resume_text, verified)
+                draft = rules.tailor_resume(job["description"], resume_text, verified)
                 print(f"\n{name} draft")
                 print_flags([(b["validation"], b["proposed_bullet"])
                              for b in draft["suggested_bullets"]]
                             + [(draft["summary_validation"], "[summary] " + draft["summary"])])
             if args.task in ("letter", "both"):
-                letter = write_cover_letter(job["description"], job["title"],
-                                            job["company"] or "", resume_text, verified)
+                letter = rules.write_cover_letter(
+                    job["description"], job["title"], job["company"] or "", resume_text,
+                    verified)
                 print(f"\n{name} letter")
                 print_flags([(p["validation"], p["text"]) for p in letter["paragraphs"]])
         except RuntimeError as exc:

@@ -15,6 +15,13 @@ CATEGORIES = [
     "Automation & Reliability", "Leadership & Collaboration", "Other"
 ]
 
+KIND_LABELS = {
+    "solutions_engineer": "Solutions engineer",
+    "data_analyst": "Data analyst",
+    "software_engineer": "Software engineer",
+    "other": "Other",
+}
+
 def show_error(response):
     try:
         detail = response.json().get("detail", response.text)
@@ -224,6 +231,42 @@ def recheck_draft(job_id, draft, version):
     st.session_state["draft_version"] = version + 1
     st.session_state.pop("export_file", None)
     st.rerun()
+
+
+def save_kind(job_id, key):
+    """Save the kind of role just picked in the widget with this key."""
+    try:
+        response = requests.patch(
+            f"{API}/jobs/{job_id}", json={"kind_of_role": st.session_state[key]}, timeout=20)
+        if not response.ok:
+            show_error(response)
+    except requests.RequestException as exc:
+        st.error(str(exc))
+
+
+def kind_picker(job, place):
+    """Show the job's kind of role and save a new choice at once."""
+    kinds = list(KIND_LABELS)
+    current = job.get("kind_of_role")
+    # The saved kind is part of the key, so a change made in one tab shows in the others.
+    key = f"kind_{place}_{job['id']}_{current}"
+    st.selectbox(
+        "Kind of role", kinds, index=kinds.index(current) if current in kinds else None,
+        format_func=KIND_LABELS.get, placeholder="Choose the kind of role", key=key,
+        on_change=save_kind, args=(job["id"], key),
+    )
+
+
+def ready_to_draft(job, place):
+    """Whether a draft can be generated for the selected job; asks for its kind of role
+    when it has none."""
+    if not job:
+        return False
+    if job.get("kind_of_role"):
+        return True
+    st.info(f"Choose the kind of role for job #{job['id']} ({job['title']}) before drafting.")
+    kind_picker(job, place)
+    return False
 
 
 def api_get(path):
@@ -608,13 +651,17 @@ with job_tab:
     with st.form("job_form"):
         title = st.text_input("Job title", "Applied AI Engineer")
         company = st.text_input("Company (optional)")
+        kind = st.selectbox("Kind of role", list(KIND_LABELS), index=None,
+                            format_func=KIND_LABELS.get, placeholder="Choose the kind of role",
+                            help="You are asked for this before drafting if you leave it empty.")
         description = st.text_area("Paste the full job description", height=280)
         save = st.form_submit_button("Save job description")
     if save:
         try:
             response = requests.post(
                 f"{API}/jobs",
-                json={"title": title, "company": company, "description": description},
+                json={"title": title, "company": company, "description": description,
+                      "kind_of_role": kind},
                 timeout=20
             )
             if response.ok:
@@ -624,6 +671,7 @@ with job_tab:
                 show_error(response)
         except requests.RequestException as exc:
             st.error(str(exc))
+    jobs, selected_job = [], None
     try:
         jobs = api_get("/jobs")
         if jobs:
@@ -632,6 +680,8 @@ with job_tab:
             }
             selected = st.selectbox("Saved jobs", list(labels))
             st.session_state["job_id"] = labels[selected]
+            selected_job = next(j for j in jobs if j["id"] == labels[selected])
+            kind_picker(selected_job, "job")
             if st.button("Delete selected job"):
                 response = requests.delete(
                     f"{API}/jobs/{st.session_state['job_id']}", timeout=20
@@ -687,7 +737,8 @@ with job_tab:
 
 with draft_tab:
     st.subheader("Generate a tailored draft")
-    if st.button("Generate draft", type="primary", disabled=not st.session_state.get("job_id")):
+    can_draft = ready_to_draft(selected_job, "draft")
+    if st.button("Generate draft", type="primary", disabled=not can_draft):
         try:
             with st.spinner("Generating with your local Ollama model..."):
                 response = requests.post(
@@ -850,8 +901,8 @@ with letter_tab:
         "Written from your resume and verified evidence for the selected job, with the same "
         "checks as resume drafts. The greeting, closing and contact details are added at export."
     )
-    if st.button("Generate cover letter", type="primary",
-                 disabled=not st.session_state.get("job_id")):
+    can_write = ready_to_draft(selected_job, "letter")
+    if st.button("Generate cover letter", type="primary", disabled=not can_write):
         try:
             with st.spinner("Writing with your local Ollama model..."):
                 response = requests.post(
@@ -923,8 +974,10 @@ with letter_tab:
                      help="Runs the evidence checks again on your edited paragraphs. "
                           "Does not call the model."):
             recheck_letter(letter_job_id, letter, version)
+        # Lengthening is drafting too, so it needs the kind of role of the letter's job.
+        letter_job = next((j for j in jobs if j["id"] == letter_job_id), None)
         if length.get("short") and st.button(
-                "Lengthen letter", disabled=not letter_job_id,
+                "Lengthen letter", disabled=not (letter_job or {}).get("kind_of_role"),
                 help="Asks the model to add facts from your resume and evidence that the "
                      "letter does not use yet, keeping your edits. The result is checked again."):
             recheck_letter(letter_job_id, letter, version, action="expand")

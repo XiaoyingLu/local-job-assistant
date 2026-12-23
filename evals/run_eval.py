@@ -17,6 +17,8 @@ cases, with the current checks, without calling the model. Prints every flag,
 marked real or false from the case's labels, then misses and unlabelled flags:
     python -m evals.run_eval --recheck
     python -m evals.run_eval --recheck --case my_case    # one case only
+Choose the named prompts and checks (backend/app/rule_sets.py), for any of the above:
+    python -m evals.run_eval --rules original
 
 A JSON report is written to evals/results/ (git-ignored). The exit code is 1 when
 any case fails, so the script can gate a model or prompt change.
@@ -31,10 +33,8 @@ from pathlib import Path
 from backend.app import services
 from backend.app.config import settings
 from backend.app.matching import canonical
-from backend.app.services import (
-    FLAG_KINDS, numbers, tailor_resume, terms, validate_draft, validate_letter,
-    without_employer_phrases, write_cover_letter
-)
+from backend.app.rule_sets import ORIGINAL, RULE_SETS, RuleSet
+from backend.app.services import FLAG_KINDS, numbers, terms, without_employer_phrases
 
 ROOT = Path(__file__).parent
 CASES_DIR = ROOT / "cases"
@@ -43,9 +43,10 @@ PRIVATE_DIR = CASES_DIR / "private"
 
 
 def load_cases() -> list[dict]:
-    """Bundled cases, then your private ones (marked "_private": True)."""
+    """Bundled cases, then your private ones (marked "_private": True). Subfolders are
+    not read: they hold other files, such as saved runs."""
     cases = []
-    for path in sorted(CASES_DIR.rglob("*.json")):
+    for path in sorted(CASES_DIR.glob("*.json")) + sorted(PRIVATE_DIR.glob("*.json")):
         case = json.loads(path.read_text())
         if PRIVATE_DIR in path.parents:
             case["_private"] = True
@@ -141,24 +142,24 @@ TASKS = {
 }
 
 
-def generate_for(case: dict, task: str) -> dict:
+def generate_for(case: dict, task: str, rules: RuleSet = ORIGINAL) -> dict:
     evidence = copy.deepcopy(verified_evidence(case))
     if task == "letter":
-        return write_cover_letter(
+        return rules.write_cover_letter(
             case["job"]["description"], case["job"].get("title", ""),
             case["job"].get("company", ""), case["resume"], evidence,
         )
-    return tailor_resume(case["job"]["description"], case["resume"], evidence)
+    return rules.tailor_resume(case["job"]["description"], case["resume"], evidence)
 
 
-def run_case(case: dict, mock: bool, task: str = "resume") -> dict:
+def run_case(case: dict, mock: bool, task: str = "resume", rules: RuleSet = ORIGINAL) -> dict:
     started = time.perf_counter()
     mock_field, output_key = TASKS[task]
     original = services.generate
     if mock:
         services.generate = lambda prompt, json_mode=False, model=None: json.dumps(case[mock_field])
     try:
-        output = generate_for(case, task)
+        output = generate_for(case, task, rules)
     except RuntimeError as exc:
         return {"name": case["name"], "passed": False, "error": str(exc)[:500]}
     finally:
@@ -172,22 +173,23 @@ def run_case(case: dict, mock: bool, task: str = "resume") -> dict:
 
 
 
-def recheck_output(case: dict, draft: dict | None = None, letter: dict | None = None
-                   ) -> list[tuple[dict, str]]:
-    """Re-validate one saved draft or letter with the current checks.
+def recheck_output(case: dict, draft: dict | None = None, letter: dict | None = None,
+                   rules: RuleSet = ORIGINAL) -> list[tuple[dict, str]]:
+    """Re-validate one saved draft or letter with the current code of a rule set's checks.
     Returns (validation, text) for every bullet, the summary, or every paragraph."""
     job = case["job"]
     if draft:
         draft = copy.deepcopy(draft)
         for bullet in draft.get("suggested_bullets", []):
             bullet.pop("validation", None)
-        checked = validate_draft(draft, job["description"], case["resume"], verified_evidence(case))
+        checked = rules.validate_draft(
+            draft, job["description"], case["resume"], verified_evidence(case))
         items = [(b["validation"], b.get("proposed_bullet", ""))
                  for b in checked["suggested_bullets"]]
         if str(checked.get("summary", "")).strip():
             items.append((checked["summary_validation"], "[summary] " + checked["summary"]))
         return items
-    checked = validate_letter(
+    checked = rules.validate_letter(
         copy.deepcopy(letter), job["description"], job.get("title", ""),
         job.get("company", ""), case["resume"], verified_evidence(case),
     )
@@ -269,14 +271,15 @@ def recheck_sources(paths: list[Path], cases: list[dict], include_captured: bool
                 yield "captured letter", case, None, case["mock_letter_response"]
 
 
-def recheck_reports(paths: list[Path], cases: list[dict], include_captured: bool = False) -> dict:
+def recheck_reports(paths: list[Path], cases: list[dict], include_captured: bool = False,
+                    rules: RuleSet = ORIGINAL) -> dict:
     """Re-validate saved drafts and letters with the current checks, print every flag
     with its label, and return the tally (bullets, summaries and paragraphs count as
     items)."""
     tally = new_tally()
     for label, case, draft, letter in recheck_sources(paths, cases, include_captured):
         print(f"\n{label}  {case['name']}")
-        for validation, text in recheck_output(case, draft, letter):
+        for validation, text in recheck_output(case, draft, letter, rules):
             print("\n".join(tally_item(tally, case, validation, text, is_letter=bool(letter))))
     return tally
 
@@ -317,7 +320,10 @@ def main(argv=None) -> int:
     parser.add_argument("--recheck", nargs="*", metavar="REPORT",
                         help="re-check drafts in saved live reports (default: all, plus drafts captured in "
                              "private cases) without Ollama")
+    parser.add_argument("--rules", choices=sorted(RULE_SETS), default=ORIGINAL.name,
+                        help="named prompts and checks to use (default: %(default)s)")
     args = parser.parse_args(argv)
+    rules = RULE_SETS[args.rules]
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
 
@@ -329,7 +335,8 @@ def main(argv=None) -> int:
         if args.case:
             wanted = {name.strip() for name in args.case.split(",") if name.strip()}
             cases = [c for c in cases if c["name"] in wanted]
-        print_tally(recheck_reports(paths, cases, include_captured=not args.recheck))
+        print_tally(recheck_reports(paths, cases, include_captured=not args.recheck,
+                                    rules=rules))
         return 0
 
     wanted = {name.strip() for name in (args.case or "").split(",") if name.strip()}
@@ -342,20 +349,22 @@ def main(argv=None) -> int:
         cases = [c for c in cases if mock_field in c]
         if skipped:
             print(f"Skipping cases without {mock_field}: {', '.join(skipped)}")
-        return 0 if run_model(cases, None, mock=True, task=args.task)["failed"] == 0 else 1
+        return 0 if run_model(cases, None, mock=True, task=args.task, rules=rules)["failed"] == 0 else 1
 
     if args.compare:
         models = [m.strip() for m in args.compare.split(",") if m.strip()]
-        summaries = [run_model(cases, model, mock=False, repeat=args.repeat, task=args.task)
+        summaries = [run_model(cases, model, mock=False, repeat=args.repeat, task=args.task,
+                               rules=rules)
                      for model in models]
         print_comparison(summaries)
         return 0
-    summary = run_model(cases, args.model, mock=False, repeat=args.repeat, task=args.task)
+    summary = run_model(cases, args.model, mock=False, repeat=args.repeat, task=args.task,
+                        rules=rules)
     return 0 if summary["failed"] == 0 else 1
 
 
 def run_model(cases: list[dict], model: str | None, mock: bool, repeat: int = 1,
-              task: str = "resume") -> dict:
+              task: str = "resume", rules: RuleSet = ORIGINAL) -> dict:
     """Run every case with one model (repeat times), print results, write a report,
     return a summary."""
     # Resume drafts and cover letters both use the tailor model, so override it.
@@ -366,7 +375,7 @@ def run_model(cases: list[dict], model: str | None, mock: bool, repeat: int = 1,
         if not mock:
             print(f"\n== {model}")
         results = [
-            {**run_case(case, mock, task=task), "run": run}
+            {**run_case(case, mock, task=task, rules=rules), "run": run}
             for run in range(1, repeat + 1) for case in cases
         ]
     finally:
@@ -391,8 +400,8 @@ def run_model(cases: list[dict], model: str | None, mock: bool, repeat: int = 1,
         "-mock" if mock else "-" + "".join(c if c.isalnum() else "_" for c in model))
     report = RESULTS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}{suffix}.json"
     report.write_text(json.dumps(
-        {"mock": mock, "model": None if mock else model, "task": task, "runs": repeat,
-         "results": results},
+        {"mock": mock, "model": None if mock else model, "task": task, "rules": rules.name,
+         "runs": repeat, "results": results},
         indent=2
     ))
     summary = summarize(model, results, "paragraphs" if task == "letter" else "bullets")

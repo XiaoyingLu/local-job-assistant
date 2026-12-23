@@ -51,10 +51,16 @@ streamlit run frontend/streamlit_app.py
 ## Jobs API
 - `POST /jobs` / `GET /jobs` — save and list job descriptions
 - `GET /jobs/{id}` — get one job, including its description
+- `PATCH /jobs/{id}` — set or change the kind of role: `{"kind_of_role": "data_analyst"}`
 - `DELETE /jobs/{id}` — delete a job
 - `POST /jobs/{id}/analyze` — extract requirements with Ollama
 - `POST /jobs/{id}/tailor` — generate a tailored draft from verified evidence
 - `POST /jobs/{id}/export` — build a DOCX from reviewed content (see below)
+
+### Kind of role
+Each job has a kind of role: `solutions_engineer`, `data_analyst`, `software_engineer` or `other`. Choose it when saving the job or later. It may be left out when saving (`kind_of_role` is then `null`, as for jobs saved by earlier versions), but drafting, writing or lengthening a letter returns 400 until you choose one: the app never guesses.
+
+The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). There is one set so far, `original`, and every kind uses it.
 
 ## Profile and work history API
 - `GET /profile` / `PUT /profile` — name, headline, email, phone, location, links, education
@@ -151,6 +157,7 @@ python -m evals.run_eval --compare qwen3:latest,gemma4:latest --repeat 3  # 3 ru
 python -m evals.run_eval --case scope_inflation,invented_metrics --repeat 2  # a few cases only
 python -m evals.run_eval --task letter          # cover letters instead of resume drafts
 python -m evals.run_eval --task letter --mock   # recorded letters, no Ollama
+python -m evals.run_eval --rules original       # choose the named prompts and checks
 pytest                            # includes the recorded cases as regression tests
 ```
 Model output varies between runs, so one run per model is a weak basis for a choice. With `--repeat N` every case runs N times; the table adds the flag rate of the best and worst run and counts unstable cases (passed in some runs, failed in others), which are listed below the table. "Forbidden claims" counts terms a case forbids that the model wrote, whether or not a check caught them: it measures the model and prompt, while "Unflagged forbidden" measures the checks. Use it with `--case` to test a prompt change on the relevant cases in minutes.
@@ -171,7 +178,7 @@ python -m evals.capture --job 2 --name agentic-acme --repeat 3 --task letter \
     --forbid led,mentored --allow agentic --gap mentoring           # 3 letters, labelled
 python -m evals.run_eval --recheck --case agentic-acme-1,agentic-acme-2,agentic-acme-3
 ```
-Words you confirmed in the app are not applied when capturing, so every raw flag shows. Without a name in your profile, the resume's first line is used as the name if it looks like one; without saved positions, employer names are not replaced (the response says so). This is a best-effort pass: read the file before sharing it or moving it into `evals/cases/`. Private cases run in the live and mock evals and in `pytest` on your machine.
+Capturing uses the prompts and checks of the job's kind of role; `--rules` picks another set by name. Words you confirmed in the app are not applied when capturing, so every raw flag shows. Without a name in your profile, the resume's first line is used as the name if it looks like one; without saved positions, employer names are not replaced (the response says so). This is a best-effort pass: read the file before sharing it or moving it into `evals/cases/`. Private cases run in the live and mock evals and in `pytest` on your machine.
 
 You can also write a case by hand: copy a file in `evals/cases/`. `mock_response` and `mock_expect` are optional; without `mock_response` a case runs only in the live eval.
 

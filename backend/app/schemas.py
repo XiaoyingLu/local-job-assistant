@@ -1,10 +1,17 @@
 from typing import Literal
 from pydantic import BaseModel, Field, ConfigDict
 
+KindOfRole = Literal["solutions_engineer", "data_analyst", "software_engineer", "other"]
+
 class JobCreate(BaseModel):
     title: str = "Target role"
     company: str = ""
     description: str = Field(min_length=30)
+    # May be left out when saving; drafting asks for it.
+    kind_of_role: KindOfRole | None = None
+
+class JobUpdate(BaseModel):
+    kind_of_role: KindOfRole
 
 class ExperienceItemInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)

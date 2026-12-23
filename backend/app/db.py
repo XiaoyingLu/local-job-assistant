@@ -10,6 +10,12 @@ def connect():
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
+def add_missing_columns(conn, table: str, columns: dict[str, str]):
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for column, definition in columns.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
 def init_db():
     with connect() as conn:
         conn.executescript("""
@@ -24,6 +30,7 @@ def init_db():
             title TEXT NOT NULL,
             company TEXT DEFAULT '',
             description TEXT NOT NULL,
+            kind_of_role TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE IF NOT EXISTS experience_items (
@@ -79,11 +86,8 @@ def init_db():
             PRIMARY KEY (item_id, model)
         );
         """)
-        # Upgrade databases created by earlier versions without losing existing evidence.
-        existing = {
-            row["name"] for row in conn.execute("PRAGMA table_info(experience_items)")
-        }
-        migrations = {
+        # Upgrade databases created by earlier versions without losing existing data.
+        add_missing_columns(conn, "experience_items", {
             "company": "TEXT DEFAULT ''",
             "project": "TEXT DEFAULT ''",
             "role": "TEXT DEFAULT ''",
@@ -91,8 +95,7 @@ def init_db():
             "end_date": "TEXT DEFAULT ''",
             "verified": "INTEGER NOT NULL DEFAULT 0",
             "updated_at": "TEXT DEFAULT CURRENT_TIMESTAMP",
-        }
-        for column, definition in migrations.items():
-            if column not in existing:
-                conn.execute(f"ALTER TABLE experience_items ADD COLUMN {column} {definition}")
+        })
+        # Jobs saved before this column have no kind of role until the user picks one.
+        add_missing_columns(conn, "jobs", {"kind_of_role": "TEXT"})
         # Normalize legacy comma-separated skills into JSON-compatible text on read.

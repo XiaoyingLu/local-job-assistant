@@ -68,7 +68,7 @@ def test_eval_model_overrides_only_the_tailor_step(models, tmp_path):
     models.setattr(run_eval, "RESULTS_DIR", tmp_path)
     seen = []
     models.setattr(run_eval, "run_case",
-                   lambda case, mock, task="resume": seen.append(settings.model_for("tailor")) or
+                   lambda case, mock, **options: seen.append(settings.model_for("tailor")) or
                    {"name": case["name"], "passed": False, "error": "x"})
     summary = run_eval.run_model([{"name": "c"}], "candidate", mock=False)
     assert seen == ["candidate"] and summary["model"] == "candidate"
