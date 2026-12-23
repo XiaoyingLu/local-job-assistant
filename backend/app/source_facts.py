@@ -1,6 +1,7 @@
 """The facts a draft may restate: resume lines and evidence records, with their employer."""
 import re
 from dataclasses import dataclass
+from backend.app.matching import GENERIC_KEYS, canonical
 from backend.app.services import (
     BULLET_MARKS, BULLET_START_RE, YEAR_RE, action_verbs, is_heading, resume_lines, specific_keys,
 )
@@ -12,7 +13,7 @@ class SourceFact:
     employer: str = ""  # empty when the source does not make it clear
     record_id: int | None = None  # None for a resume line
     is_header: bool = False  # a title, employer or dates line
-    labels: frozenset[str] = frozenset()  # "coursework": not ordinary work
+    qualifiers: frozenset[str] = frozenset()  # "coursework": not ordinary work
 
     def as_dict(self) -> dict:
         return {"type": "resume" if self.record_id is None else "evidence",
@@ -21,7 +22,7 @@ class SourceFact:
 
 # Wording by which a source or a sentence says that work was not ordinary work. Naming
 # students, volunteers or a course is not enough: paid work may involve them.
-STATED_LABELS = {
+STATED_QUALIFIERS = {
     "coursework": re.compile(
         r"\bcoursework\b|\bcourse (?:project|assignment)|"
         r"\bstudent project|\b(?:university|college|degree|academic|class|capstone|thesis|final[- ]year) "
@@ -39,22 +40,27 @@ STATED_LABELS = {
         re.IGNORECASE),
 }
 # The same said by the whole of a record's category or role.
-FIELD_LABELS = {
+FIELD_QUALIFIERS = {
     "coursework": re.compile(r"(?:.*\b)?student|study|studies|academic|course", re.IGNORECASE),
     "volunteering": re.compile(r".*\bvolunteer\W*", re.IGNORECASE),
 }
+# Categories that mean study unless the role is a job, such as a teacher's.
+EDUCATION_RE = re.compile(r"education|university|college|school", re.IGNORECASE)
 
 
-def stated_labels(text: str) -> frozenset[str]:
-    return frozenset(label for label, said in STATED_LABELS.items() if said.search(text))
+def stated_qualifiers(text: str) -> frozenset[str]:
+    return frozenset(name for name, said in STATED_QUALIFIERS.items() if said.search(text))
 
 
-def record_labels(item: dict) -> frozenset[str]:
+def record_qualifiers(item: dict) -> frozenset[str]:
     """Whether a record is study, volunteering or a hobby, from any of its fields."""
     fields = [(item[name] or "").strip() for name in ("category", "role", "project", "content")]
-    return frozenset().union(*map(stated_labels, fields)) | {
-        label for label, named in FIELD_LABELS.items() for field in fields[:2]
+    found = frozenset().union(*map(stated_qualifiers, fields)) | {
+        qualifier for qualifier, named in FIELD_QUALIFIERS.items() for field in fields[:2]
         if named.fullmatch(field)}
+    if EDUCATION_RE.fullmatch(fields[0]) and not TITLE_RE.search(fields[1]):
+        found |= {"coursework"}
+    return found
 
 
 # Resume sections whose lines belong to no employer, when not written in capitals.
@@ -114,13 +120,15 @@ def source_facts(resume_text: str, evidence: list[dict]) -> list[SourceFact]:
     facts: list[SourceFact] = []
     header: list[str] = []
     employer, names_employers = "", True
-    section_labels: frozenset[str] = frozenset()
+    section_qualifiers: frozenset[str] = frozenset()
+    job_qualifiers: frozenset[str] = frozenset()
 
     def close_header():
-        nonlocal employer
+        nonlocal employer, job_qualifiers
         if header:
             named = header[1:] if header[0] == lines[0] else header  # the user's name
             employer = employer_in(named, known) if names_employers else ""
+            job_qualifiers = frozenset().union(*map(stated_qualifiers, header))
             facts.extend(SourceFact(line, employer, is_header=True) for line in header)
             header.clear()
 
@@ -128,9 +136,9 @@ def source_facts(resume_text: str, evidence: list[dict]) -> list[SourceFact]:
         if is_heading(line) or SECTION_RE.match(line):
             close_header()
             employer, names_employers = "", not NO_EMPLOYER_RE.search(line)
-            section_labels = stated_labels(line)
+            section_qualifiers, job_qualifiers = stated_qualifiers(line), frozenset()
             if not is_heading(line) and ":" in line:
-                facts.append(SourceFact(line, labels=section_labels))
+                facts.append(SourceFact(line, qualifiers=section_qualifiers))
         elif "@" in line:
             close_header()
         elif (len(line.split()) <= 12 and not line.endswith(".") and not action_verbs(line)
@@ -138,10 +146,12 @@ def source_facts(resume_text: str, evidence: list[dict]) -> list[SourceFact]:
             header.append(line)
         else:
             close_header()
-            facts.append(SourceFact(line, employer, labels=section_labels | stated_labels(line)))
+            facts.append(SourceFact(
+                line, employer,
+                qualifiers=section_qualifiers | job_qualifiers | stated_qualifiers(line)))
     close_header()
     return facts + [SourceFact(e["content"], (e["company"] or "").strip(), e["id"],
-                               labels=record_labels(e)) for e in evidence]
+                               qualifiers=record_qualifiers(e)) for e in evidence]
 
 
 def closest_fact(text: str, facts: list[SourceFact], cited_ids: list[int]) -> SourceFact | None:
@@ -179,6 +189,20 @@ def clear_matches(text: str, facts: list[SourceFact]) -> list[SourceFact]:
 
 LEGAL_FORM_RE = re.compile(r"[\s,]+(?:inc|ltd|llc|limited|corp|corporation|co|gmbh|plc)\.?$",
                            re.IGNORECASE)
+# A last word that a short form of a name leaves out: "Fabrikam" for "Fabrikam Software".
+DESCRIPTOR_RE = re.compile(
+    r"\s+(?:software|systems?|technology|technologies|tech|solutions|services|group|labs?|"
+    r"consulting|holdings|company|international|global|bank)$", re.IGNORECASE)
+# Words before a name that is mentioned without placing the work there.
+PASSING_RE = re.compile(r"\b(?:leaving|left|unlike|than|since|after|before|from)\s+$",
+                        re.IGNORECASE)
+
+
+def name_forms(employer: str) -> set[str]:
+    """An employer's name without its legal form, and its short form if that is a name."""
+    name = LEGAL_FORM_RE.sub("", employer)
+    short = DESCRIPTOR_RE.sub("", name)
+    return {name} if canonical(short) in GENERIC_KEYS else {name, short}
 
 
 def same_employer(a: str, b: str) -> bool:
@@ -188,10 +212,17 @@ def same_employer(a: str, b: str) -> bool:
     return a[:shorter] == b[:shorter]
 
 
-def employers_named(sentence: str, facts: list[SourceFact]) -> set[str]:
-    """The employers of the sources that a sentence names. A name must start with a capital,
-    since one such as "Target" may also be a word."""
-    names = {LEGAL_FORM_RE.sub("", fact.employer) for fact in facts if fact.employer}
-    return {name for name in names
-            for found in re.findall(rf"(?<!\w){re.escape(name)}(?!\w)", sentence, re.IGNORECASE)
-            if not found[0].islower() or name[0].islower()}
+def employers_named(sentence: str, facts: list[SourceFact]) -> tuple[set[str], set[str]]:
+    """The employers of the sources that a sentence names, and those of them it names as
+    the place of the work rather than in passing. A name must start with a capital, since
+    one such as "Target" may also be a word."""
+    names = set().union(*(name_forms(fact.employer) for fact in facts if fact.employer))
+    named, placed = set(), set()
+    for name in names:
+        for found in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", sentence, re.IGNORECASE):
+            if found.group()[0].islower() and not name[0].islower():
+                continue
+            named.add(name)
+            if not PASSING_RE.search(sentence[:found.start()]):
+                placed.add(name)
+    return named, placed

@@ -15,7 +15,7 @@ from backend.app.services import (
 )
 from backend.app.source_facts import (
     SourceFact, clear_matches, closest_fact, employers_named, same_employer, source_facts,
-    stated_labels,
+    stated_qualifiers,
 )
 
 # --- Sentences ---------------------------------------------------------------------
@@ -184,23 +184,25 @@ RULE_KINDS = ("dropped_qualifier", "wrong_employer")
 
 
 def dropped_qualifier(sentence: str, matches: list[SourceFact]) -> list[dict]:
-    """A flag when a sentence restates work its source labels as study, volunteering or
-    a hobby without saying so. The word is the missing label."""
-    said = stated_labels(sentence)
-    if not matches or any(not fact.labels or fact.labels & said for fact in matches):
+    """A flag when a sentence restates study, volunteering or a hobby without saying so.
+    The word is the missing qualifier."""
+    said = stated_qualifiers(sentence)
+    if not matches or any(not fact.qualifiers or fact.qualifiers & said for fact in matches):
         return []
-    return [flag("dropped_qualifier", min(matches[0].labels), "dropped_qualifier")]
+    return [flag("dropped_qualifier", min(matches[0].qualifiers), "dropped_qualifier")]
 
 
 def wrong_employer(sentence: str, matches: list[SourceFact], named: set[str]) -> list[dict]:
     """A flag when the work a sentence restates does not belong to the employer
     its paragraph last named. The word is the employer named, source_employer the right one."""
-    if not matches or not named or stated_labels(sentence):
+    if not matches or not named or stated_qualifiers(sentence):
         return []
     if any(not fact.employer or same_employer(fact.employer, name)
            for fact in matches for name in named):
         return []
-    return [{**flag("wrong_employer", ", ".join(sorted(named)), "wrong_employer"),
+    # Without the short form of a name that is given in full.
+    names = sorted(n for n in named if not any(m.startswith(f"{n} ") for m in named))
+    return [{**flag("wrong_employer", ", ".join(names), "wrong_employer"),
              "source_employer": matches[0].employer}]
 
 
@@ -253,10 +255,13 @@ class Sources:
                       check_employers: bool = False, **options) -> tuple[list[dict], dict]:
         """The checked sentences of a passage, and the same flags for the whole passage in
         the form of services.check_claim, which the evals and summaries count."""
-        sentences, named = [], set()
+        sentences, current = [], set()
         for sentence in split_sentences(text):
-            if check_employers:  # a name holds until the paragraph gives another
-                named = employers_named(sentence, self.facts) or named
+            named = set()
+            if check_employers:  # a name holds until the paragraph places work elsewhere
+                mentioned, placed = employers_named(sentence, self.facts)
+                current = placed or current
+                named = current | mentioned
             sentences.append(self.check_sentence(
                 sentence, claim_of(sentence), cited_ids, named, **options))
         if sentences:

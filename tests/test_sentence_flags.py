@@ -491,3 +491,58 @@ def test_mentioning_a_degree_does_not_make_work_coursework(api):
     letter = api.letter("At Litware, building on my degree, I wrote SQL queries to check "
                         "inventory records.")
     assert employer_flags(letter["paragraphs"][0]) == [["Fabrikam"]]
+
+
+def test_a_shortened_employer_name_is_recognised(api):
+    resume = RESUME.replace("Fabrikam", "Fabrikam Software")
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    wrong, right = api.letter(
+        "At Fabrikam, I answered printer tickets from branch offices.",
+        "At Fabrikam, I wrote SQL queries to check inventory records.")["paragraphs"]
+    assert employer_flags(wrong) == [["Litware"]]
+    assert employer_flags(right) == [[]]
+
+
+@pytest.mark.parametrize("mention", ["After leaving Fabrikam, I learned a lot.",
+                                     "Unlike Fabrikam, it was small."])
+def test_mentioning_another_employer_in_passing_does_not_move_the_paragraph(api, mention):
+    [checked] = api.letter(
+        f"At Litware, I answered printer tickets. {mention} I answered printer tickets from "
+        "branch offices. I wrote SQL queries to check inventory records.")["paragraphs"]
+    assert employer_flags(checked) == [[], [], [], ["Fabrikam"]]
+
+
+def test_work_done_before_leaving_an_employer_belongs_to_it(api):
+    [checked] = api.letter(
+        "At Litware, I answered printer tickets. Before leaving Fabrikam, I wrote SQL queries "
+        "to check inventory records.")["paragraphs"]
+    assert employer_flags(checked) == [[], []]
+
+
+@pytest.mark.parametrize("category, role, flagged", [
+    ("Education", "", 1), ("University", "", 1), ("Education", "Teacher", 0)])
+def test_an_education_record_is_study_unless_it_was_a_job(api, category, role, flagged):
+    text = "Counted bike trips per station in PySpark."
+    api.client.post("/experience", json={
+        **RECORD, "category": category, "role": role, "content": text})
+    assert len(rule_flags(api.sentence(text))) == flagged
+
+
+def test_a_volunteer_job_header_on_the_resume_covers_its_lines_only(api):
+    resume = RESUME.replace("SKILLS", """Volunteer Technician, Helping Hands (2015 - 2017)
+- Repaired donated laptops for local schools.
+Cashier Assistant, Tailspin (2013 - 2015)
+- Counted till receipts every closing shift.
+SKILLS""")
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    [dropped] = rule_flags(api.sentence("Repaired donated laptops for local schools."))
+    assert dropped["word"] == "volunteering"
+    assert rule_flags(api.sentence("Counted till receipts every closing shift.")) == []
+
+
+def test_a_wrong_employer_flag_gives_the_name_as_the_letter_does(api):
+    resume = RESUME.replace("Fabrikam", "Fabrikam Software")
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    letter = api.letter("At Fabrikam Software, I answered printer tickets from branch offices.")
+    [flagged] = rule_flags(letter["paragraphs"][0]["sentences"][0])
+    assert flagged["word"] == "Fabrikam Software"
