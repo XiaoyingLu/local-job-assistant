@@ -53,7 +53,7 @@ A few source-supported terms shown after the held title in the headline, approve
 _Avoid_: Tagline, subtitle
 
 **Claim**:
-A phrase in a draft that says or implies something about what the user has done, can do or is. A plain wish to do the job's work, or a description of the employer, is not a claim.
+A phrase in a draft that says or implies something about what the user has done, can do or is. A plain wish to do the job's work, a general opinion about fit that names no skill, or a description of the employer is not a claim. Joined activities, each with its own verb and object, are separate claims.
 _Avoid_: Statement, assertion
 
 **Unsupported claim**:
@@ -63,6 +63,10 @@ _Avoid_: Hallucination, error
 **Inflating word**:
 A word that raises the difficulty, quality, scale or skill level of real work beyond what the source says, such as "complex" or "robust".
 _Avoid_: Filler, embellishment
+
+**Flagged phrase**:
+Neighbouring flagged words with only small joining words, such as "of" or "and", and no punctuation between them. The same word flagged in two places is two phrases.
+_Avoid_: Flag group, hit
 
 **Missed claim**:
 An unsupported claim that no flag points at. A flag elsewhere in the same passage does not count as catching it.
