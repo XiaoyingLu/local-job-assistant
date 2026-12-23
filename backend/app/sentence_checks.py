@@ -1,16 +1,16 @@
-"""Evidence checks by sentence, for jobs of the new roles.
+"""Evidence checks by sentence, for solutions engineer and data analyst jobs.
 
 Every sentence of a bullet, summary or letter paragraph gets its closest source fact
-and its own flags. The checks are those in services.py, without filler words and with
-a list of inflating words. The backend decides whether a flag can be confirmed.
+and its own flags. The checks are those in services.py, without a few words that claim
+nothing and with a list of inflating words. The backend decides whether a flag can be confirmed.
 """
 import re
 from backend.app import services
-from backend.app.matching import SCOPE_KEYS, canonical, key_set
+from backend.app.matching import SCOPE_KEYS, canonical
 from backend.app.services import (
     FLAG_KINDS, LETTER_KEYS, NEUTRAL_ACTIONS, OUTCOME_RE, STRONG_ACTIONS,
-    WEAK_ACTIONS, action_verbs, all_source_text, best_resume_line, check_claim,
-    checked_letter_text, evidence_source_text, source_actions, specific_keys, terms,
+    WEAK_ACTIONS, action_verbs, all_source_text, check_claim,
+    checked_letter_text, evidence_source_text, own_sources, source_actions, terms,
 )
 from backend.app.source_facts import SourceFact, closest_fact, source_facts
 
@@ -37,14 +37,14 @@ def split_sentences(text: str) -> list[str]:
 
 # Words that claim nothing. Removed before checking, so they can neither be flagged
 # nor help to match a sentence with a source.
-FILLER_RE = re.compile(r"(?<![\w-])(?:at|also|where|such)(?![\w-])", re.IGNORECASE)
+NO_CLAIM_RE = re.compile(r"(?<![\w-])(?:at|also|where|such)(?![\w-])", re.IGNORECASE)
 
 # Inflating words, one family per line: a source that says "proficient" supports
 # "proficiency".
 INFLATING_FAMILIES = {
     canonical(word): group.split()[0]
     for group in (
-        "adept adeptly", "complex complexity complexities", "proven", "expert expertly",
+        "adept adeptly", "complex complexity complexities", "proven", "expert expertly expert-level",
         "expertise", "proficient proficiency proficiently", "robust robustly robustness",
         "sophisticated", "seasoned", "seamless seamlessly", "cutting-edge",
         "state-of-the-art", "world-class", "best-in-class", "exceptional exceptionally",
@@ -54,18 +54,37 @@ INFLATING_FAMILIES = {
     )
     for word in group.split()
 }
+# "cutting edge" is "cutting-edge".
+INFLATING_PHRASE_RE = re.compile(
+    r"\b(?:" + "|".join(key.replace("-", "[- ]") for key in INFLATING_FAMILIES if "-" in key)
+    + r")\b", re.IGNORECASE)
+
+
+def inflating_words(text: str) -> dict[str, str]:
+    """The inflating words of a text, each with its family."""
+    words = sorted(terms(text)) + [m.lower() for m in INFLATING_PHRASE_RE.findall(text)]
+    families = {w: INFLATING_FAMILIES.get(canonical(w.replace(" ", "-"))) for w in words}
+    return {word: family for word, family in families.items() if family}
+
+
+def past_tense(verb: str) -> str:
+    if verb.endswith("e"):
+        return verb + "d"
+    return verb[:-1] + "ied" if verb.endswith("fy") or verb.endswith("ry") else verb + "ed"
+
 
 # Verbs for an ordinary activity: rewording with one may suggest a different kind of
 # work, but not a bigger part in it. Only these can be confirmed, so when in doubt a
-# word stays off the list.
-ORDINARY_VERBS = frozenset(canonical(w) for w in (
+# word stays off the list. canonical() may give the two forms of a verb different keys.
+ORDINARY_VERBS = frozenset(canonical(form) for w in (
     "analyze analyse present explain document demonstrate summarize investigate test check "
     "validate verify compare calculate measure track monitor report research collect gather "
     "clean prepare compile organize record query debug troubleshoot diagnose install "
     "configure integrate update edit draft write visualize chart plot interview answer "
     "respond discuss communicate share show describe identify examine evaluate assess "
     "resolve fix migrate convert extract load connect deploy translate map survey schedule "
-    "conduct perform refactor interpret inspect".split())) - STRONG_ACTIONS - SCOPE_KEYS
+    "conduct perform refactor interpret inspect".split()) for form in (w, past_tense(w))
+) - STRONG_ACTIONS - SCOPE_KEYS
 # Those whose base form is often a noun: "contributed to research" has no verb "research".
 NOUN_FORMS = frozenset(
     "document test check report research record query draft chart plot interview answer "
@@ -106,7 +125,12 @@ def used_as_verb(key: str, sentence: str) -> bool:
 
 # --- Flags -------------------------------------------------------------------------
 
-TOOK_PART_RE = re.compile(r"\b(?:took|taken|take|taking) part\b", re.IGNORECASE)
+# A minor part that is not worded with one of WEAK_ACTIONS.
+MINOR_PART_RE = re.compile(
+    r"\b(?:(?:took|taken|take|taking|played a) part|involved (?:in|with)|involvement in|"
+    r"(?:part|member) of (?:a|the)\b[\w ]{0,30}\bteam)\b", re.IGNORECASE)
+# "2021 - Present" says nothing about presenting.
+PRESENT_DATE_RE = re.compile(r"((?:[-–—]|\bto|\buntil)\s*)present\b", re.IGNORECASE)
 
 
 def source_verbs(text: str) -> set[str]:
@@ -121,7 +145,7 @@ def source_verbs(text: str) -> set[str]:
 
 
 def describes_minor_part(text: str) -> bool:
-    return bool(source_verbs(text) & WEAK_ACTIONS or TOOK_PART_RE.search(text))
+    return bool(source_verbs(text) & WEAK_ACTIONS or MINOR_PART_RE.search(text))
 
 
 def flag(kind: str, word: str, check: str, confirmable: bool = False) -> dict:
@@ -157,27 +181,23 @@ class Sources:
     def __init__(self, job_description: str, resume_text: str, evidence: list[dict],
                  accepted: dict[str, set[str]] | None):
         self.job_description = job_description
-        self.resume_text = resume_text
+        self.resume_text = PRESENT_DATE_RE.sub(r"\1", resume_text)
         self.by_id = {item["id"]: item for item in evidence}
         self.accepted = accepted or {}
         self.facts = source_facts(resume_text, evidence)
-        text = all_source_text(resume_text, self.by_id)
-        self.inflating = {INFLATING_FAMILIES[key] for key in key_set(text, terms(text))
-                          if key in INFLATING_FAMILIES}
+        self.inflating = set(inflating_words(all_source_text(resume_text, self.by_id)).values())
 
     def check_sentence(self, text: str, claim: str, cited_ids: list[int], **options) -> dict:
         """The source fact and flags of one sentence. claim is the part of it that says
         something about the user."""
-        claim = FILLER_RE.sub(" ", claim)
+        claim = NO_CLAIM_RE.sub(" ", claim)
         source = closest_fact(claim, self.facts, cited_ids)
         found = check_claim(claim, cited_ids, self.job_description, self.resume_text,
                             self.by_id, **options)
-        wanted = specific_keys(claim)
-        own_texts = [source.text] if source else []
-        own_texts += [t for t in (evidence_source_text(self.by_id[i])
-                                  for i in cited_ids if i in self.by_id)
-                      if len(wanted & specific_keys(t)) >= 2]
-        own_texts += filter(None, [best_resume_line(claim, self.resume_text)])
+        cited_texts = [evidence_source_text(self.by_id[i]) for i in cited_ids if i in self.by_id]
+        own_texts = own_sources(claim, cited_texts, self.resume_text)
+        if source:
+            own_texts.append(source.text)
         minor_part = any(describes_minor_part(t) for t in own_texts)
         outcome_keys = {canonical(w) for m in OUTCOME_RE.finditer(claim)
                         for w in terms(m.group())}
@@ -186,12 +206,11 @@ class Sources:
             for word in found[check]:
                 flags.setdefault(canonical(word), word_flag(
                     word, check, claim, outcome_keys, source, minor_part))
-        for word in sorted(terms(claim)):
-            family = INFLATING_FAMILIES.get(canonical(word))
-            if family and family not in self.inflating:
+        for word, family in inflating_words(claim).items():
+            if family not in self.inflating:
                 flags.setdefault(canonical(word),
                                  flag("inflating_word", word, "unsupported_job_terms"))
-        # Words confirmed today clear only what may be confirmed.
+        # Words confirmed in the app clear only what may be confirmed.
         confirmed = [f for key, f in flags.items()
                      if f["confirmable"] and key in self.accepted.get(f["check"], ())]
         return {"text": text, "source": source.as_dict() if source else None,

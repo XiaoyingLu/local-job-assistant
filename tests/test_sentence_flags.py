@@ -1,11 +1,11 @@
-"""Jobs of the new roles are checked by sentence, through the HTTP API with Ollama faked."""
+"""Solutions engineer and data analyst jobs are checked by sentence, through the HTTP API with Ollama faked."""
 import json
 import pytest
 from fastapi.testclient import TestClient
 from backend.app import config, services
 from backend.app.main import app
 
-NEW_ROLES = ["solutions_engineer", "data_analyst"]
+SENTENCE_KINDS = ["solutions_engineer", "data_analyst"]
 RESUME = """Robin Vale
 Software Engineer, Fabrikam (2021 - Present)
 - Wrote SQL queries to check inventory records after each nightly import.
@@ -74,7 +74,7 @@ def flags(sentence):
     return {f["word"]: (f["kind"], f["confirmable"]) for f in sentence["flags"]}
 
 
-@pytest.mark.parametrize("kind", NEW_ROLES)
+@pytest.mark.parametrize("kind", SENTENCE_KINDS)
 def test_only_the_sentence_with_the_problem_is_flagged(api, kind):
     draft = api.resume_draft(
         "Wrote SQL queries to check inventory records. Built Tableau reports.", kind=kind)
@@ -169,7 +169,7 @@ def test_edited_text_is_rechecked_by_sentence(api):
         {}, {"tableau": ("unsupported_term", False)}]
 
 
-def test_filler_words_are_never_flagged(api):
+def test_words_that_claim_nothing_are_never_flagged(api):
     # The posting uses all four words and no source does.
     text = "Also wrote SQL queries at night, where such records were checked."
     assert api.sentence(text)["flags"] == []
@@ -245,3 +245,47 @@ def test_changing_a_job_to_software_engineer_drops_the_sentence_flags(api):
     job_id = api.job("software_engineer")
     draft = api.client.post(f"/jobs/{job_id}/recheck", json={"draft": draft}).json()
     assert "sentences" not in draft["suggested_bullets"][0] and "summary_sentences" not in draft
+
+
+@pytest.mark.parametrize("verb", ["Documented", "Verified", "Queried", "Identified", "Discussed"])
+def test_past_tense_of_an_ordinary_verb_is_confirmable(api, verb):
+    sentence = api.sentence(f"{verb} inventory records after each nightly import.",
+                            description=f"{verb} many different things every single day.")
+    assert flags(sentence) == {verb.lower(): ("borderline_rewording", True)}
+
+
+@pytest.mark.parametrize("source", [
+    "Was involved in evaluating chatbot answers.",
+    "Part of the team that rated chatbot answers.",
+    "Took part in rating chatbot answers.",
+])
+def test_a_verb_for_a_minor_part_is_not_confirmable_however_it_is_worded(api, source):
+    api.client.post("/experience", json={**RECORD, "content": source})
+    assert flags(api.sentence("Analyzed chatbot answers.")) == {"analyzed": ("scope_verb", False)}
+
+
+@pytest.mark.parametrize("header, employer", [
+    ("Software Engineer\nFabrikam\n2021 - Present", "Fabrikam"),
+    ("Fabrikam, Software Engineer, Jan 2021 - Present", "Fabrikam"),
+    ("QA Tester at Fabrikam, 2018 - 2021", "Fabrikam"),
+    # The title is not recognised, so either part could be the employer.
+    ("Data Wrangler, Fabrikam, 2021 - Present", ""),
+    ("Customer Success, Fabrikam (2021 - Present)", ""),
+])
+def test_employer_is_read_from_the_job_header_or_left_empty(api, header, employer):
+    resume = f"Robin Vale\n{header}\n- Wrote SQL queries to check inventory records."
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    assert api.sentence("Wrote SQL queries to check inventory records.")[
+        "source"]["employer"] == employer
+
+
+def test_present_in_a_date_does_not_support_presented(api):
+    letter = api.letter("I presented inventory records from the nightly import.")
+    assert flags(letter["paragraphs"][0]["sentences"][0]) == {
+        "presented": ("borderline_rewording", True)}
+
+
+@pytest.mark.parametrize("word", ["cutting edge", "world class", "expert-level"])
+def test_inflating_words_are_flagged_however_they_are_hyphenated(api, word):
+    assert flags(api.sentence(f"Wrote {word} SQL queries to check inventory records.")) == {
+        word: ("inflating_word", False)}

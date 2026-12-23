@@ -1009,8 +1009,6 @@ with letter_tab:
             else:
                 for message in messages:
                     st.warning(message)
-            if "sentences" not in item and (
-                    messages or (item.get("validation") or {}).get("accepted_terms")):
                 confirm_words(
                     item.get("validation") or {}, f"letter_{version}_{index}",
                     lambda: recheck_letter(letter_job_id, letter, version),

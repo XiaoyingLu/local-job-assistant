@@ -410,6 +410,13 @@ def source_actions(text: str) -> set[str]:
              if looks_like_action(w, present=False)}
     return keys
 
+def own_sources(sentence: str, cited_texts: list[str], resume_text: str) -> list[str]:
+    """A sentence's own sources: the cited records that share at least two specific words
+    with it, and the resume line it most likely rewrites."""
+    wanted = specific_keys(sentence)
+    line = best_resume_line(sentence, resume_text)
+    return [t for t in cited_texts if len(wanted & specific_keys(t)) >= 2] + ([line] if line else [])
+
 def unsupported_actions(text: str, cited_texts: list[str], resume_text: str,
                         all_sources: str,
                         ignore_keys: frozenset[str] | set[str] = frozenset()) -> list[str]:
@@ -431,10 +438,7 @@ def unsupported_actions(text: str, cited_texts: list[str], resume_text: str,
         verbs = action_verbs(sentence)
         if not verbs:
             continue
-        wanted = specific_keys(sentence)
-        line = best_resume_line(sentence, resume_text)
-        own = [t for t in cited_texts if len(wanted & specific_keys(t)) >= 2]
-        own_text = " ".join(own + ([line] if line else []))
+        own_text = " ".join(own_sources(sentence, cited_texts, resume_text))
         own_keys = source_actions(own_text)
         minor_part = bool({canonical(w) for w in own_keys} & WEAK_ACTIONS)
         if not own_text:

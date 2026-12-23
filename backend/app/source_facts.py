@@ -32,17 +32,22 @@ TITLE_RE = re.compile(
     r"\b(?:engineer|engineering|developer|analyst|consultant|manager|intern|internship|co-op|"
     r"architect|scientist|designer|administrator|specialist|technician|assistant|associate|"
     r"director|lead|representative|coordinator|tutor|teacher|programmer|officer|advisor|"
-    r"team|department|division|full[- ]time|part[- ]time|contract|remote|hybrid)\b", re.IGNORECASE)
+    r"tester|trainer|recruiter)\b", re.IGNORECASE)
+# Parts of a job header that are neither a title nor an employer.
+DETAIL_RE = re.compile(
+    r"\b(?:team|department|division|full[- ]time|part[- ]time|contract|remote|hybrid)\b",
+    re.IGNORECASE)
 PLACE_RE = re.compile(r"\b[A-Z][\w.' ]*, ?[A-Z]{2}\b(?:, ?[A-Z][A-Za-z ]+)?")
 DATE_RE = re.compile(
-    r"\b(?:19|20)\d{2}\b|\b(?:present|current|now)\b|"
-    r"^\W*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\W*$", re.IGNORECASE)
+    r"(?:\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? )?\b(?:19|20)\d{2}\b|"
+    r"\b(?:present|current|now)\b", re.IGNORECASE)
 
 
 def employer_in(lines: list[str], known: list[str]) -> str:
     """The employer named in a job's header lines: a known one, or the first part that
     is not a title, place or date, looking at the line with the dates first. Empty when
-    unsure, since a wrong name misleads."""
+    no title is recognised, since the first part may then be the title: a wrong name
+    misleads."""
     dated = [line for line in lines if YEAR_RE.search(line)]
     if not dated:
         return ""
@@ -50,11 +55,13 @@ def employer_in(lines: list[str], known: list[str]) -> str:
     for name in sorted(known, key=len, reverse=True):
         if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.IGNORECASE):
             return name
-    text = "\n".join(dated + lines)
-    for part in re.split(r"[\n|,()•·\t]|\s[–—-]\s|\s{2,}|\sat\s", PLACE_RE.sub("|", text)):
+    if not TITLE_RE.search(text):
+        return ""
+    text = DATE_RE.sub("|", PLACE_RE.sub("|", "\n".join(dated + lines)))
+    for part in re.split(r"[\n|,()•·\t]|\s[–—-]\s|\s{2,}|\sat\s", text):
         part = part.strip(" -–—:")
-        if part and len(part.split()) <= 5 and not DATE_RE.search(part) \
-                and not TITLE_RE.search(part):
+        if (re.search(r"\w", part) and len(part.split()) <= 5
+                and not TITLE_RE.search(part) and not DETAIL_RE.search(part)):
             return part
     return ""
 
