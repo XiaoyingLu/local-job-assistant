@@ -76,6 +76,14 @@ _Avoid_: False negative
 A flagged sentence that contains no unsupported claim and no borderline rewording. Counted per sentence, however many words in it are flagged.
 _Avoid_: Noise, false positive
 
+**Test draft**:
+A labelled draft that has not been used to tune the evidence checks. It becomes a tuning draft once a fix is based on it.
+_Avoid_: Unseen case, holdout
+
+**Planted error**:
+An unsupported claim added to a draft on purpose to test the evidence checks. It is never counted among the claims a model made by itself.
+_Avoid_: Synthetic error, injected claim
+
 **Trust bar**:
 The limits on missed claims and false flags that the evidence checks must meet, on labelled drafts not used to tune them.
 _Avoid_: Accuracy target, quality gate
