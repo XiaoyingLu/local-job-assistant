@@ -45,7 +45,7 @@ A rewording where the work is the same but the new word suggests a different kin
 _Avoid_: Soft flag
 
 **Confirmation**:
-The user's statement that one word is accurate for one source fact, or that one whole sentence of a draft is accurate. It does not extend to other facts or sentences, and lapses when that source or sentence is edited.
+The user's statement that one word is accurate for one source fact, or that one whole sentence of a draft is accurate. It does not extend to other facts or sentences, and lapses when that source or sentence is edited. Only a borderline rewording, or a flagged sentence for which no word is given, can be confirmed; an unsupported claim is fixed instead.
 _Avoid_: Accepted term, whitelist
 
 **Headline focus**:
