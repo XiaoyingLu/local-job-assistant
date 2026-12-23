@@ -233,15 +233,18 @@ def recheck_draft(job_id, draft, version):
     st.rerun()
 
 
-def save_kind(job_id, key):
-    """Save the kind of role just picked in the widget with this key."""
+def save_kind(job_id, key, current):
+    """Save the kind of role just picked in the widget with this key. If that fails, the
+    widget goes back to the current kind, so it never shows one that is not saved."""
     try:
         response = requests.patch(
             f"{API}/jobs/{job_id}", json={"kind_of_role": st.session_state[key]}, timeout=20)
-        if not response.ok:
-            show_error(response)
+        if response.ok:
+            return
+        show_error(response)
     except requests.RequestException as exc:
         st.error(str(exc))
+    st.session_state[key] = current
 
 
 def kind_picker(job, place):
@@ -253,7 +256,7 @@ def kind_picker(job, place):
     st.selectbox(
         "Kind of role", kinds, index=kinds.index(current) if current in kinds else None,
         format_func=KIND_LABELS.get, placeholder="Choose the kind of role", key=key,
-        on_change=save_kind, args=(job["id"], key),
+        on_change=save_kind, args=(job["id"], key, current),
     )
 
 

@@ -28,14 +28,14 @@ ORIGINAL = RuleSet(
 
 RULE_SETS = {rules.name: rules for rules in (ORIGINAL,)}
 
-# The name of the set each kind of role uses.
+# The set each kind of role uses.
 KIND_RULES = {
-    "solutions_engineer": "original",
-    "data_analyst": "original",
-    "software_engineer": "original",
-    "other": "original",
+    "solutions_engineer": ORIGINAL,
+    "data_analyst": ORIGINAL,
+    "software_engineer": ORIGINAL,
+    "other": ORIGINAL,
 }
 
 
 def rules_for(kind_of_role: str) -> RuleSet:
-    return RULE_SETS[KIND_RULES[kind_of_role]]
+    return KIND_RULES[kind_of_role]
