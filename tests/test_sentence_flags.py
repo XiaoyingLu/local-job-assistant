@@ -1,0 +1,247 @@
+"""Jobs of the new roles are checked by sentence, through the HTTP API with Ollama faked."""
+import json
+import pytest
+from fastapi.testclient import TestClient
+from backend.app import config, services
+from backend.app.main import app
+
+NEW_ROLES = ["solutions_engineer", "data_analyst"]
+RESUME = """Robin Vale
+Software Engineer, Fabrikam (2021 - Present)
+- Wrote SQL queries to check inventory records after each nightly import.
+- Assisted with the migration of billing services to Docker.
+- Reduced invoice page load time from 6 seconds to 2 seconds by caching responses.
+Support Technician, Litware (2018 - 2021)
+- Answered printer tickets from 30 branch offices.
+SKILLS
+Python, SQL, Docker"""
+POSTING = ("Analyze inventory records with SQL and Tableau. Lead technical discovery, present "
+           "findings where needed, migrated billing services, and also improve accuracy at "
+           "scale, such as A/B testing.")
+RECORD = {"category": "Demo", "company": "Northwind", "project": "Returns screen",
+          "role": "Volunteer", "content": "Showed warehouse supervisors the returns screen.",
+          "skills": [], "verified": True}
+
+
+class Api:
+    """The app with a resume and one verified record; drafts come from a fake model."""
+
+    def __init__(self, client, monkeypatch):
+        self.client = client
+        self.monkeypatch = monkeypatch
+        client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})
+        self.record_id = client.post("/experience", json=RECORD).json()["id"]
+
+    def job(self, kind="data_analyst", description=POSTING):
+        return self.client.post("/jobs", json={
+            "title": "Data Analyst", "company": "Contoso", "description": description,
+            "kind_of_role": kind}).json()["id"]
+
+    def model_writes(self, output):
+        self.monkeypatch.setattr(
+            services, "generate", lambda prompt, json_mode=False, model=None: json.dumps(output))
+
+    def resume_draft(self, *bullets, summary="", kind="data_analyst", ids=(), description=POSTING):
+        self.model_writes({
+            "summary": summary, "keywords_to_consider": [], "gaps": [],
+            "suggested_bullets": [{"proposed_bullet": b, "evidence_ids": list(ids)}
+                                  for b in bullets]})
+        response = self.client.post(f"/jobs/{self.job(kind, description)}/tailor")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def letter(self, *paragraphs, kind="data_analyst"):
+        self.model_writes({"paragraphs": [{"text": p, "evidence_ids": []} for p in paragraphs],
+                           "gaps": []})
+        return self.client.post(f"/jobs/{self.job(kind)}/cover-letter").json()
+
+    def sentence(self, text, **options):
+        """The one sentence of a draft with a single one-sentence bullet."""
+        [sentence] = self.resume_draft(text, **options)["suggested_bullets"][0]["sentences"]
+        return sentence
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.settings, "database_path", str(tmp_path / "t.sqlite3"))
+    monkeypatch.setattr(config.settings, "ollama_embed_model", "")
+    monkeypatch.setattr(config.settings, "letter_expand", False)
+    with TestClient(app) as client:
+        yield Api(client, monkeypatch)
+
+
+def flags(sentence):
+    return {f["word"]: (f["kind"], f["confirmable"]) for f in sentence["flags"]}
+
+
+@pytest.mark.parametrize("kind", NEW_ROLES)
+def test_only_the_sentence_with_the_problem_is_flagged(api, kind):
+    draft = api.resume_draft(
+        "Wrote SQL queries to check inventory records. Built Tableau reports.", kind=kind)
+    [bullet] = draft["suggested_bullets"]
+    clean, flagged = bullet["sentences"]
+    assert clean["text"] == "Wrote SQL queries to check inventory records."
+    assert clean["flags"] == []
+    assert flagged["text"] == "Built Tableau reports."
+    assert flags(flagged) == {"tableau": ("unsupported_term", False)}
+    assert bullet["validation"]["needs_review"] is True
+
+
+def test_a_sentence_reports_its_source_fact_and_employer(api):
+    source = api.sentence("Checked inventory records with SQL queries.")["source"]
+    assert source == {
+        "type": "resume", "record_id": None, "employer": "Fabrikam",
+        "text": "Wrote SQL queries to check inventory records after each nightly import."}
+    assert api.sentence("Answered printer tickets from branch offices.")[
+        "source"]["employer"] == "Litware"
+
+    source = api.sentence("Showed the returns screen to warehouse supervisors.")["source"]
+    assert source == {"type": "evidence", "record_id": api.record_id, "employer": "Northwind",
+                      "text": RECORD["content"]}
+
+
+def test_a_sentence_without_a_clear_match_has_no_source(api):
+    assert api.sentence("Enjoys solving puzzles.")["source"] is None
+
+
+def test_employer_is_found_when_the_resume_puts_it_on_its_own_line(api):
+    resume = """WORK EXPERIENCE
+Fabrikam
+Halifax, NS, Canada
+Consultant — Software Engineering
+Jun 2022 – Present
+Wrote SQL queries to check inventory records.
+Litware
+Halifax, NS, Canada
+Support Technician
+Jan 2020 – Aug 2020
+Answered printer tickets from branch offices.
+EDUCATION
+Sample University
+Bachelor of Science
+Sep 2014 – May 2018
+Wrote a thesis about tidal turbines."""
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    employers = [api.sentence(text)["source"]["employer"] for text in (
+        "Wrote SQL queries to check inventory records.",
+        "Answered printer tickets from branch offices.",
+        "Wrote a thesis about tidal turbines.")]
+    assert employers == ["Fabrikam", "Litware", ""]
+
+
+def test_the_summary_and_letters_are_checked_by_sentence(api):
+    draft = api.resume_draft("Wrote SQL queries.", summary=(
+        "Software Engineer who wrote SQL queries to check inventory records. "
+        "Led technical discovery."))
+    clean, flagged = draft["summary_sentences"]
+    assert clean["flags"] == [] and clean["source"]["employer"] == "Fabrikam"
+    assert flags(flagged) == {"led": ("scope_verb", False),
+                              "technical": ("unsupported_term", False),
+                              "discovery": ("unsupported_term", False)}
+    assert draft["summary_validation"]["needs_review"] is True
+
+    letter = api.letter("I am excited to apply for the Data Analyst role at Contoso.",
+                        "At Fabrikam, I wrote SQL queries to check inventory records. "
+                        "I built Tableau reports, e.g. Weekly totals.")
+    opening, work = [p["sentences"] for p in letter["paragraphs"]]
+    assert [flags(s) for s in opening] == [{}]
+    assert [flags(s) for s in work] == [{}, {"tableau": ("unsupported_term", False)}]
+    assert work[0]["source"]["employer"] == "Fabrikam"
+    assert letter["validation_summary"]["paragraphs_needing_review"] == 1
+
+
+def test_edited_text_is_rechecked_by_sentence(api):
+    draft = api.resume_draft("Built Tableau reports.", summary="Built Tableau reports.")
+    job_id = api.job()
+    draft["suggested_bullets"][0]["proposed_bullet"] = "Wrote SQL queries. Built Docker images."
+    draft["summary"] = "Wrote SQL queries."
+    draft = api.client.post(f"/jobs/{job_id}/recheck", json={"draft": draft}).json()
+    assert [s["text"] for s in draft["suggested_bullets"][0]["sentences"]] == [
+        "Wrote SQL queries.", "Built Docker images."]
+    assert [s["flags"] for s in draft["summary_sentences"]] == [[]]
+    assert draft["validation_summary"]["bullets_needing_review"] == 0
+
+    letter = api.letter("I wrote SQL queries.")
+    letter["paragraphs"][0]["text"] = "I wrote SQL queries. I built Tableau reports."
+    letter = api.client.post(f"/jobs/{job_id}/cover-letter/recheck",
+                             json={"letter": letter}).json()
+    assert [flags(s) for s in letter["paragraphs"][0]["sentences"]] == [
+        {}, {"tableau": ("unsupported_term", False)}]
+
+
+def test_filler_words_are_never_flagged(api):
+    # The posting uses all four words and no source does.
+    text = "Also wrote SQL queries at night, where such records were checked."
+    assert api.sentence(text)["flags"] == []
+    assert api.sentence(text, ids=[api.record_id])["source"]["employer"] == "Fabrikam"
+    letter = api.letter("I also wrote SQL queries at night, where such records were checked.")
+    assert letter["paragraphs"][0]["sentences"][0]["flags"] == []
+
+
+@pytest.mark.parametrize("word", ["adept", "complex", "proven"])
+def test_inflating_words_are_flagged_unless_a_source_uses_them(api, word):
+    text = f"Wrote {word} SQL queries to check inventory records."
+    assert word not in POSTING.lower()
+    assert flags(api.sentence(text)) == {word: ("inflating_word", False)}
+    assert flags(api.letter(f"I {text.lower()}")["paragraphs"][0]["sentences"][0]) == {
+        word: ("inflating_word", False)}
+
+    api.client.post("/resume/upload", files={"file": (
+        "r.txt", RESUME.replace("Wrote SQL", f"Wrote {word} SQL").encode(), "text/plain")})
+    assert api.sentence(text)["flags"] == []
+
+
+@pytest.mark.parametrize("text, word, kind, confirmable", [
+    # An ordinary verb for the same activity: the only flag that can be confirmed.
+    ("Analyzed inventory records with SQL queries.", "analyzed", "borderline_rewording", True),
+    # The same verb where the source describes a minor part, or no source is found.
+    ("Migrated billing services to Docker.", "migrated", "scope_verb", False),
+    ("Analyzed penguins.", "analyzed", "unsupported_term", False),
+    # The same word as a noun names a skill or practice.
+    ("Wrote SQL queries to check inventory records for A/B testing.", "testing",
+     "unsupported_term", False),
+    ("Led the nightly import of inventory records.", "led", "scope_verb", False),
+    ("Reduced invoice page load time from 6 seconds to 1 second.", "1", "changed_number", False),
+    ("Wrote Tableau queries to check inventory records.", "tableau", "unsupported_term", False),
+    ("Wrote SQL queries to check inventory records, improving accuracy.", "accuracy",
+     "added_outcome", False),
+    ("Wrote SQL queries to check inventory records, ensuring happiness.", "happiness",
+     "added_outcome", False),
+    # A fact from other work.
+    ("Wrote SQL queries to check inventory records from printer tickets.", "printer",
+     "other_source", False),
+])
+def test_only_an_ordinary_verb_for_the_same_activity_is_confirmable(
+        api, text, word, kind, confirmable):
+    assert flags(api.sentence(text))[word] == (kind, confirmable)
+
+
+def test_an_unknown_record_reference_is_not_confirmable(api):
+    sentence = api.sentence("Wrote SQL queries to check inventory records.", ids=[999])
+    assert flags(sentence) == {"E999": ("invalid_reference", False)}
+
+
+def test_confirmed_words_clear_only_confirmable_flags(api):
+    for word in ("analyzed", "led"):
+        for check in ("unsupported_job_terms", "unsupported_actions"):
+            api.client.post("/accepted-terms", json={"words": [word], "kind": check})
+    sentence = api.sentence("Analyzed inventory records with SQL queries.")
+    assert sentence["flags"] == [] and sentence["confirmed_words"] == ["analyzed"]
+    assert flags(api.sentence("Led the nightly import of inventory records."))["led"] == (
+        "scope_verb", False)
+
+
+@pytest.mark.parametrize("kind", ["software_engineer", "other"])
+def test_other_jobs_keep_todays_checks(api, kind):
+    draft = api.resume_draft("Wrote complex SQL queries at Fabrikam. Built Tableau reports.",
+                             summary="Wrote SQL queries.", kind=kind)
+    [bullet] = draft["suggested_bullets"]
+    assert "sentences" not in bullet and "summary_sentences" not in draft
+    assert bullet["validation"]["unsupported_job_terms"] == ["at", "tableau"]
+
+
+def test_changing_a_job_to_software_engineer_drops_the_sentence_flags(api):
+    draft = api.resume_draft("Built Tableau reports.", summary="Wrote SQL queries.")
+    job_id = api.job("software_engineer")
+    draft = api.client.post(f"/jobs/{job_id}/recheck", json={"draft": draft}).json()
+    assert "sentences" not in draft["suggested_bullets"][0] and "summary_sentences" not in draft
