@@ -153,7 +153,7 @@ def describes_minor_part(text: str) -> bool:
 
 
 def flag(kind: str, word: str, check: str, confirmable: bool = False) -> dict:
-    """check is the check in services.py that raised the flag; today's confirmed words
+    """check is the check in services.py, or the rule here, that raised the flag; today's confirmed words
     are stored under it."""
     return {"kind": kind, "word": word, "confirmable": confirmable, "check": check}
 
@@ -193,8 +193,8 @@ def dropped_qualifier(sentence: str, matches: list[SourceFact]) -> list[dict]:
 
 
 def wrong_employer(sentence: str, matches: list[SourceFact], named: set[str]) -> list[dict]:
-    """A flag when the work a sentence restates belongs to none of the employers its
-    paragraph names. The word is the employer named, source_employer the right one."""
+    """A flag when the work a sentence restates does not belong to the employer
+    its paragraph last named. The word is the employer named, source_employer the right one."""
     if not matches or not named or stated_labels(sentence):
         return []
     if any(not fact.employer or same_employer(fact.employer, name)
@@ -219,7 +219,7 @@ class Sources:
     def check_sentence(self, text: str, claim: str, cited_ids: list[int],
                        named: set[str] = frozenset(), **options) -> dict:
         """The source fact and flags of one sentence. claim is the part of it that says
-        something about the user, named the employers its letter paragraph names."""
+        something about the user, named the employers its letter paragraph last named."""
         claim = NO_CLAIM_RE.sub(" ", claim)
         source = closest_fact(claim, self.facts, cited_ids)
         found = check_claim(claim, cited_ids, self.job_description, self.resume_text,

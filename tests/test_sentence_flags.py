@@ -349,6 +349,7 @@ def test_study_volunteering_and_hobby_records_need_their_label(
 @pytest.mark.parametrize("record", [
     {"role": "Volunteer Coordinator", "content": "Scheduled weekend shifts for forty volunteers."},
     {"role": "Student Support Officer", "content": "Scheduled weekend shifts for exam helpers."},
+    {"role": "Developer", "content": "Built the student course registration database."},
     {"role": "Trainer", "content": "Wrote weekend training course handouts for new drivers."},
 ])
 def test_paid_work_with_students_or_volunteers_needs_no_label(api, record):
@@ -470,3 +471,23 @@ def test_confirmed_words_do_not_clear_the_rules(api):
                         "At Litware, I wrote SQL queries to check inventory records.")
     assert [f["kind"] for p in letter["paragraphs"] for f in rule_flags(p["sentences"][0])] == [
         "dropped_qualifier", "wrong_employer"]
+
+
+@pytest.mark.parametrize("heading", ["HOBBIES", "Hobbies", "Volunteer Experience", "Academic Projects"])
+def test_a_resume_section_heading_labels_its_lines(api, heading):
+    resume = RESUME + f"\n{heading}\n- Counted bike trips per station in PySpark."
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    assert len(rule_flags(api.sentence("Counted bike trips per station in PySpark."))) == 1
+
+
+def test_an_employer_in_capitals_on_the_resume_is_recognised(api):
+    resume = RESUME.replace("Fabrikam", "FABRIKAM")
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    letter = api.letter("At Fabrikam, I answered printer tickets from branch offices.")
+    assert employer_flags(letter["paragraphs"][0]) == [["Litware"]]
+
+
+def test_mentioning_a_degree_does_not_make_work_coursework(api):
+    letter = api.letter("At Litware, building on my degree, I wrote SQL queries to check "
+                        "inventory records.")
+    assert employer_flags(letter["paragraphs"][0]) == [["Fabrikam"]]

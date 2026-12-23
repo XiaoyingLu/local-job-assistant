@@ -24,10 +24,10 @@ class SourceFact:
 STATED_LABELS = {
     "coursework": re.compile(
         r"\bcoursework\b|\bcourse (?:project|assignment)|"
-        r"\b(?:university|college|degree|student|academic|class|capstone|thesis|final[- ]year) "
+        r"\bstudent project|\b(?:university|college|degree|academic|class|capstone|thesis|final[- ]year) "
         r"(?:course|class|project|assignment)|"
         r"\b(?:in|during|as part of) (?:a|an|my) (?:[\w-]+ ){0,3}(?:course|class|degree|thesis)\b|"
-        r"\bmy (?:[\w-]+ )?(?:degree|studies|thesis|dissertation)\b|"
+        r"\b(?:for|in|during|of) my (?:[\w-]+ )?(?:degree|studies|thesis|dissertation)\b|"
         r"\bas an? (?:[\w-]+ )?student\b|\bwhile studying\b|\bat (?:university|college)\b",
         re.IGNORECASE),
     "volunteering": re.compile(
@@ -35,7 +35,7 @@ STATED_LABELS = {
         r"\bvolunteer(?:ed|ing)\b|\bvolunteer (?:work|role|project|position|basis)|"
         r"\bunpaid\b|\bpro bono\b", re.IGNORECASE),
     "hobby": re.compile(
-        r"\bhobby|\b(?:personal|side|home) projects?\b|\b(?:spare|free)[- ]time\b|\bfor fun\b",
+        r"\bhobb(?:y|ies)\b|\bhobbyist\b|\b(?:personal|side|home) projects?\b|\b(?:spare|free)[- ]time\b|\bfor fun\b",
         re.IGNORECASE),
 }
 # The same said by the whole of a record's category or role.
@@ -59,9 +59,9 @@ def record_labels(item: dict) -> frozenset[str]:
 
 # Resume sections whose lines belong to no employer, when not written in capitals.
 SECTION_RE = re.compile(
-    r"^(?:(?:technical |professional |side |personal |work )?"
+    r"^(?:(?:technical |professional |side |personal |work |volunteer |academic |relevant )?"
     r"(?:summary|profile|skills|education|projects|certifications|certificates|languages|"
-    r"interests|awards|publications|coursework|volunteering|experience|employment))\s*(?::|$)",
+    r"interests|hobbies|awards|publications|coursework|volunteering|experience|employment))\s*(?::|$)",
     re.IGNORECASE)
 # Sections where a line with a year names a school, project or certificate.
 NO_EMPLOYER_RE = re.compile(
@@ -189,7 +189,9 @@ def same_employer(a: str, b: str) -> bool:
 
 
 def employers_named(sentence: str, facts: list[SourceFact]) -> set[str]:
-    """The employers of the sources that a sentence names, in the case the source uses,
-    since a name such as "Target" may also be a word."""
+    """The employers of the sources that a sentence names. A name must start with a capital,
+    since one such as "Target" may also be a word."""
     names = {LEGAL_FORM_RE.sub("", fact.employer) for fact in facts if fact.employer}
-    return {name for name in names if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", sentence)}
+    return {name for name in names
+            for found in re.findall(rf"(?<!\w){re.escape(name)}(?!\w)", sentence, re.IGNORECASE)
+            if not found[0].islower() or name[0].islower()}
