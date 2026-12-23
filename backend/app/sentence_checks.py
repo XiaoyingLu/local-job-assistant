@@ -7,6 +7,7 @@ qualifier and, in letters, a wrong employer. The backend decides whether a flag 
 """
 import re
 from backend.app import services
+from backend.app.confirmations import Confirmations
 from backend.app.matching import SCOPE_KEYS, canonical
 from backend.app.services import (
     FLAG_KINDS, LETTER_KEYS, NEUTRAL_ACTIONS, OUTCOME_RE, STRONG_ACTIONS,
@@ -153,8 +154,7 @@ def describes_minor_part(text: str) -> bool:
 
 
 def flag(kind: str, word: str, check: str, confirmable: bool = False) -> dict:
-    """check is the check in services.py, or the rule here, that raised the flag; today's confirmed words
-    are stored under it."""
+    """check is the check in services.py, or the rule here, that raised the flag."""
     return {"kind": kind, "word": word, "confirmable": confirmable, "check": check}
 
 
@@ -210,11 +210,11 @@ class Sources:
     """The sources and posting that the sentences of one draft are checked against."""
 
     def __init__(self, job_description: str, resume_text: str, evidence: list[dict],
-                 accepted: dict[str, set[str]] | None):
+                 confirmed: Confirmations | None):
         self.job_description = job_description
         self.resume_text = PRESENT_DATE_RE.sub(r"\1", resume_text)
         self.by_id = {item["id"]: item for item in evidence}
-        self.accepted = accepted or {}
+        self.confirmed = confirmed or Confirmations()
         self.facts = source_facts(resume_text, evidence)
         self.inflating = set(inflating_words(all_source_text(resume_text, self.by_id)).values())
 
@@ -242,9 +242,13 @@ class Sources:
             if family not in self.inflating:
                 flags.setdefault(canonical(word),
                                  flag("inflating_word", word, "unsupported_job_terms"))
-        # Words confirmed in the app clear only what may be confirmed.
+        # A confirmation clears only what may be confirmed.
         confirmed = [f for key, f in flags.items()
-                     if f["confirmable"] and key in self.accepted.get(f["check"], ())]
+                     if f["confirmable"] and self.confirmed.accept(key, source)]
+        for key, f in flags.items():
+            earlier = self.confirmed.earlier(key, source, self.facts, f["confirmable"])
+            if earlier and f not in confirmed:
+                f["earlier_confirmation"] = earlier
         matches = clear_matches(claim, self.facts)
         rules = dropped_qualifier(text, matches) + wrong_employer(text, matches, named)
         return {"text": text, "source": source.as_dict() if source else None,
@@ -282,10 +286,10 @@ class Sources:
 # --- Drafts ------------------------------------------------------------------------
 
 def validate_draft(draft: dict, job_description: str, resume_text: str, evidence: list[dict],
-                   accepted: dict[str, set[str]] | None = None) -> dict:
+                   confirmed: Confirmations | None = None) -> dict:
     """As services.validate_draft, with sentences on each bullet and summary_sentences."""
     draft = services.validate_draft(draft, job_description, resume_text, evidence)
-    sources = Sources(job_description, resume_text, evidence, accepted)
+    sources = Sources(job_description, resume_text, evidence, confirmed)
     for bullet in draft["suggested_bullets"]:
         bullet["sentences"], bullet["validation"] = sources.check_passage(
             bullet["proposed_bullet"], bullet["evidence_ids"])
@@ -299,11 +303,11 @@ def validate_draft(draft: dict, job_description: str, resume_text: str, evidence
 
 def validate_letter(letter: dict, job_description: str, job_title: str, company: str,
                     resume_text: str, evidence: list[dict],
-                    accepted: dict[str, set[str]] | None = None) -> dict:
+                    confirmed: Confirmations | None = None) -> dict:
     """As services.validate_letter, with sentences on each paragraph."""
     letter = services.validate_letter(letter, job_description, job_title, company,
                                       resume_text, evidence)
-    sources = Sources(job_description, resume_text, evidence, accepted)
+    sources = Sources(job_description, resume_text, evidence, confirmed)
     for paragraph in letter["paragraphs"]:
         paragraph["sentences"], paragraph["validation"] = sources.check_passage(
             paragraph["text"], paragraph["evidence_ids"],
@@ -317,24 +321,24 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
 # Today's prompts, with their output checked by sentence.
 
 def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
-                  accepted: dict[str, set[str]] | None = None) -> dict:
+                  confirmed: Confirmations | None = None) -> dict:
     draft = services.tailor_resume(job_description, resume_text, evidence)
-    return validate_draft(draft, job_description, resume_text, evidence, accepted)
+    return validate_draft(draft, job_description, resume_text, evidence, confirmed)
 
 
 def write_cover_letter(job_description: str, job_title: str, company: str, resume_text: str,
-                       evidence: list[dict], accepted: dict[str, set[str]] | None = None,
+                       evidence: list[dict], confirmed: Confirmations | None = None,
                        expand: bool | None = None) -> dict:
     letter = services.write_cover_letter(job_description, job_title, company, resume_text,
                                          evidence, expand=expand)
     return validate_letter(letter, job_description, job_title, company, resume_text,
-                           evidence, accepted)
+                           evidence, confirmed)
 
 
 def expand_cover_letter(letter: dict, job_description: str, job_title: str, company: str,
                         resume_text: str, evidence: list[dict],
-                        accepted: dict[str, set[str]] | None = None) -> dict:
+                        confirmed: Confirmations | None = None) -> dict:
     letter = services.expand_cover_letter(letter, job_description, job_title, company,
                                           resume_text, evidence)
     return validate_letter(letter, job_description, job_title, company, resume_text,
-                           evidence, accepted)
+                           evidence, confirmed)

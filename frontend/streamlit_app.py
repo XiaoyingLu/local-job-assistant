@@ -84,7 +84,8 @@ def confirm_words(validation, key, on_confirm):
             list(range(len(acceptable))),
             format_func=lambda i, a=acceptable: f"{a[i][0]} ({FLAG_LABELS[a[i][1]]})",
             key=f"accept_{key}",
-            help="Confirmed words are not flagged again in any draft or letter. "
+            help="Confirmed words are not flagged again in any draft or letter for a "
+                 "software engineer or other job. "
                  "Manage them in the Experience library tab.",
         )
         if st.button("Confirm and re-check", key=f"accept_btn_{key}", disabled=not chosen):
@@ -112,10 +113,38 @@ SENTENCE_FLAG_LABELS = {
 }
 
 
-def show_sentences(sentences, key, on_confirm):
+def flag_text(flag):
+    """One flag of a sentence, and why a word confirmed before is flagged again."""
+    text = f"• {flag['word']}: "
+    text += SENTENCE_FLAG_LABELS.get(flag["kind"], flag["kind"]).format(**flag)
+    earlier = flag.get("earlier_confirmation") or {}
+    if earlier.get("reason") == "source_changed":
+        text += ("\n  You confirmed this word, but the source has changed since. It was: "
+                 f"{earlier['source_text']}")
+    elif earlier.get("reason") == "confirmed_everywhere":
+        text += "\n  You confirmed this word before, for all your work rather than this source."
+    return text
+
+
+def confirm_for_source(job_id, output, sentence, word, on_confirm):
+    """Confirm a word for the source of its sentence, then re-check. output is the draft or
+    letter as it was last checked: {"draft": ...} or {"letter": ...}."""
+    try:
+        response = requests.post(f"{API}/jobs/{job_id}/confirmations", timeout=60, json={
+            **output, "sentence": sentence["text"], "word": word, "source": sentence["source"]})
+    except requests.RequestException as exc:
+        st.error(str(exc))
+        return
+    if response.ok:
+        on_confirm()
+    else:
+        show_error(response)
+
+
+def show_sentences(sentences, key, job_id, output, on_confirm):
     """List the flagged sentences of a passage with their flags and source, and the source
     of the others. Used for the kinds of role whose drafts are checked by sentence."""
-    for sentence in sentences:
+    for number, sentence in enumerate(sentences):
         source = sentence.get("source")
         origin = "no clear match in your sources"
         if source:
@@ -125,18 +154,19 @@ def show_sentences(sentences, key, on_confirm):
         if sentence["flags"]:
             st.warning(f"“{sentence['text']}”")
             # Plain text, so that symbols in a draft are not read as formatting.
-            st.text("\n".join(
-                f"• {flag['word']}: {SENTENCE_FLAG_LABELS.get(flag['kind'], flag['kind']).format(**flag)}"
-                for flag in sentence["flags"]) + f"\nClosest source: {origin}")
+            st.text("\n".join(map(flag_text, sentence["flags"])) + f"\nClosest source: {origin}")
+            for flag in sentence["flags"]:
+                if flag["confirmable"] and st.button(
+                        f"Confirm “{flag['word']}” for this source and re-check",
+                        key=f"confirm_{key}_{number}_{flag['word']}",
+                        help="Accepted whenever a draft rewrites this source, until you edit "
+                             "the source. Manage confirmations in the Experience library tab."):
+                    confirm_for_source(job_id, output, sentence, flag["word"], on_confirm)
         else:
             st.text(f"✓ “{sentence['text']}”\nClosest source: {origin}")
-    confirmable = {}
-    for sentence in sentences:
-        for flag in sentence["flags"]:
-            if flag["confirmable"]:
-                confirmable.setdefault(flag["check"], []).append(flag["word"])
     confirmed = sorted({w for s in sentences for w in s["confirmed_words"]})
-    confirm_words({**confirmable, "accepted_terms": confirmed}, key, on_confirm)
+    if confirmed:
+        st.caption("Confirmed by you: " + ", ".join(confirmed))
 
 
 def split_words(value):
@@ -666,8 +696,34 @@ with experience_tab:
 
     st.markdown("#### Confirmed wording")
     st.caption(
-        "Words you confirmed as accurate for your work when a draft flagged them. "
-        "They are not flagged again. Remove one to have it checked again."
+        "Solutions engineer and data analyst jobs: words you confirmed for one source. "
+        "Each is accepted whenever a draft rewrites that source, until its text changes."
+    )
+    try:
+        confirmations = api_get("/confirmations")
+    except requests.RequestException:
+        confirmations = []
+    if not confirmations:
+        st.caption("None yet.")
+    for confirmation in confirmations:
+        source = confirmation["source"]
+        text_col, remove_col = st.columns([4, 1])
+        with text_col:
+            record = f"E{source['record_id']}, " if source["type"] == "evidence" else ""
+            employer = f"{source['employer']}: " if source["employer"] else ""
+            lapsed = "" if confirmation["applies"] else (
+                "\nNo longer applies: this source was changed or removed.")
+            st.text(f"{confirmation['word']} — {record}{employer}{source['text']}{lapsed}")
+        with remove_col:
+            if st.button("Remove", key=f"remove_confirmation_{confirmation['id']}"):
+                response = requests.delete(f"{API}/confirmations/{confirmation['id']}", timeout=20)
+                if response.status_code == 204:
+                    st.rerun()
+                else:
+                    show_error(response)
+    st.caption(
+        "Other jobs: words you confirmed for all your work. They are not flagged again in "
+        "those jobs. Remove one to have it checked again."
     )
     try:
         accepted_terms = api_get("/accepted-terms")
@@ -825,6 +881,7 @@ with draft_tab:
         include_summary = st.checkbox("Include summary in export", value=True, key=f"inc_summary_{version}")
         if "summary_sentences" in draft:
             show_sentences(draft["summary_sentences"], f"summary_{version}",
+                           draft_job_id, {"draft": draft},
                            lambda: recheck_draft(draft_job_id, draft, version))
         else:
             for message in validation_messages(draft.get("summary_validation")):
@@ -847,6 +904,7 @@ with draft_tab:
             with st.expander("Review and edit", expanded=bool(messages)):
                 if "sentences" in item:
                     show_sentences(item["sentences"], f"{version}_{index}",
+                                   draft_job_id, {"draft": draft},
                                    lambda: recheck_draft(draft_job_id, draft, version))
                 else:
                     for message in messages:
@@ -1007,6 +1065,7 @@ with letter_tab:
             )
             if "sentences" in item:
                 show_sentences(item["sentences"], f"letter_{version}_{index}",
+                               letter_job_id, {"letter": letter},
                                lambda: recheck_letter(letter_job_id, letter, version))
             else:
                 for message in messages:

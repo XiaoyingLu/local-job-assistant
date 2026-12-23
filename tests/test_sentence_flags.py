@@ -221,16 +221,6 @@ def test_an_unknown_record_reference_is_not_confirmable(api):
     assert flags(sentence) == {"E999": ("invalid_reference", False)}
 
 
-def test_confirmed_words_clear_only_confirmable_flags(api):
-    for word in ("analyzed", "led"):
-        for check in ("unsupported_job_terms", "unsupported_actions"):
-            api.client.post("/accepted-terms", json={"words": [word], "kind": check})
-    sentence = api.sentence("Analyzed inventory records with SQL queries.")
-    assert sentence["flags"] == [] and sentence["confirmed_words"] == ["analyzed"]
-    assert flags(api.sentence("Led the nightly import of inventory records."))["led"] == (
-        "scope_verb", False)
-
-
 @pytest.mark.parametrize("kind", ["software_engineer", "other"])
 def test_other_jobs_keep_todays_checks(api, kind):
     draft = api.resume_draft("Wrote complex SQL queries at Fabrikam. Built Tableau reports.",

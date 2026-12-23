@@ -78,6 +78,15 @@ def init_db():
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             UNIQUE (term_key, kind)
         );
+        CREATE TABLE IF NOT EXISTS word_confirmations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            term_key TEXT NOT NULL,
+            word TEXT NOT NULL,
+            record_id INTEGER,  -- NULL for a resume line; kept when the record is deleted
+            source_text TEXT NOT NULL,
+            employer TEXT DEFAULT '',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS experience_embeddings (
             item_id INTEGER NOT NULL REFERENCES experience_items(id) ON DELETE CASCADE,
             model TEXT NOT NULL,
