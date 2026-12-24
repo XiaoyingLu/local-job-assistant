@@ -3,11 +3,11 @@
 It is the user's statement, not a claim to trace to a source. So it is taken out of a letter
 before anything checks the letter or sends it to a model, and put back after the opening.
 """
-PART = "reason"
+REASON_PART = "reason"
 
 
 def is_reason(paragraph) -> bool:
-    return isinstance(paragraph, dict) and paragraph.get("part") == PART
+    return isinstance(paragraph, dict) and paragraph.get("part") == REASON_PART
 
 
 def without_reason(letter: dict) -> tuple[dict, str]:
@@ -21,7 +21,7 @@ def with_reason(letter: dict, reason: str) -> dict:
     """A checked letter with the reason, word for word, after its opening paragraph."""
     if not reason.strip():
         return letter
-    paragraph = {"text": reason, "evidence_ids": [], "part": PART, "sentences": [],
+    paragraph = {"text": reason, "evidence_ids": [], "part": REASON_PART, "sentences": [],
                  "validation": {"needs_review": False}}
     first, rest = letter["paragraphs"][:1], letter["paragraphs"][1:]
     return {**letter, "paragraphs": [*first, paragraph, *rest]}

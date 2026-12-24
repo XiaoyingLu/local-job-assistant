@@ -362,17 +362,19 @@ CHOSEN_FACT_KINDS = ("solutions_engineer", "data_analyst")
 
 
 def reason_box(job):
-    """The user's reason for changing role in the next letter for this job. It starts as the
-    one saved for the job's kind of role, which changes only when the user saves it."""
+    """The user's reason for changing role in the next letter for this job, or None when the
+    saved one cannot be loaded. The box starts as the one saved for the job's kind of role,
+    again after each letter. The saved one changes only when the user saves it."""
     kind = job["kind_of_role"]
     try:
         saved = api_get("/change-reasons")[kind]
     except requests.RequestException as exc:
+        # No box, since an empty one would pass for a saved reason that is empty.
         st.error(f"Cannot load your saved reason for changing role: {exc}")
-        saved = ""
+        return None
     reason = st.text_area(
         "Your reason for changing role (optional)", saved, max_chars=2000, height=100,
-        key=f"reason_{job['id']}_{kind}",
+        key=f"reason_{job['id']}_{kind}_{st.session_state.get('letters_written', 0)}",
         help="Goes into the letter word for word, after the opening. It is your own "
              "statement, so it is not checked or sent to a model. Leave it empty to give "
              "no reason.")
@@ -411,6 +413,7 @@ def write_letter(job_id, reason, facts=None, gaps=()):
         letter["gaps"] = gaps
     st.session_state["letter"] = letter
     st.session_state["letter_job_id"] = job_id
+    st.session_state["letters_written"] = st.session_state.get("letters_written", 0) + 1
     st.session_state["letter_version"] = st.session_state.get("letter_version", 0) + 1
     st.session_state.pop("letter_file", None)
 
@@ -1216,7 +1219,8 @@ with letter_tab:
         "checks as resume drafts. The greeting, closing and contact details are added at export."
     )
     can_write = ready_to_draft(selected_job, "letter")
-    reason = reason_box(selected_job) if can_write else ""
+    reason = reason_box(selected_job) if can_write else None
+    can_write = reason is not None
     if can_write and selected_job["kind_of_role"] in CHOSEN_FACT_KINDS:
         choose_letter_facts(selected_job["id"], reason)
     elif st.button("Generate cover letter", type="primary", disabled=not can_write):

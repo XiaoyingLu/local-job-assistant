@@ -688,10 +688,14 @@ def recheck_cover_letter(job_id: int, request: LetterRecheck):
     job = fetch_job(job_id)
     return check_letter(job, request.letter, load_confirmed(recheck_rules(job)))
 
-def check_letter(job: dict, letter: dict, confirmed, ask_judge: bool = False) -> dict:
+def split_letter(letter: dict) -> tuple[dict, str]:
+    """A letter from a request without the user's reason for changing role, and the reason."""
     if not isinstance(letter.get("paragraphs"), list):
         raise HTTPException(status_code=400, detail="Letter has no paragraphs")
-    letter, reason = without_reason(letter)
+    return without_reason(letter)
+
+def check_letter(job: dict, letter: dict, confirmed, ask_judge: bool = False) -> dict:
+    letter, reason = split_letter(letter)
     resume_text, evidence, _ = load_sources(
         job["description"], set(letter.get("evidence_index") or {})
     )
@@ -711,10 +715,7 @@ def expand_letter(job_id: int, request: LetterRecheck):
     if not rules.expand_cover_letter:
         raise HTTPException(status_code=400,
                             detail="Letters for jobs of this kind of role are kept short")
-    letter = request.letter
-    if not isinstance(letter.get("paragraphs"), list):
-        raise HTTPException(status_code=400, detail="Letter has no paragraphs")
-    letter, reason = without_reason(letter)
+    letter, reason = split_letter(request.letter)
     if not letter["paragraphs"]:
         raise HTTPException(status_code=400, detail="Letter has no paragraphs")
     resume_text, evidence, _ = load_sources(

@@ -6,8 +6,8 @@ Used by the "Save as an evaluation case" form (POST /jobs/{id}/eval-case) and by
 import json
 import re
 from pathlib import Path
-from backend.app.change_reason import is_reason
 from backend.app.anonymize import anonymize, build_replacements
+from backend.app.change_reason import is_reason
 
 MODEL_BULLET_FIELDS = ("original_context", "proposed_bullet", "evidence_used", "evidence_ids")
 EVIDENCE_FIELDS = ("id", "category", "company", "project", "role", "start_date", "end_date",

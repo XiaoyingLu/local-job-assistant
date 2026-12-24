@@ -6,7 +6,7 @@ import pytest
 from docx import Document
 from backend.app import judge, services
 from tests.test_letter_facts import (  # noqa: F401
-    CLOSING, MIDDLE, OPENING, body, letters, ticked,
+    CLOSING, MIDDLE, NEW_KINDS as CHOSEN_FACT_KINDS, OPENING, body, letters, ticked,
 )
 
 KINDS = ["solutions_engineer", "data_analyst", "software_engineer", "other"]
@@ -41,7 +41,7 @@ def test_a_reason_needs_a_known_kind_of_role(letters):
 def write(letters, kind="data_analyst", **fields):
     """A new letter for a new job of a kind of role, and the job's id."""
     job_id = letters.job(kind)
-    if kind in KINDS[:2]:
+    if kind in CHOSEN_FACT_KINDS:
         fields["facts"] = ticked(letters.suggest(job_id))
     response = letters.client.post(f"/jobs/{job_id}/cover-letter", json=fields)
     assert response.status_code == 200, response.text
@@ -49,7 +49,7 @@ def write(letters, kind="data_analyst", **fields):
 
 
 def after_opening(kind, reason=REASON):
-    whole = [OPENING, *MIDDLE, CLOSING] if kind in KINDS[:2] else MIDDLE
+    whole = [OPENING, *MIDDLE, CLOSING] if kind in CHOSEN_FACT_KINDS else MIDDLE
     return [whole[0], reason, *whole[1:]]
 
 
@@ -85,7 +85,7 @@ def test_the_reason_never_reaches_a_model(letters, monkeypatch, kind):
     monkeypatch.setattr(judge, "chat", lambda request: asked.append(json.dumps(request)) or {})
     letters.client.put(f"/change-reasons/{kind}", json={"reason": REASON})
     letter, job_id = write(letters, kind, reason=REASON)
-    if kind in KINDS[:2]:
+    if kind in CHOSEN_FACT_KINDS:
         judged = letters.client.post(f"/jobs/{job_id}/judge", json={"letter": letter}).json()
         assert body(judged) == after_opening(kind) and asked
     else:
