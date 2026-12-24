@@ -105,15 +105,22 @@ def passages(kind: str, output: dict) -> dict[str, list[dict]]:
 
 
 @contextmanager
-def saved_answers(folder: Path):
-    """Keep judge answers in the folder, never in the app's own database."""
+def using_database(path: Path) -> Iterator[None]:
+    """Work in another database than the app's own."""
     original = settings.database_path
-    settings.database_path = str(folder / ANSWERS)
+    settings.database_path = str(path)
     try:
-        init_db()
         yield
     finally:
         settings.database_path = original
+
+
+@contextmanager
+def saved_answers(folder: Path) -> Iterator[None]:
+    """Keep judge answers in the folder, never in the app's own database."""
+    with using_database(folder / ANSWERS):
+        init_db()
+        yield
 
 
 def load_drafts(folder: Path) -> list[Draft]:
