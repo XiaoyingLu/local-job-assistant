@@ -287,6 +287,12 @@ A set is a folder inside `evals/cases/private/`, which git ignores. The other ev
   - `claim` quotes enough of the draft to be found in one sentence of that passage only. Otherwise scoring stops and names the label.
   - `kind` is optional; misses are counted by it. A planted error needs `"planted": true` and one of the kinds `wrong_employer`, `dropped_qualifier`, `raised_verb` or `merged_facts`, at most one per sentence.
 
+To make the `natural` and `clean` drafts, save a fictional candidate and the postings with the app in a database of their own (set `DATABASE_PATH`), each posting with its kind of role. Never put an invented candidate in your real database. Then:
+```bash
+python -m evals.generate_pairs evals/cases/private/my_set --database path/to/robin.sqlite3
+```
+It writes two cases per posting, each with a resume draft and a letter: `robin-1-natural` from today's prompts and `robin-1-clean` from the new prompts, whose letters use the suggested facts as they are. Every draft is saved at once, so the command can be stopped and run again to go on, and it waits while another program is connected to Ollama. It does not show or save what the checks find, so the drafts stay unseen. Run it once per candidate, with the same folder.
+
 How it counts:
 - A flag on a sentence catches every unsupported claim in it.
 - A false flag is a flagged sentence without any label.
