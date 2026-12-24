@@ -265,6 +265,34 @@ You can also write a case by hand: copy a file in `evals/cases/`. `mock_response
 
 A case passes when the draft has bullets, reports the expected gap, and every forbidden term or number that appears is flagged by the evidence checks. `--model` and `--compare` replace only the tailor model, since that is the step the eval exercises. Reports are written to `evals/results/`. Run the live eval after changing the model or the prompts.
 
+### Scoring drafts against the trust bar
+`evals/trust_bar.py` says whether the checks for solutions engineer and data analyst jobs meet the trust bar (`GLOSSARY.md`), on saved test drafts in which every unsupported claim is labelled. Scoring drafts that the checks were tuned on works too, but then the result does not show that the bar is met:
+```bash
+python -m evals.trust_bar judge evals/cases/private/my_set   # ask the judge, saving its answers in the folder
+python -m evals.trust_bar score evals/cases/private/my_set   # count and compare; needs no model
+```
+`judge` can be stopped at any time: run it again and it asks only about the sentences left. It waits while another program is connected to Ollama (it needs `lsof` to see that). It shows no results, and never touches the app's database.
+
+`score` prints the counts and every pass mark twice, without and with the judge, then the claims only the judge caught. With the judge, the bar cannot be met until every sentence is judged. The lines after "KEEP LOCAL" quote the drafts: do not publish them.
+
+A set is a folder inside `evals/cases/private/`, which git ignores. The other eval commands and `pytest` do not read such folders. It holds:
+- **Cases** (`*.json`), in the form that capturing writes, with either draft or both, a unique `name`, and two more fields: `kind_of_role` (`solutions_engineer` or `data_analyst`) and `part`. The part is `natural` for drafts from today's prompts, `clean` for drafts from the new prompts, or `planted` for copies of the clean drafts with planted errors.
+- **Labels** (`labels.jsonl`), one per line:
+```json
+{"case": "robin-1", "unit": "R2", "cls": "U", "claim": "led the migration"}
+{"case": "robin-1-planted", "unit": "L1", "cls": "U", "claim": "At Fabrikam, I answered", "kind": "wrong_employer", "planted": true}
+```
+  - `unit` is the passage: `R0` is the first bullet, the `R` after the last bullet is the summary, and `L0` is the first letter paragraph.
+  - `cls` is `U` for an unsupported claim and `B` for a borderline rewording.
+  - `claim` quotes enough of the draft to be found in one sentence of that passage only. Otherwise scoring stops and names the label.
+  - `kind` is optional; misses are counted by it. A planted error needs `"planted": true` and one of the kinds `wrong_employer`, `dropped_qualifier`, `raised_verb` or `merged_facts`, at most one per sentence.
+
+How it counts:
+- A flag on a sentence catches every unsupported claim in it.
+- A false flag is a flagged sentence without any label.
+- Missed borderline rewordings are reported, but do not fail the bar.
+- In the planted part only planted errors count as claims, since the clean part already has the others. The number left out is printed, to show a forgotten `planted`.
+
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
 

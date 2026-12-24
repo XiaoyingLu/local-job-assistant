@@ -177,27 +177,34 @@ def run_case(case: dict, mock: bool, task: str = "resume", rules: RuleSet = ORIG
 
 
 
-def recheck_output(case: dict, draft: dict | None = None, letter: dict | None = None,
-                   rules: RuleSet = ORIGINAL) -> list[tuple[dict, str]]:
-    """Re-validate one saved draft or letter with the current code of a rule set's checks.
-    Returns (validation, text) for every bullet, the summary, or every paragraph."""
+def recheck(case: dict, draft: dict | None = None, letter: dict | None = None,
+            rules: RuleSet = ORIGINAL) -> dict:
+    """One saved draft or letter, checked again with the current code of a rule set's checks."""
     job = case["job"]
     if draft:
         draft = copy.deepcopy(draft)
         for bullet in draft.get("suggested_bullets", []):
             bullet.pop("validation", None)
-        checked = rules.validate_draft(
+        return rules.validate_draft(
             draft, job["description"], case["resume"], verified_evidence(case))
-        items = [(b["validation"], b.get("proposed_bullet", ""))
-                 for b in checked["suggested_bullets"]]
-        if str(checked.get("summary", "")).strip():
-            items.append((checked["summary_validation"], "[summary] " + checked["summary"]))
-        return items
-    checked = rules.validate_letter(
+    return rules.validate_letter(
         copy.deepcopy(letter), job["description"], job.get("title", ""),
         job.get("company", ""), case["resume"], verified_evidence(case),
     )
-    return [(p["validation"], p.get("text", "")) for p in checked["paragraphs"]]
+
+
+def recheck_output(case: dict, draft: dict | None = None, letter: dict | None = None,
+                   rules: RuleSet = ORIGINAL) -> list[tuple[dict, str]]:
+    """(validation, text) for every bullet, the summary, or every paragraph of a saved draft
+    or letter, checked again."""
+    checked = recheck(case, draft, letter, rules)
+    if not draft:
+        return [(p["validation"], p.get("text", "")) for p in checked["paragraphs"]]
+    items = [(b["validation"], b.get("proposed_bullet", ""))
+             for b in checked["suggested_bullets"]]
+    if str(checked.get("summary", "")).strip():
+        items.append((checked["summary_validation"], "[summary] " + checked["summary"]))
+    return items
 
 
 def claim_text(text: str, is_letter: bool, company: str = "") -> str:

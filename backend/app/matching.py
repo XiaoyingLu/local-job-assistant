@@ -6,6 +6,7 @@ comparison key so that "pipelines" matches "pipeline", "k8s" matches
 anything shown to the user keeps the original words.
 """
 import re
+from functools import lru_cache
 
 # Single-word aliases: variant -> canonical key. Keep this to unambiguous
 # technical abbreviations; a wrong alias would hide a real unsupported claim.
@@ -115,6 +116,7 @@ def stem(word: str) -> str:
     return word.rstrip("e") if len(word) > 4 else word
 
 
+@lru_cache(maxsize=20_000)  # the checks ask for the same words again and again
 def canonical(word: str) -> str:
     word = word.lower()
     word = IRREGULAR.get(word, word)
