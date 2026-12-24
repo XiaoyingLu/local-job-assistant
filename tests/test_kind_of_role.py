@@ -162,7 +162,7 @@ def drafted_job(client, kind):
 @pytest.mark.parametrize("kind, restates", [
     ("solutions_engineer", True), ("data_analyst", True),
     ("software_engineer", False), ("other", False)])
-def test_only_the_new_roles_are_asked_to_restate_source_facts(client, prompts, kind, restates):
+def test_only_solutions_and_data_jobs_are_asked_to_restate_source_facts(client, prompts, kind, restates):
     drafted_job(client, kind)
     [prompt] = prompts
     for rule in ("coursework", "Do not praise", "which source facts to choose",
@@ -180,7 +180,7 @@ NOTE = "Ask Sam, who ran the calls."
 @pytest.mark.parametrize("kind, sent", [
     ("solutions_engineer", False), ("data_analyst", False),
     ("software_engineer", True), ("other", True)])
-def test_evidence_note_is_not_sent_to_the_model_for_the_new_roles(client, prompts, kind, sent):
+def test_evidence_note_is_sent_only_for_software_and_other_jobs(client, prompts, kind, sent):
     client.post("/experience", json={
         "category": "Demo", "company": "Fabrikam", "content": "Joined four onboarding calls.",
         "skills": ["Python"], "evidence_note": NOTE, "verified": True})

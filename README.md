@@ -64,7 +64,7 @@ streamlit run frontend/streamlit_app.py
 ### Kind of role
 Each job has a kind of role: `solutions_engineer`, `data_analyst`, `software_engineer` or `other`. Choose it when saving the job or later. It may be left out when saving (`kind_of_role` is then `null`, as for jobs saved by earlier versions), but drafting, writing or lengthening a letter returns 400 until you choose one: the app never guesses.
 
-The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). Software engineer and other jobs use `original`. Solutions engineer and data analyst jobs use `sentence`: resume drafts that restate source facts (see [Resume drafts for the new roles](#resume-drafts-for-the-new-roles)) and checks that flag sentences (see [Checks by sentence](#checks-by-sentence)). Their letters still use the original prompt, without the evidence note.
+The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). Software engineer and other jobs use `original`. Solutions engineer and data analyst jobs use `sentence`: a resume prompt with stricter rules (see [Resume drafts that restate source facts](#resume-drafts-that-restate-source-facts)) and checks that flag sentences (see [Checks by sentence](#checks-by-sentence)). Their letters still use the original prompt, without the evidence note.
 
 ## Profile and work history API
 - `GET /profile` / `PUT /profile` — name, headline, email, phone, location, links, education
@@ -97,7 +97,7 @@ Every position is listed so the work history is complete; tailored bullets go un
 Mark a record verified only after checking it against a reliable source or your confirmed project knowledge. Only verified records are supplied to resume generation; unverified records remain in the library as notes until you confirm them.
 
 ## Cover letters
-The "Cover letter" tab writes 3–4 paragraphs for the selected job from your resume and verified evidence (`POST /jobs/{id}/cover-letter`, using the tailor model). The prompt (`LETTER_RULES`) applies the same rules as resume drafts, and every paragraph gets the evidence checks below, with two differences: naming the role and the company, phrases about the employer ("your emphasis on security and auditability", up to the end of the sentence, or to I, my, me or a word that starts a new clause such as "because" or "having", where your own claims are checked again), the same kind of phrase after the company's name ("Acme's mission of …") or a wish to contribute ("interested in contributing to the services that …"), and application phrasing such as "join", "opportunity", "my background" or "I am writing to", are not flagged as job terms; self-praise that no source states ("expertise", "proficient", "robust") is flagged even when the job description does not use the word; and the mixed-source check is off, since a paragraph naturally connects several pieces of work. Confirmed words apply to letters too.
+The "Cover letter" tab writes 3–4 paragraphs for the selected job from your resume and verified evidence (`POST /jobs/{id}/cover-letter`, using the tailor model). The prompt (`LETTER_RULES`) applies the same rules as the original resume prompt, and every paragraph gets the evidence checks below, with two differences: naming the role and the company, phrases about the employer ("your emphasis on security and auditability", up to the end of the sentence, or to I, my, me or a word that starts a new clause such as "because" or "having", where your own claims are checked again), the same kind of phrase after the company's name ("Acme's mission of …") or a wish to contribute ("interested in contributing to the services that …"), and application phrasing such as "join", "opportunity", "my background" or "I am writing to", are not flagged as job terms; self-praise that no source states ("expertise", "proficient", "robust") is flagged even when the job description does not use the word; and the mixed-source check is off, since a paragraph naturally connects several pieces of work. Confirmed words apply to letters too.
 
 **Length.** The prompt asks for 250–350 words, but models often write far less (qwen3 averaged about 120). Every letter reports its length (`length` in the response: `words`, `min`, `max`, `short`, `long`), and the tab says when it is short. A letter under 200 words is lengthened once, automatically: a second request gets the letter and the source facts it does not use yet, meaning resume lines and uncited records that share fewer than two specific words with it (headings, contact lines and lines under five words are left out). It is asked to add one or two paragraphs, or sentences, from those facts only, under the same rules, keeping the existing paragraphs. The result is checked like any letter. If the request fails, finds nothing unused, or does not come back longer, the first letter is kept and `length.expand_note` says why. `length.expanded_from` gives the word count before lengthening. Lines that only give a job title, employer and dates are not offered as facts. This costs one more model call; set `LETTER_EXPAND=false` to turn it off. "Lengthen letter" in the tab (`POST /jobs/{id}/cover-letter/expand` with `{"letter": ...}`) does the same for an edited letter, keeping your edits.
 
@@ -106,11 +106,11 @@ Edit the paragraphs, then "Re-check edited letter" (`POST /jobs/{id}/cover-lette
 {"paragraphs": ["..."], "greeting": "Dear Hiring Manager,", "closing": "Sincerely,", "include_contact": true}
 ```
 
-## Resume drafts for the new roles
+## Resume drafts that restate source facts
 For solutions engineer and data analyst jobs, the resume prompt (`RESTATE_RULES` in `backend/app/services.py`) keeps the rules of `TAILOR_RULES` (see [Evidence checks](#evidence-checks)) and adds four, because nearly all unsupported claims were in general statements about the applicant:
 
 - **Labels**: study, volunteering and hobby work is called that in the sentence that describes it ("As coursework, built …").
-- **No praise**: words such as "complex", "proven" or "skilled" are left out unless your source uses them.
+- **No inflating words**: words such as "complex", "proven" or "skilled" are left out unless your source uses them.
 - **The posting only selects facts**: its phrases are never written as something you did or can do.
 - **Summary**: two or three short sentences, giving your held title and years as the source states them, then one or two particular pieces of work. No "skilled in", "experienced in" or "ability to", and no target role.
 
@@ -214,7 +214,7 @@ python -m evals.run_eval --compare qwen3:latest,gemma4:latest --repeat 3  # 3 ru
 python -m evals.run_eval --case scope_inflation,invented_metrics --repeat 2  # a few cases only
 python -m evals.run_eval --task letter          # cover letters instead of resume drafts
 python -m evals.run_eval --task letter --mock   # recorded letters, no Ollama
-python -m evals.run_eval --rules sentence       # prompts and checks of the new roles (default: original)
+python -m evals.run_eval --rules sentence       # choose the named prompts and checks (default: original)
 pytest                            # includes the recorded cases as regression tests
 ```
 Model output varies between runs, so one run per model is a weak basis for a choice. With `--repeat N` every case runs N times; the table adds the flag rate of the best and worst run and counts unstable cases (passed in some runs, failed in others), which are listed below the table. "Forbidden claims" counts terms a case forbids that the model wrote, whether or not a check caught them: it measures the model and prompt, while "Unflagged forbidden" measures the checks. Use it with `--case` to test a prompt change on the relevant cases in minutes.
