@@ -31,7 +31,7 @@ ORIGINAL = RuleSet(
     validate_letter=services.validate_letter,
 )
 
-# The original prompts, with checks that flag sentences.
+# Resume drafts that restate source facts, and checks that flag sentences.
 SENTENCE = RuleSet(
     name="sentence",
     tailor_resume=sentence_checks.tailor_resume,

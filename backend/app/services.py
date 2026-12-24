@@ -48,13 +48,14 @@ JOB DESCRIPTION:
         raise RuntimeError(f"Invalid job analysis JSON: {raw}") from exc
 
 def format_evidence(item: dict) -> str:
-    """One evidence line, labelled [E<id>] so the model can cite it."""
-    return (
+    """One evidence line, labelled [E<id>] so the model can cite it. An item without an
+    evidence_note (see sentence_checks.without_notes) gets no note."""
+    line = (
         f"[E{item['id']}] Company: {item['company']} | Project: {item['project']} | "
         f"Role: {item['role']} | Category: {item['category']} | "
-        f"Details: {item['content']} | Skills: {', '.join(item['skills'])} | "
-        f"Evidence note: {item['evidence_note']}"
+        f"Details: {item['content']} | Skills: {', '.join(item['skills'])}"
     )
+    return line + (f" | Evidence note: {item['evidence_note']}" if "evidence_note" in item else "")
 
 # Each rule targets a failure seen in evals (see evals/cases): scope_inflation,
 # invented_metrics, mixed facts, and job requirements copied into claims.
@@ -76,8 +77,27 @@ TAILOR_RULES = """\
    "ensuring reliability", "improving efficiency" or "demonstrating my ability to ...".
    State what was done and the result the source gives, and stop there."""
 
+# TAILOR_RULES plus rules against general claims, which held most of the unsupported
+# claims in drafts for solutions engineer and data analyst jobs.
+RESTATE_RULES = TAILOR_RULES + """
+7. Keep the label on study and unpaid work. If the source calls something coursework,
+   a course project, volunteering or a hobby, the same sentence must say so, for
+   example "As coursework, built a weather app in Kotlin".
+8. Do not praise the work or the applicant with words the source does not use, such as
+   complex, robust, advanced, strong, proven, adept, skilled, expert or extensive.
+9. The job description tells you which source facts to choose. Its phrases describe the
+   employer's work, not the applicant's. Never write one as something the applicant did,
+   knows or is able to do, unless a source fact describes that same activity.
+10. The summary has two or three short sentences. The first gives the held job title and
+   the years of experience exactly as the source states them. Each other sentence
+   restates one or two particular pieces of work from the source that matter most for
+   this job, for example "Built a booking page in Vue and wrote its unit tests". Do not
+   write general descriptions such as "experienced in ...", "skilled in ...",
+   "background in ..." or "ability to ...". Do not mention the target job."""
+
 def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
-                  accepted: dict[str, set[str]] | None = None) -> dict:
+                  accepted: dict[str, set[str]] | None = None,
+                  rules: str = TAILOR_RULES) -> dict:
     """Generate a tailored draft from the resume and verified evidence records.
 
     Each item in evidence is a serialized experience record (with id). The model
@@ -96,7 +116,7 @@ resume or evidence. Preserve employer names, dates, technologies and metrics.
 Each evidence record starts with an id such as [E12]. {id_rule}
 
 Rules for every bullet and the summary:
-{TAILOR_RULES}
+{rules}
 
 Return JSON with:
 - summary: proposed professional summary

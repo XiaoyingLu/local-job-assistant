@@ -122,7 +122,7 @@ def test_drafting_without_a_kind_asks_for_one_and_does_not_guess(client, prompts
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_every_kind_gets_the_original_prompts_and_flags_the_same_claims(client, prompts, kind):
+def test_every_kind_flags_the_same_claims(client, prompts, kind):
     job_id = client.post("/jobs", json={**JOB, "kind_of_role": kind}).json()["id"]
 
     draft = client.post(f"/jobs/{job_id}/tailor").json()
@@ -153,6 +153,47 @@ def test_every_kind_gets_the_original_prompts_and_flags_the_same_claims(client, 
     assert "kind of role" not in " ".join(text).lower() and kind not in " ".join(text)
 
 
+def drafted_job(client, kind):
+    job_id = client.post("/jobs", json={**JOB, "kind_of_role": kind}).json()["id"]
+    assert client.post(f"/jobs/{job_id}/tailor").status_code == 200
+    return job_id
+
+
+@pytest.mark.parametrize("kind, restates", [
+    ("solutions_engineer", True), ("data_analyst", True),
+    ("software_engineer", False), ("other", False)])
+def test_only_solutions_and_data_jobs_are_asked_to_restate_source_facts(client, prompts, kind, restates):
+    drafted_job(client, kind)
+    [prompt] = prompts
+    for rule in ("coursework", "Do not praise", "which source facts to choose",
+                 '"skilled in', "Do not mention the target job"):
+        assert (rule in prompt) == restates, rule
+    # Today's rules on verbs, numbers, merged facts and gaps hold for every kind.
+    for rule in ("Reviewing code is not mentoring", "Use only numbers that appear",
+                 "combine facts from different lines", "goes in gaps"):
+        assert rule in prompt
+
+
+NOTE = "Ask Sam, who ran the calls."
+
+
+@pytest.mark.parametrize("kind, sent", [
+    ("solutions_engineer", False), ("data_analyst", False),
+    ("software_engineer", True), ("other", True)])
+def test_evidence_note_is_sent_only_for_software_and_other_jobs(client, prompts, kind, sent):
+    client.post("/experience", json={
+        "category": "Demo", "company": "Fabrikam", "content": "Joined four onboarding calls.",
+        "skills": ["Python"], "evidence_note": NOTE, "verified": True})
+    job_id = drafted_job(client, kind)
+    client.post(f"/jobs/{job_id}/cover-letter")
+    client.post(f"/jobs/{job_id}/cover-letter/expand", json={"letter": LETTER})
+    assert len(prompts) == 3
+    for prompt in prompts:
+        assert "Joined four onboarding calls." in prompt
+        assert (NOTE in prompt) == sent
+        assert ("Evidence note" in prompt) == sent
+
+
 def test_draft_of_a_job_without_a_kind_can_still_be_rechecked(client, prompts):
     # A draft made before the upgrade may still be open when its job has no kind.
     job_id = client.post("/jobs", json=JOB).json()["id"]
@@ -171,6 +212,22 @@ def test_evals_select_prompts_and_checks_by_name(tmp_path, monkeypatch, capsys, 
 
     assert run_eval.main(["--recheck", str(report), "--rules", "original"]) == 0
     assert "FLAG" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("rules, restates", [("original", False), ("sentence", True)])
+def test_evals_can_still_draft_with_the_original_prompt(tmp_path, monkeypatch, rules, restates):
+    sent = []
+
+    def fake_generate(prompt, json_mode=False, model=None):
+        sent.append(prompt)
+        return json.dumps(DRAFT)
+
+    monkeypatch.setattr(run_eval, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(services, "generate", fake_generate)
+    run_eval.main(["--case", "scope_inflation", "--rules", rules])
+    [prompt] = sent
+    assert ("Do not mention the target job" in prompt) == restates
+    assert ("Evidence note" in prompt) != restates
 
 
 def test_eval_cases_do_not_include_files_in_subfolders(tmp_path, monkeypatch):
