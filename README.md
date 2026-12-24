@@ -64,7 +64,7 @@ streamlit run frontend/streamlit_app.py
 ### Kind of role
 Each job has a kind of role: `solutions_engineer`, `data_analyst`, `software_engineer` or `other`. Choose it when saving the job or later. It may be left out when saving (`kind_of_role` is then `null`, as for jobs saved by earlier versions), but drafting, writing or lengthening a letter returns 400 until you choose one: the app never guesses.
 
-The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). Software engineer and other jobs use `original`. Solutions engineer and data analyst jobs use `sentence`: the same prompts, with checks that flag sentences (see [Checks by sentence](#checks-by-sentence)).
+The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). Software engineer and other jobs use `original`. Solutions engineer and data analyst jobs use `sentence`: resume drafts that restate source facts (see [Resume drafts for the new roles](#resume-drafts-for-the-new-roles)) and checks that flag sentences (see [Checks by sentence](#checks-by-sentence)). Their letters still use the original prompt, without the evidence note.
 
 ## Profile and work history API
 - `GET /profile` / `PUT /profile` — name, headline, email, phone, location, links, education
@@ -106,8 +106,20 @@ Edit the paragraphs, then "Re-check edited letter" (`POST /jobs/{id}/cover-lette
 {"paragraphs": ["..."], "greeting": "Dear Hiring Manager,", "closing": "Sincerely,", "include_contact": true}
 ```
 
+## Resume drafts for the new roles
+For solutions engineer and data analyst jobs, the resume prompt (`RESTATE_RULES` in `backend/app/services.py`) keeps the rules of `TAILOR_RULES` (see [Evidence checks](#evidence-checks)) and adds four, because nearly all unsupported claims were in general statements about the applicant:
+
+- **Labels**: study, volunteering and hobby work is called that in the sentence that describes it ("As coursework, built …").
+- **No praise**: words such as "complex", "proven" or "skilled" are left out unless your source uses them.
+- **The posting only selects facts**: its phrases are never written as something you did or can do.
+- **Summary**: two or three short sentences, giving your held title and years as the source states them, then one or two particular pieces of work. No "skilled in", "experienced in" or "ability to", and no target role.
+
+A record's evidence note is not sent to the model for these jobs, in resume drafts or letters: the checks do not read it, so a claim taken from it would have no source. These are instructions to a model, which can still break them; the checks remain necessary.
+
+Software engineer and other jobs keep the original prompt. The evals can run either: `--rules original` (the default) or `--rules sentence`.
+
 ## Evidence checks
-The tailoring prompt (`TAILOR_RULES` in `backend/app/services.py`) asks the model to keep the strength of source verbs (contributed stays contributed, not led), to use only numbers from the source, to rewrite one resume line or cited record per bullet, to put unsupported requirements in gaps, and not to add outcomes the source does not state ("ensuring reliability"). The checks below catch what the model still gets wrong.
+The original tailoring prompt (`TAILOR_RULES` in `backend/app/services.py`) asks the model to keep the strength of source verbs (contributed stays contributed, not led), to use only numbers from the source, to rewrite one resume line or cited record per bullet, to put unsupported requirements in gaps, and not to add outcomes the source does not state ("ensuring reliability"). The checks below catch what the model still gets wrong.
 
 Each verified record is sent to the model labelled `[E<id>]`, and every suggested bullet must list the ids it relies on (`evidence_ids`). After generation the backend checks each bullet and the summary without using the model:
 - **Invalid evidence ids**: the bullet cites a record that was not supplied, such as an unverified one. Citations the model writes into the text, such as "(E11)", are moved into `evidence_ids`, so they are not exported or read as numbers.
@@ -202,7 +214,7 @@ python -m evals.run_eval --compare qwen3:latest,gemma4:latest --repeat 3  # 3 ru
 python -m evals.run_eval --case scope_inflation,invented_metrics --repeat 2  # a few cases only
 python -m evals.run_eval --task letter          # cover letters instead of resume drafts
 python -m evals.run_eval --task letter --mock   # recorded letters, no Ollama
-python -m evals.run_eval --rules original       # choose the named prompts and checks
+python -m evals.run_eval --rules sentence       # prompts and checks of the new roles (default: original)
 pytest                            # includes the recorded cases as regression tests
 ```
 Model output varies between runs, so one run per model is a weak basis for a choice. With `--repeat N` every case runs N times; the table adds the flag rate of the best and worst run and counts unstable cases (passed in some runs, failed in others), which are listed below the table. "Forbidden claims" counts terms a case forbids that the model wrote, whether or not a check caught them: it measures the model and prompt, while "Unflagged forbidden" measures the checks. Use it with `--case` to test a prompt change on the relevant cases in minutes.

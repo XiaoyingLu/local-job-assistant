@@ -321,11 +321,19 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
     return letter
 
 
-# Today's prompts, with their output checked by sentence.
+# Drafting, with the output checked by sentence. Resume drafts restate source facts;
+# letters still use the original prompts.
+
+def without_notes(evidence: list[dict]) -> list[dict]:
+    """The records as the model gets them: no evidence note, since the checks do not
+    read it and so would flag anything a draft took from it."""
+    return [{k: v for k, v in item.items() if k != "evidence_note"} for item in evidence]
+
 
 def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
                   confirmed: Confirmations | None = None) -> dict:
-    draft = services.tailor_resume(job_description, resume_text, evidence)
+    draft = services.tailor_resume(job_description, resume_text, without_notes(evidence),
+                                   rules=services.RESTATE_RULES)
     return validate_draft(draft, job_description, resume_text, evidence, confirmed)
 
 
@@ -333,7 +341,7 @@ def write_cover_letter(job_description: str, job_title: str, company: str, resum
                        evidence: list[dict], confirmed: Confirmations | None = None,
                        expand: bool | None = None) -> dict:
     letter = services.write_cover_letter(job_description, job_title, company, resume_text,
-                                         evidence, expand=expand)
+                                         without_notes(evidence), expand=expand)
     return validate_letter(letter, job_description, job_title, company, resume_text,
                            evidence, confirmed)
 
@@ -342,6 +350,6 @@ def expand_cover_letter(letter: dict, job_description: str, job_title: str, comp
                         resume_text: str, evidence: list[dict],
                         confirmed: Confirmations | None = None) -> dict:
     letter = services.expand_cover_letter(letter, job_description, job_title, company,
-                                          resume_text, evidence)
+                                          resume_text, without_notes(evidence))
     return validate_letter(letter, job_description, job_title, company, resume_text,
                            evidence, confirmed)
