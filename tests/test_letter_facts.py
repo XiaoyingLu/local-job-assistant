@@ -141,11 +141,57 @@ def test_a_fact_shows_its_employer_title_and_whether_it_is_study(letters):
     ("Fabrikam Inc.\nLeeds, UK\nConsultant — Data Engineering\nMar 2021 – Present",
      "Consultant — Data Engineering"),
     ("Senior Engineer at Fabrikam, 2021 - Present", "Senior Engineer"),
+    ("FABRIKAM - Data Engineer, 2021 - Present", "Data Engineer"),
 ])
 def test_the_title_is_the_one_the_resume_gives(letters, header, title):
     letters.upload(RESUME.replace("Software Engineer, Fabrikam (2021 - Present)", header))
     [fact] = named(letters.suggest()["facts"], "SQL queries")
-    assert fact["title"] == title and fact["employer"].startswith("Fabrikam")
+    assert fact["title"] == title and fact["employer"].lower().startswith("fabrikam")
+
+
+def test_a_record_takes_the_title_the_resume_gives(letters):
+    letters.client.post("/experience", json={
+        **RECORDS[0], "company": "Fabrikam", "role": "Backend helper",
+        "content": "Joined four calls with shipping providers."})
+    [fact] = named(letters.suggest()["facts"], "Joined four calls")
+    assert fact["title"] == "Software Engineer"
+
+
+def test_work_is_listed_whatever_its_heading_or_length_but_tool_lists_are_not(letters):
+    letters.upload(RESUME.replace("SKILLS\n", """CONTOSO TECHNOLOGIES
+Data Analyst, 2016 - 2018
+- Charted weekly sales for three shop managers.
+- Migrated billing to Docker.
+- Tools: Python, SQL, Docker, Excel, Tableau
+SKILLS
+"""))
+    listed = texts(letters.suggest()["facts"])
+    assert "Charted weekly sales for three shop managers." in listed
+    assert "Migrated billing to Docker." in listed
+    assert not any("Excel" in text for text in listed)
+
+
+PROJECT = RESUME.replace("SKILLS\n", """PROJECTS
+- Drew a map of walking routes with Leaflet for a local club.
+SKILLS
+""")
+
+
+def test_work_without_an_employer_is_not_credited_to_one(letters):
+    letters.upload(PROJECT)
+    letters.picks = ["Leaflet", "SQL queries", "printer tickets", "returns screen"]
+    facts = letters.suggest()["facts"]
+    chosen = [f for f in facts if f["suggested"]]
+    assert {f["employer"] for f in chosen} == {"", "Fabrikam"} and len(chosen) == 4
+    letters.prompts.clear()
+    for order in (["Leaflet", "SQL queries", "printer", "returns screen"],
+                  ["SQL queries", "printer", "returns screen", "Leaflet"]):
+        assert letters.write(named(facts, *order)).status_code == 200
+        blocks = letters.prompts.pop().split("\nFACTS:\n")[1].strip().split("\n\n")
+        assert sorted(b.splitlines()[0] for b in blocks) == [
+            "EMPLOYER: (not listed)", "EMPLOYER: Fabrikam | Title held there: Software Engineer",
+            "EMPLOYER: Litware Inc. | Title held there: Support Technician",
+            "EMPLOYER: Northwind | Title held there: Office Assistant"]
 
 
 def test_a_record_that_repeats_a_resume_line_is_listed_once(letters):
@@ -180,6 +226,14 @@ def test_a_short_suggestion_is_filled_up_to_four(letters):
     chosen = ticked(letters.suggest())
     assert len(chosen) == 4 and "printer tickets" in chosen[0]["text"]
     assert len({f["employer"] for f in chosen}) <= 2
+
+    # Two employers with one fact each cannot give four.
+    letters.client.post("/experience", json={
+        **RECORDS[0], "company": "Tailspin", "content": "Counted stock in a bicycle shop."})
+    letters.picks = ["returns screen", "bicycle shop"]
+    chosen = ticked(letters.suggest())
+    assert len(chosen) == 4 and "returns screen" in " ".join(texts(chosen))
+    assert len({f["employer"] for f in chosen}) == 2
 
 
 # --- Writing from the kept facts ------------------------------------------------------------
@@ -260,6 +314,11 @@ def test_the_app_writes_the_opening_and_closing_and_exports_them(letters):
     ("SUMMARY\nTrained an engineer with 6 years of experience.", ""),
     ("SUMMARY\nAnalyst with over 6 years of experience. Likes maps.",
      " I am an analyst with over 6 years of experience."),
+    ("SUMMARY\nLead engineer with 9 years of experience.",
+     " I am a lead engineer with 9 years of experience."),
+    ("SUMMARY\nSoftware Engineer | 6 years of experience in web applications",
+     " I am a Software Engineer with 6 years of experience in web applications."),
+    ("SUMMARY\nSENIOR ENGINEER WITH 6 YEARS OF EXPERIENCE", ""),
     ("SUMMARY\nI am a QA engineer with 6+ years of testing experience.",
      " I am a QA engineer with 6+ years of testing experience."),
     ("Python developer with six years of experience\nSUMMARY\nI build web applications.",

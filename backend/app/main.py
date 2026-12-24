@@ -596,6 +596,9 @@ def load_sources(job_description: str, used_ids: set[str] | None = None):
         evidence, retrieval = select_evidence(conn, records, job_description)
     return resume["raw_text"], evidence, retrieval
 
+NO_CHOICE = ("Letters for jobs of this kind of role are written from all your sources, not from "
+             "chosen facts")
+
 @app.post("/jobs/{job_id}/cover-letter/facts")
 def suggest_letter_facts(job_id: int):
     """Suggest the source facts for a short letter (one model call), beside every other
@@ -603,8 +606,7 @@ def suggest_letter_facts(job_id: int):
     job = fetch_job(job_id)
     rules = drafting_rules(job)
     if not rules.suggest_facts:
-        raise HTTPException(status_code=400, detail="Letters for jobs of this kind of role are "
-                            "written from all your sources, not from chosen facts")
+        raise HTTPException(status_code=400, detail=NO_CHOICE)
     resume_text, evidence = load_all_sources(job)
     try:
         return rules.suggest_facts(job["description"], resume_text, evidence)
@@ -644,8 +646,7 @@ def cover_letter(job_id: int, request: LetterInput | None = None):
         resume_text, evidence = load_all_sources(job)
         chosen["facts"] = kept_facts(request, resume_text, evidence)
     elif request:
-        raise HTTPException(status_code=400, detail="Letters for jobs of this kind of role are "
-                            "written from all your sources, not from chosen facts")
+        raise HTTPException(status_code=400, detail=NO_CHOICE)
     else:
         resume_text, evidence, retrieval = load_sources(job["description"])
     try:

@@ -6,7 +6,9 @@ writes the opening and closing. These letters are never lengthened.
 """
 import json
 import re
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+from itertools import combinations
 from backend.app import sentence_checks, services
 from backend.app.config import settings
 from backend.app.confirmations import Confirmations, same_fact
@@ -16,8 +18,8 @@ from backend.app.source_facts import TITLE_RE, SourceFact, same_employer, source
 
 # How many facts a letter is written from. Study facts come on top.
 MIN_FACTS, MAX_FACTS = 4, 6
-# The limit on a suggestion. The user may choose otherwise.
-MAX_EMPLOYERS = 2
+# Limits on a suggestion. The user may choose otherwise.
+MAX_EMPLOYERS, MAX_STUDY = 2, 2
 # The length asked for, in words, without the opening and closing.
 MIN_WORDS, MAX_WORDS = 120, 180
 
@@ -28,6 +30,10 @@ MIN_WORDS, MAX_WORDS = 120, 180
 GENERAL_SECTION_RE = re.compile(
     r"\b(?:summary|profile|objective|about|skills|languages|technologies|tools|certific\w+|"
     r"interests|hobbies|awards|publications|references)\b", re.IGNORECASE)
+# A line that lists tools under a job.
+TOOLS_LINE_RE = re.compile(
+    r"(?:technologies|technology|tech|tools|skills|languages|stack|environment)\b[^:.]{0,25}:",
+    re.IGNORECASE)
 EDUCATION_SECTION_RE = re.compile(r"\beducation\b", re.IGNORECASE)
 
 
@@ -46,17 +52,32 @@ def usable_facts(resume_text: str, evidence: list[dict]) -> list[LetterFact]:
     """Every fact that describes a piece of work or study, once: a record that repeats a
     resume line is left out."""
     introduction = title_and_years(resume_text)
+    sources = source_facts(resume_text, evidence)
     found: list[LetterFact] = []
-    for fact in source_facts(resume_text, evidence):
+    for fact in sources:
         if fact.record_id is None and (
-                fact.is_header or len(fact.text.split()) < 5
-                or GENERAL_SECTION_RE.search(fact.section)
+                fact.is_header
+                or len(fact.text.split()) < 5 and not services.action_verbs(fact.text)
+                or TOOLS_LINE_RE.match(fact.text)
+                # A heading above a job may be a company: "CONTOSO TECHNOLOGIES".
+                or not fact.title and GENERAL_SECTION_RE.search(fact.section)
                 or title_and_years(fact.text) == introduction != ""):
             continue
+        if fact.record_id is not None:
+            # A record may word the title more loosely than the resume does.
+            held = {f.title for f in sources if f.record_id is None and f.title
+                    and same_place(f.employer, fact.employer)}
+            if len(held) == 1:
+                fact = replace(fact, title=held.pop())
         if not any(same_fact(fact, other.source) for other in found):
             found.append(LetterFact(fact, bool(
                 fact.qualifiers or EDUCATION_SECTION_RE.search(fact.section))))
     return found
+
+
+def same_place(a: str, b: str) -> bool:
+    """As same_employer, but an employer that is not known is no other one."""
+    return bool(a) == bool(b) and same_employer(a, b)
 
 
 def find_fact(wanted: SourceFact, facts: list[LetterFact]) -> LetterFact | None:
@@ -71,9 +92,18 @@ def count_work(facts: list[LetterFact]) -> int:
 # --- Suggesting facts ----------------------------------------------------------------
 
 def suggest_facts(job_description: str, resume_text: str, evidence: list[dict]) -> dict:
-    """Ask the model which facts suit a job. Returns every usable fact, the suggested ones
-    first and marked, and the requirements of the job that the sources do not show."""
+    """Every usable fact, the suggested ones first and marked, how many must be kept, and
+    the requirements of the job that the sources do not show."""
     facts = usable_facts(resume_text, evidence)
+    chosen, gaps = choose_facts(job_description, resume_text, evidence, facts)
+    return {"facts": [fact.as_dict(True) for fact in chosen]
+            + [fact.as_dict(False) for fact in facts if fact not in chosen],
+            "min": MIN_FACTS, "max": MAX_FACTS, "gaps": gaps}
+
+
+def choose_facts(job_description: str, resume_text: str, evidence: list[dict],
+                 facts: list[LetterFact]) -> tuple[list[LetterFact], list[str]]:
+    """Ask the model which facts suit a job, and what the job asks for that no source shows."""
     numbered = "\n".join(
         f"[F{number}] {one_line(fact.source.text)} ({placed(fact)})"
         for number, fact in enumerate(facts, 1))
@@ -83,10 +113,10 @@ def suggest_facts(job_description: str, resume_text: str, evidence: list[dict]) 
     prompt = f"""
 Choose the source facts for a short cover letter for the job below.
 
-1. Choose {MIN_FACTS} to {MAX_FACTS} facts about work, from at most two employers: those closest to what
+1. Choose {MIN_FACTS} to {MAX_FACTS} facts about work, from at most {MAX_EMPLOYERS} employers: those closest to what
    this job involves. Put the closest fact first.
 2. Add a fact marked as study or unpaid only if it is closer to this job than most of the
-   work facts, and at most two of them. They come on top of the {MIN_FACTS} to {MAX_FACTS}.
+   work facts, and at most {MAX_STUDY} of them. They come on top of the {MIN_FACTS} to {MAX_FACTS}.
 3. The job description describes the employer's work, not the applicant's. A requirement
    that neither the facts nor the other source lines show is a gap.
 
@@ -115,10 +145,7 @@ OTHER SOURCE LINES (only for finding gaps):
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError) as exc:
         raise RuntimeError(f"Invalid fact selection JSON: {raw}") from exc
     picked = [facts[n - 1] for n in parse_evidence_ids(data["facts"]) if 1 <= n <= len(facts)]
-    chosen = within_limits(picked, facts, job_description)
-    return {"facts": [fact.as_dict(True) for fact in chosen]
-            + [fact.as_dict(False) for fact in facts if fact not in chosen],
-            "gaps": [str(gap) for gap in gaps]}
+    return within_limits(picked, facts, job_description), [str(gap) for gap in gaps]
 
 
 def one_line(text: str) -> str:
@@ -133,41 +160,39 @@ def placed(fact: LetterFact) -> str:
 
 def within_limits(picked: list[LetterFact], facts: list[LetterFact],
                   job_description: str) -> list[LetterFact]:
-    """The model's choice, kept to six work facts from two employers. A choice of fewer than
-    four is filled up with the facts that share the most specific words with the posting."""
-    chosen: list[LetterFact] = []
-    employers: list[str] = []
-
-    def add(fact: LetterFact):
-        if fact.study:
-            chosen.append(fact)
-            return
-        employer = fact.source.employer
-        known = any(same_employer(employer, name) for name in employers)
-        if count_work(chosen) < MAX_FACTS and (known or len(employers) < MAX_EMPLOYERS):
-            chosen.append(fact)
-            if not known:
-                employers.append(employer)
-
-    for fact in picked:
-        add(fact)
+    """The model's choice, kept to six work facts from two employers and two study facts. A
+    choice of fewer than four work facts is filled up with those that share the most specific
+    words with the posting. The employers are the first ones picked that have four facts."""
     wanted = specific_keys(job_description)
-    rest = sorted((fact for fact in facts if not fact.study and fact not in chosen),
+    rest = sorted((fact for fact in facts if fact not in picked),
                   key=lambda fact: -len(wanted & specific_keys(fact.source.text)))
-    for fact in rest:
-        if count_work(chosen) >= MIN_FACTS:
-            break
-        add(fact)
-    return chosen
+    work = [fact for fact in picked + rest if not fact.study]
+    employers: list[str] = []
+    for fact in work:
+        if not at_one_of(fact, employers):
+            employers.append(fact.source.employer)
+    groups = list(combinations(employers, min(MAX_EMPLOYERS, len(employers))))
+    group = next(
+        (g for g in groups if sum(at_one_of(fact, g) for fact in work) >= MIN_FACTS),
+        max(groups, key=lambda g: sum(at_one_of(fact, g) for fact in work)))
+    work = [fact for fact in work if at_one_of(fact, group)]
+    count = min(MAX_FACTS, max(MIN_FACTS, sum(fact in picked for fact in work)))
+    chosen = work[:count] + [fact for fact in picked if fact.study][:MAX_STUDY]
+    return sorted(chosen, key=(picked + rest).index)
 
 
-# --- Fixed text ----------------------------------------------------------------------
+def at_one_of(fact: LetterFact, employers: Iterable[str]) -> bool:
+    return any(same_place(fact.source.employer, name) for name in employers)
+
+
+# --- Opening and closing ----------------------------------------------------------------------
 
 CLOSING = "I would welcome the opportunity to talk about the role."
 
 # "Software engineer with 6 years of experience ...", at the start of a sentence.
 TITLE_YEARS_RE = re.compile(
-    r"(?:(?:I am|I['’]m) )?(?:an? )?(?P<claim>(?P<title>[^,.;:|]+?) with (?:[a-z]+ ){0,3}"
+    r"(?:(?:I am|I['’]m) )?(?:an? )?(?P<title>[^,.;:|]+?)(?: with |, | [|–—-] )"
+    r"(?P<years>(?:[a-z]+ ){0,3}"
     r"(?:\d+\+?|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty) "
     r"years?\b.*)", re.IGNORECASE)
 # Words that a title has no use for: "Trained an engineer with 6 years of experience".
@@ -183,21 +208,23 @@ AN_LETTERS = "AEFHILMNORSX"
 
 def title_and_years(resume_text: str) -> str:
     """The resume's own sentence giving title and years of experience, as "I am a ...", or
-    "" when it has none. Only the start changes, to make it a sentence."""
+    "" when it has none. Only the start and the word between the two change, to make it a
+    sentence."""
     for line in resume_lines(resume_text):
         for sentence in split_sentences(line):
             match = TITLE_YEARS_RE.fullmatch(sentence)
-            if (not match or not TITLE_RE.search(match["title"])
-                    or NOT_TITLE_RE.search(match["title"])
-                    or services.action_verbs(match["title"])):
+            title = match and match["title"]
+            # "Trained an engineer ..." starts with a verb, but "Lead engineer" does not.
+            if (not title or not TITLE_RE.search(title) or NOT_TITLE_RE.search(title)
+                    or title.isupper()
+                    or {v.lower() for v in services.action_verbs(title)} - {"lead"}):
                 continue
-            claim = match["claim"].rstrip(".!")
-            first = claim.split()[0]
+            first, *others = title.split()
             acronym = len(first) > 1 and first.isupper()
-            if first.lower() in LOWERED and not (claim.split()[1][:1].isupper()):
-                claim = claim[0].lower() + claim[1:]
+            if first.lower() in LOWERED and not any(word[0].isupper() for word in others[:1]):
+                title = title[0].lower() + title[1:]
             vowel = first[0] in AN_LETTERS if acronym else first[0].lower() in "aeio"
-            return f"I am {'an' if vowel else 'a'} {claim}."
+            return f"I am {'an' if vowel else 'a'} {title} with {match['years'].rstrip('.!')}."
     return ""
 
 
@@ -223,7 +250,7 @@ SHORT_LETTER_RULES = """\
 6. Do not add outcomes, benefits or abilities the source does not state, such as
    "ensuring reliability", "improving efficiency" or "demonstrating my ability to ...".
    State what was done and the result the source gives, and stop there.
-""" + services.LABEL_RULES + """
+""" + services.WORDING_RULES + """
 10. Every sentence restates one particular fact: what was done, on what, for whom. Do not
    write general sentences about the applicant, such as "My experience includes ..." or
    "This shows that I can ...", and no sentence that links a fact to the job, introduces
@@ -244,17 +271,14 @@ def kept_facts_block(facts: list[LetterFact]) -> str:
     for fact in facts:
         name = "" if fact.study else fact.source.employer
         for heading, members in groups:
-            if members[0].study == fact.study and same_employer(heading, name):
+            if members[0].study == fact.study and same_place(heading, name):
                 members.append(fact)
                 break
         else:
             groups.append((name, [fact]))
     blocks = []
     for employer, members in groups:
-        # The resume's titles come first: a record's role may be a looser description.
-        titles = list(dict.fromkeys(
-            f.source.title for f in sorted(members, key=lambda f: f.source.record_id is not None)
-            if f.source.title))
+        titles = list(dict.fromkeys(f.source.title for f in members if f.source.title))
         if members[0].study:
             lines = ["STUDY AND UNPAID WORK"]
         else:
@@ -278,11 +302,8 @@ def write_cover_letter(job_description: str, job_title: str, company: str, resum
     can choose, it is written from the model's own suggestion."""
     gaps = []
     if facts is None:
-        suggestion = suggest_facts(job_description, resume_text, evidence)
-        usable = usable_facts(resume_text, evidence)
-        facts = [find_fact(SourceFact(f["text"], f["employer"], f["record_id"]), usable)
-                 for f in suggestion["facts"] if f["suggested"]]
-        gaps = suggestion["gaps"]
+        facts, gaps = choose_facts(job_description, resume_text, evidence,
+                                   usable_facts(resume_text, evidence))
     prompt = f"""
 Write the middle paragraphs of a cover letter for the job below, in the first person.
 Use every fact listed under FACTS and nothing else. No greeting, sign-off, name or
@@ -317,16 +338,16 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
                     resume_text: str, evidence: list[dict],
                     confirmed: Confirmations | None = None) -> dict:
     """As sentence_checks.validate_letter. Sentences of the opening and closing that are still
-    as the app writes them are marked as fixed; those about the application claim nothing."""
+    as the app writes them are marked as such; those about the application claim nothing."""
     introduction = title_and_years(resume_text)
-    fixed = {*split_sentences(opening(job_title, company, resume_text)), CLOSING}
+    app_written = {*split_sentences(opening(job_title, company, resume_text)), CLOSING}
     letter = sentence_checks.validate_letter(
         letter, job_description, job_title, company, resume_text, evidence, confirmed,
-        no_claims=fixed - {introduction})
+        no_claims=app_written - {introduction})
     for paragraph in letter["paragraphs"]:
         for sentence in paragraph["sentences"]:
-            if sentence["text"] in fixed:
-                sentence["fixed"] = True
+            if sentence["text"] in app_written:
+                sentence["app_written"] = True
     words = services.letter_words({"paragraphs": [
         p for p in letter["paragraphs"] if not p.get("part")]})
     letter["length"] = {"words": words, "min": MIN_WORDS, "max": MAX_WORDS,

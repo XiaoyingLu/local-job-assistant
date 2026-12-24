@@ -87,7 +87,7 @@ def sentences_to_judge(output: dict, resume_text: str, evidence: list[dict],
     yield from ((sentence, everything) for sentence in output.get("summary_sentences", []))
     for paragraph in output.get("paragraphs", []):
         for sentence in paragraph["sentences"]:
-            stock = sentence.get("fixed") or STOCK_RE.fullmatch(sentence["text"])
+            stock = sentence.get("app_written") or STOCK_RE.fullmatch(sentence["text"])
             yield sentence, None if stock else everything
 
 

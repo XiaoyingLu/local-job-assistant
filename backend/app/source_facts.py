@@ -124,8 +124,9 @@ def title_in(lines: list[str], employer: str) -> str:
             part = part.strip(" -–—:")
             # "Fabrikam - Analyst" names both, but "Consultant - Data" is one title.
             pieces = re.split(r"\s[–—-]\s", part)
-            if employer in pieces:
-                part = " - ".join(piece for piece in pieces if piece != employer)
+            others = [piece for piece in pieces if not (employer and same_employer(piece, employer))]
+            if len(others) < len(pieces):
+                part = " - ".join(others)
             if TITLE_RE.search(part):
                 return part
     return ""

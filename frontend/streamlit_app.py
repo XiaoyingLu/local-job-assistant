@@ -359,7 +359,6 @@ def recheck_letter(job_id, letter, version, action="recheck"):
 
 # Kinds of role whose letters are written from facts the user chooses.
 CHOSEN_FACT_KINDS = ("solutions_engineer", "data_analyst")
-MIN_FACTS, MAX_FACTS = 4, 6  # as the backend requires
 
 
 def write_letter(job_id, facts=None, gaps=()):
@@ -414,7 +413,8 @@ def choose_letter_facts(job_id):
     if not suggestion or suggestion["job_id"] != job_id:
         return
     version = st.session_state["letter_facts_version"]
-    st.caption(f"Tick {MIN_FACTS} to {MAX_FACTS} facts. Study and unpaid work comes on top. "
+    least, most = suggestion["min"], suggestion["max"]
+    st.caption(f"Tick {least} to {most} facts. Study and unpaid work comes on top. "
                "The letter is written from the ticked facts only.")
     kept = []
     columns = st.columns(2)
@@ -431,9 +431,9 @@ def choose_letter_facts(job_id):
             for gap in suggestion["gaps"]:
                 st.text(gap)
     count = sum(not fact["study"] for fact in kept)
-    enough = MIN_FACTS <= count <= MAX_FACTS
+    enough = least <= count <= most
     st.caption(f"{count} fact(s) ticked, plus {len(kept) - count} from study or unpaid work."
-               + ("" if enough else f" Tick {MIN_FACTS} to {MAX_FACTS} to write the letter."))
+               + ("" if enough else f" Tick {least} to {most} to write the letter."))
     if st.button("Write letter from ticked facts", type="primary", disabled=not enough):
         write_letter(job_id, [{key: fact[key] for key in ("record_id", "text", "employer")}
                               for fact in kept], suggestion["gaps"])
