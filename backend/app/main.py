@@ -1,13 +1,15 @@
 import json
 import re
+from typing import get_args
 from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
-    AcceptedTermsInput, DraftRecheck, EvalCaseCapture, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, ProfileImport, ProfileInput,
-    LetterExport, LetterInput, LetterRecheck, PositionInput, WordConfirmationInput
+    AcceptedTermsInput, ChangeReasonInput, DraftRecheck, EvalCaseCapture, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
+    SourceFactInput, LetterExport, LetterInput, LetterRecheck, PositionInput, WordConfirmationInput
 )
 from datetime import date
+from backend.app.change_reason import with_reason, without_reason
 from backend.app.config import settings
 from backend.app.confirmations import Confirmations, WordConfirmation, same_fact
 from backend.app.exporter import build_cover_letter_docx, build_resume_docx
@@ -596,6 +598,24 @@ def load_sources(job_description: str, used_ids: set[str] | None = None):
         evidence, retrieval = select_evidence(conn, records, job_description)
     return resume["raw_text"], evidence, retrieval
 
+@app.get("/change-reasons")
+def list_change_reasons():
+    """The user's saved reason for changing role, for each kind of role; "" for none."""
+    with connect() as conn:
+        rows = conn.execute("SELECT kind_of_role, reason FROM change_reasons").fetchall()
+    return {**dict.fromkeys(get_args(KindOfRole), ""),
+            **{row["kind_of_role"]: row["reason"] for row in rows}}
+
+@app.put("/change-reasons/{kind_of_role}")
+def save_change_reason(kind_of_role: KindOfRole, request: ChangeReasonInput):
+    """Save the reason offered for new letters of a kind of role."""
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO change_reasons (kind_of_role, reason) VALUES (?, ?)
+            ON CONFLICT(kind_of_role) DO UPDATE SET reason=excluded.reason,
+            updated_at=CURRENT_TIMESTAMP""", (kind_of_role, request.reason))
+    return list_change_reasons()
+
 NO_CHOICE = ("Letters for jobs of this kind of role are written from all your sources, not from "
              "chosen facts")
 
@@ -618,10 +638,11 @@ def load_all_sources(job: dict) -> tuple[str, list[dict]]:
     resume_text, evidence, _ = load_sources(job["description"], used_ids=set())
     return resume_text, evidence
 
-def kept_facts(request: LetterInput, resume_text: str, evidence: list[dict]) -> list[LetterFact]:
+def kept_facts(facts: list[SourceFactInput], resume_text: str,
+               evidence: list[dict]) -> list[LetterFact]:
     usable = usable_facts(resume_text, evidence)
     kept: list[LetterFact] = []
-    for shown in request.facts:
+    for shown in facts:
         fact = find_fact(SourceFact(**shown.model_dump()), usable)
         if not fact:
             raise HTTPException(status_code=409, detail="A chosen fact has changed in your "
@@ -636,16 +657,17 @@ def kept_facts(request: LetterInput, resume_text: str, evidence: list[dict]) -> 
 @app.post("/jobs/{job_id}/cover-letter")
 def cover_letter(job_id: int, request: LetterInput | None = None):
     """Write a letter: from the facts the user kept if the job's kind of role has them
-    chosen, otherwise from all sources."""
+    chosen, otherwise from all sources. The user's reason for changing role is added after."""
+    request = request or LetterInput()
     job = fetch_job(job_id)
     rules = drafting_rules(job)
     chosen, retrieval = {}, None
     if rules.suggest_facts:
-        if not request:
+        if request.facts is None:
             raise HTTPException(status_code=400, detail="Choose the facts for this letter first")
         resume_text, evidence = load_all_sources(job)
-        chosen["facts"] = kept_facts(request, resume_text, evidence)
-    elif request:
+        chosen["facts"] = kept_facts(request.facts, resume_text, evidence)
+    elif request.facts is not None:
         raise HTTPException(status_code=400, detail=NO_CHOICE)
     else:
         resume_text, evidence, retrieval = load_sources(job["description"])
@@ -658,7 +680,7 @@ def cover_letter(job_id: int, request: LetterInput | None = None):
         raise HTTPException(status_code=502, detail=str(exc))
     if retrieval:
         letter["retrieval"] = retrieval
-    return with_judge(rules, letter, resume_text, evidence)
+    return with_reason(with_judge(rules, letter, resume_text, evidence), request.reason)
 
 @app.post("/jobs/{job_id}/cover-letter/recheck")
 def recheck_cover_letter(job_id: int, request: LetterRecheck):
@@ -666,9 +688,14 @@ def recheck_cover_letter(job_id: int, request: LetterRecheck):
     job = fetch_job(job_id)
     return check_letter(job, request.letter, load_confirmed(recheck_rules(job)))
 
-def check_letter(job: dict, letter: dict, confirmed, ask_judge: bool = False) -> dict:
+def split_letter(letter: dict) -> tuple[dict, str]:
+    """A letter from a request without the user's reason for changing role, and the reason."""
     if not isinstance(letter.get("paragraphs"), list):
         raise HTTPException(status_code=400, detail="Letter has no paragraphs")
+    return without_reason(letter)
+
+def check_letter(job: dict, letter: dict, confirmed, ask_judge: bool = False) -> dict:
+    letter, reason = split_letter(letter)
     resume_text, evidence, _ = load_sources(
         job["description"], set(letter.get("evidence_index") or {})
     )
@@ -677,7 +704,7 @@ def check_letter(job: dict, letter: dict, confirmed, ask_judge: bool = False) ->
         letter, job["description"], job["title"], job["company"] or "", resume_text,
         evidence, confirmed,
     )
-    return with_judge(rules, letter, resume_text, evidence, ask_judge)
+    return with_reason(with_judge(rules, letter, resume_text, evidence, ask_judge), reason)
 
 @app.post("/jobs/{job_id}/cover-letter/expand")
 def expand_letter(job_id: int, request: LetterRecheck):
@@ -688,8 +715,8 @@ def expand_letter(job_id: int, request: LetterRecheck):
     if not rules.expand_cover_letter:
         raise HTTPException(status_code=400,
                             detail="Letters for jobs of this kind of role are kept short")
-    letter = request.letter
-    if not isinstance(letter.get("paragraphs"), list) or not letter["paragraphs"]:
+    letter, reason = split_letter(request.letter)
+    if not letter["paragraphs"]:
         raise HTTPException(status_code=400, detail="Letter has no paragraphs")
     resume_text, evidence, _ = load_sources(
         job["description"], set(letter.get("evidence_index") or {})
@@ -704,7 +731,7 @@ def expand_letter(job_id: int, request: LetterRecheck):
         letter, job["description"], job["title"], job["company"] or "", resume_text,
         evidence, confirmed,
     )
-    return with_judge(rules, letter, resume_text, evidence)
+    return with_reason(with_judge(rules, letter, resume_text, evidence), reason)
 
 @app.post("/jobs/{job_id}/cover-letter/export")
 def export_cover_letter(job_id: int, request: LetterExport):

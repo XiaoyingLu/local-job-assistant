@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 from backend.app.anonymize import anonymize, build_replacements
+from backend.app.change_reason import is_reason
 
 MODEL_BULLET_FIELDS = ("original_context", "proposed_bullet", "evidence_used", "evidence_ids")
 EVIDENCE_FIELDS = ("id", "category", "company", "project", "role", "start_date", "end_date",
@@ -93,7 +94,9 @@ def build_eval_case(name: str, job: dict, resume_text: str, evidence: list[dict]
         case["mock_letter_response"] = {
             "paragraphs": [
                 {"text": p.get("text", ""), "evidence_ids": p.get("evidence_ids", [])}
-                for p in letter.get("paragraphs", []) if isinstance(p, dict)
+                for p in letter.get("paragraphs", [])
+                # The reason for changing role is personal, and no check reads it.
+                if isinstance(p, dict) and not is_reason(p)
             ],
             "gaps": letter.get("gaps", []),
         }

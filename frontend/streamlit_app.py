@@ -361,13 +361,47 @@ def recheck_letter(job_id, letter, version, action="recheck"):
 CHOSEN_FACT_KINDS = ("solutions_engineer", "data_analyst")
 
 
-def write_letter(job_id, facts=None, gaps=()):
-    """Ask for a letter, from these facts if given, and keep it in the session."""
+def reason_box(job):
+    """The user's reason for changing role in the next letter for this job, or None when the
+    saved one cannot be loaded. The box starts as the one saved for the job's kind of role,
+    again after each letter. The saved one changes only when the user saves it."""
+    kind = job["kind_of_role"]
+    try:
+        saved = api_get("/change-reasons")[kind]
+    except requests.RequestException as exc:
+        # No box, since an empty one would pass for a saved reason that is empty.
+        st.error(f"Cannot load your saved reason for changing role: {exc}")
+        return None
+    reason = st.text_area(
+        "Your reason for changing role (optional)", saved, max_chars=2000, height=100,
+        key=f"reason_{job['id']}_{kind}_{st.session_state.get('letters_written', 0)}",
+        help="Goes into the letter word for word, after the opening. It is your own "
+             "statement, so it is not checked or sent to a model. Leave it empty to give "
+             "no reason.")
+    label = KIND_LABELS[kind]
+    if st.button(f"Save this reason for the kind of role “{label}”",
+                 disabled=reason.strip() == saved,
+                 help="Offered for later letters of this kind of role. Without saving, "
+                      "your edit is used for this letter only."):
+        try:
+            response = requests.put(f"{API}/change-reasons/{kind}", json={"reason": reason},
+                                    timeout=20)
+            if response.ok:
+                st.rerun()
+            show_error(response)
+        except requests.RequestException as exc:
+            st.error(str(exc))
+    return reason
+
+
+def write_letter(job_id, reason, facts=None, gaps=()):
+    """Ask for a letter with the user's reason for changing role, from these facts if given,
+    and keep it in the session."""
     try:
         with st.spinner("Writing with your local Ollama model..."):
             response = requests.post(
                 f"{API}/jobs/{job_id}/cover-letter", timeout=LLM_TIMEOUT,
-                json=None if facts is None else {"facts": facts})
+                json={"facts": facts, "reason": reason})
     except requests.RequestException as exc:
         st.error(str(exc))
         return
@@ -379,6 +413,7 @@ def write_letter(job_id, facts=None, gaps=()):
         letter["gaps"] = gaps
     st.session_state["letter"] = letter
     st.session_state["letter_job_id"] = job_id
+    st.session_state["letters_written"] = st.session_state.get("letters_written", 0) + 1
     st.session_state["letter_version"] = st.session_state.get("letter_version", 0) + 1
     st.session_state.pop("letter_file", None)
 
@@ -394,7 +429,7 @@ def fact_checkbox(fact, key):
     return ticked
 
 
-def choose_letter_facts(job_id):
+def choose_letter_facts(job_id, reason):
     """Suggest the facts for a letter, let the user change the choice, then write it."""
     if st.button("Suggest facts for the letter", type="primary"):
         try:
@@ -435,8 +470,9 @@ def choose_letter_facts(job_id):
     st.caption(f"{count} fact(s) ticked, plus {len(kept) - count} from study or unpaid work."
                + ("" if enough else f" Tick {least} to {most} to write the letter."))
     if st.button("Write letter from ticked facts", type="primary", disabled=not enough):
-        write_letter(job_id, [{key: fact[key] for key in ("record_id", "text", "employer")}
-                              for fact in kept], suggestion["gaps"])
+        write_letter(job_id, reason, [
+            {key: fact[key] for key in ("record_id", "text", "employer")} for fact in kept
+        ], suggestion["gaps"])
 
 
 def draft_with_edits(draft, version):
@@ -1183,10 +1219,12 @@ with letter_tab:
         "checks as resume drafts. The greeting, closing and contact details are added at export."
     )
     can_write = ready_to_draft(selected_job, "letter")
+    reason = reason_box(selected_job) if can_write else None
+    can_write = reason is not None
     if can_write and selected_job["kind_of_role"] in CHOSEN_FACT_KINDS:
-        choose_letter_facts(selected_job["id"])
+        choose_letter_facts(selected_job["id"], reason)
     elif st.button("Generate cover letter", type="primary", disabled=not can_write):
-        write_letter(st.session_state["job_id"])
+        write_letter(st.session_state["job_id"], reason)
     letter = st.session_state.get("letter")
     if letter:
         version = st.session_state.get("letter_version", 0)
@@ -1210,8 +1248,8 @@ with letter_tab:
                            "words with source facts the first draft did not use. Check the "
                            "added sentences like the rest.")
             if length.get("can_lengthen") is False:
-                st.caption(f"{length['words']} words without the opening and closing, which the "
-                           f"app writes; the target is {target}.")
+                st.caption(f"{length['words']} words without the opening, the closing and your "
+                           f"reason for changing role; the target is {target}.")
             elif length.get("short"):
                 st.info(f"This letter has {length['words']} words; the target is {target}. "
                         "Use \"Lengthen letter\" below to add unused facts from your sources, "
@@ -1224,11 +1262,15 @@ with letter_tab:
         for index, item in enumerate(letter.get("paragraphs", [])):
             messages = validation_messages(item.get("validation"))
             # The label ignores judge flags: a new label could reset the box and lose edits.
-            part = {"opening": " (opening)", "closing": " (closing)"}.get(item.get("part"), "")
+            part = {"opening": " (opening)", "closing": " (closing)",
+                    "reason": " (your reason for changing role)"}.get(item.get("part"), "")
             st.text_area(
                 ("⚠️ " if messages else "") + f"Paragraph {index + 1}{part}", item.get("text", ""),
                 height=140, key=f"letter_p_{version}_{index}",
             )
+            if item.get("part") == "reason":
+                st.caption("Your own words, not checked. An edit here changes this letter only.")
+                continue
             if "sentences" in item:
                 show_sentences(item["sentences"], f"letter_{version}_{index}",
                                letter_job_id, {"letter": letter},

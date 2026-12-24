@@ -43,6 +43,7 @@ streamlit run frontend/streamlit_app.py
 - Store your contact details, education and work history (positions) once, or pre-fill them from the imported resume
 - Export the reviewed draft as a single-column, ATS-safe DOCX in one of three templates, with each bullet placed under the position it belongs to
 - Draft a cover letter from the same sources, checked the same way, and export it as DOCX
+- Save your reason for changing role once per kind of role and add it to letters word for word
 
 ## Experience API
 - `GET /experience` — list evidence records
@@ -107,6 +108,13 @@ Edit the paragraphs, then "Re-check edited letter" (`POST /jobs/{id}/cover-lette
 ```json
 {"paragraphs": ["..."], "greeting": "Dear Hiring Manager,", "closing": "Sincerely,", "include_contact": true}
 ```
+
+### Your reason for changing role
+You can write your reason once per kind of role and have it offered for each new letter of that kind. In the "Cover letter" tab it fills the box above the button that writes the letter. An edit there is used for that letter only, unless you save it.
+
+- `GET /change-reasons` gives the saved reason for every kind of role, `""` for none. `PUT /change-reasons/{kind_of_role}` with `{"reason": "..."}` saves one; an empty reason removes it.
+- `POST /jobs/{id}/cover-letter` with `"reason"` puts that text in the letter word for word, as a paragraph after the first, marked `"part": "reason"`. The saved reason is never added by itself: a letter written without `reason` gives none.
+- It is your own statement, so it is never flagged, judged or sent to a model, also when you re-check or lengthen the letter. It does not count towards `length` or `validation_summary`, and evaluation cases leave it out (`backend/app/change_reason.py`).
 
 ### Short letters from facts you choose
 For solutions engineer and data analyst jobs, a letter takes two steps (`backend/app/short_letters.py`):

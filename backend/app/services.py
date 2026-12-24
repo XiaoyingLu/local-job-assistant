@@ -749,6 +749,9 @@ def parse_letter(raw: str) -> dict:
             raise ValueError("paragraphs must be a non-empty array")
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError) as exc:
         raise RuntimeError(f"Invalid cover letter JSON: {raw}") from exc
+    for paragraph in data["paragraphs"]:
+        if isinstance(paragraph, dict):
+            paragraph.pop("part", None)  # only the app says which paragraphs are not the model's
     return {"paragraphs": data["paragraphs"], "gaps": data.get("gaps") or []}
 
 def write_cover_letter(job_description: str, job_title: str, company: str,
