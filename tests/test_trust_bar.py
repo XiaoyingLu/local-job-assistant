@@ -110,6 +110,7 @@ def test_planted_errors_are_counted_by_kind_and_apart_from_other_claims(folder):
     assert result.planted("raised_verb") == (0, 0)
     assert [m.label["claim"] for m in result.misses] == ["calm offices"]
     assert result.count("natural").missed == 0
+    assert folder.score().uncounted == 1
 
 
 # --- Pass marks ------------------------------------------------------------------------
@@ -125,7 +126,15 @@ def test_an_empty_or_small_set_does_not_meet_the_bar(folder):
     assert found["natural", "at least 60 unsupported claims"] == ("0", False)
     assert found["natural", "at least 12 resume-and-letter pairs"] == ("0", False)
     assert found["clean", "0 missed"] == ("0", False)  # there are no clean drafts
-    assert found["planted", "wrong_employer: all caught, of at least 10"] == ("0 of 0", False)
+    assert found["planted", "wrong_employer: 10 of 10 caught, of at least 10"] == ("0 of 0", False)
+
+
+def test_a_pair_is_a_resume_draft_and_a_letter_of_the_same_case(folder):
+    folder.case("a", [CLEAN])
+    folder.case("b", letter=[CLEAN])
+    folder.case("c", [CLEAN], letter=[CLEAN])
+    found = marks(folder.score().without_judge)
+    assert found["natural", "at least 12 resume-and-letter pairs"] == ("1", False)
 
 
 def full_set(folder):
@@ -136,7 +145,7 @@ def full_set(folder):
         for unit in ("R0", "R1", "R2", "L0", "L1"):
             folder.label(f"n{i}", unit, "Tableau")
         folder.case(f"c{i}", [UNSOURCED] + [CLEAN], letter=[UNSOURCED] * 3, part="clean", role=role)
-    for kind in ("wrong_employer", "dropped_label", "raised_verb", "merged_facts"):
+    for kind in ("wrong_employer", "dropped_qualifier", "raised_verb", "merged_facts"):
         missable = kind in ("raised_verb", "merged_facts")
         folder.case(kind, [UNSOURCED] * 9 + [UNSEEN if missable else UNSOURCED], part="planted")
         for i in range(10):
@@ -161,7 +170,7 @@ def test_a_set_at_the_limits_meets_the_bar(folder):
      {"letter: false flags average at most 3", "letter: false flags at most 5 in a draft"}),
     (lambda f: (f.case("x", [UNSEEN], part="planted"),
                 f.label("x", "R0", "calm", planted=True, kind="wrong_employer")),
-     {"wrong_employer: all caught, of at least 10"}),
+     {"wrong_employer: 10 of 10 caught, of at least 10"}),
     (lambda f: (f.case("x", [UNSEEN], part="planted"),
                 f.label("x", "R0", "calm", planted=True, kind="raised_verb")),
      {"raised_verb: 9 of 10 caught, of at least 10"}),
@@ -241,8 +250,12 @@ def test_a_stopped_run_goes_on_with_the_sentences_left(folder, ollama, monkeypat
 
 def test_judging_waits_while_another_program_uses_ollama(folder, ollama):
     folder.case("a", [CLEAN])
-    server, own = "p1\ncollama\nf5\n", f"p{os.getpid()}\ncpython\nf9\n"
-    ollama.connected = [server + "p77\ncnode\nf3\n"] * 3 + [server + own]
+    def client(pid, command):
+        return f"p{pid}\nc{command}\nf3\nn127.0.0.1:5000->127.0.0.1:11434\n"
+    server = "p1\ncollama\nf5\nn127.0.0.1:11434->127.0.0.1:5000\n"
+    ollama.connected = [server + client(77, "node"), server + client(78, "ollama"),
+                        server + client(77, "node"),
+                        server + client(os.getpid(), "python") + client(2, "Ollama")]
     assert judge(folder) == 0
     assert len(ollama.sleeps) == 2
     assert ollama.asked == [CLEAN]
@@ -275,6 +288,14 @@ def test_a_label_that_does_not_fit_stops_the_scoring(folder, label, message):
         folder.score()
 
 
+def test_a_repeated_label_stops_the_scoring(folder):
+    folder.case("a", [UNSEEN])
+    folder.label("a", "R0", "calm offices")
+    folder.label("a", "R0", "calm offices")
+    with pytest.raises(ValueError, match="more than once"):
+        folder.score()
+
+
 def test_the_report_shows_counts_marks_and_misses(folder, capsys):
     folder.case("a", [UNSEEN])
     folder.label("a", "R0", "calm offices", kind="added_activity")
@@ -285,4 +306,4 @@ def test_the_report_shows_counts_marks_and_misses(folder, capsys):
     assert "Trust bar NOT met" in out
     counts, text = out.split("KEEP LOCAL")
     assert "calm offices" not in counts
-    assert "added_activity" in text and "calm offices" in text
+    assert "added_activity" in counts and "added_activity" in text and "calm offices" in text

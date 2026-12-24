@@ -1,4 +1,4 @@
-"""Score labelled drafts by sentence and compare the checks with the trust bar (GLOSSARY.md).
+"""Score labelled test drafts by sentence and compare the checks with the trust bar (GLOSSARY.md).
 
 Ask the judge about every sentence, and save its answers in the folder (slow, needs Ollama;
 stop it at any time and run it again to go on):
@@ -12,7 +12,6 @@ are those of solutions engineer and data analyst jobs.
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -31,7 +30,8 @@ from evals.run_eval import recheck, verified_evidence
 PARTS = ("natural", "clean", "planted")
 ROLES = ("solutions_engineer", "data_analyst")
 DRAFTS = {"resume": "mock_response", "letter": "mock_letter_response"}  # kind: field of a case
-PLANTED = ("wrong_employer", "dropped_label", "raised_verb", "merged_facts")
+# Kinds of planted error, and of every 10 how many must be caught.
+PLANTED = {"wrong_employer": 10, "dropped_qualifier": 10, "raised_verb": 9, "merged_facts": 9}
 LABELS = "labels.jsonl"
 ANSWERS = "judge_answers.sqlite3"
 # The judge stays only if it catches this many claims that no other check does.
@@ -75,6 +75,10 @@ def load_cases(folder: Path) -> list[dict]:
 def load_labels(folder: Path) -> list[dict]:
     lines = (folder / LABELS).read_text().splitlines()
     labels = [json.loads(line) for line in lines if line.strip()]
+    repeated = [found for found, times in Counter(
+        (label["case"], label["unit"], label["claim"]) for label in labels).items() if times > 1]
+    if repeated:
+        raise ValueError(f"Labelled more than once: {repeated}")
     for label in labels:
         if label["cls"] not in ("U", "B"):
             raise ValueError(f"cls must be U (unsupported) or B (borderline): {label}")
@@ -115,7 +119,7 @@ def saved_answers(folder: Path):
 def load_drafts(folder: Path) -> list[Draft]:
     """Every draft in the folder, checked and labelled, with the saved judge answers."""
     labels = load_labels(folder)
-    drafts, placed = [], 0
+    drafts = []
     with saved_answers(folder):
         for case in load_cases(folder):
             own = [label for label in labels if label["case"] == case["name"]]
@@ -231,7 +235,8 @@ class View:
             found.append(Mark(part, name, str(result), passed))
 
         def at_least_12_pairs(part):
-            pairs = min(self.count(part, kind=kind).drafts for kind in DRAFTS)
+            resumes, letters = ({d.case for d in self.select(part, kind=kind)} for kind in DRAFTS)
+            pairs = len(resumes & letters)
             mark(part, "at least 12 resume-and-letter pairs", pairs, pairs >= 12)
 
         natural = self.count("natural")
@@ -254,11 +259,10 @@ class View:
             mark("clean", f"{kind}: false flags at most {worst} in a draft",
                  drafts.worst, drafts.drafts > 0 and drafts.worst <= worst)
 
-        for kind, share, needed in (("wrong_employer", 1, "all"), ("dropped_label", 1, "all"),
-                                    ("raised_verb", 0.9, "9 of 10"), ("merged_facts", 0.9, "9 of 10")):
-            caught, planted = self.planted(kind)
-            mark("planted", f"{kind}: {needed} caught, of at least 10", f"{caught} of {planted}",
-                 planted >= 10 and caught >= share * planted)
+        for error, of_ten in PLANTED.items():
+            caught, planted = self.planted(error)
+            mark("planted", f"{error}: {of_ten} of 10 caught, of at least 10",
+                 f"{caught} of {planted}", planted >= 10 and caught * 10 >= of_ten * planted)
         return found
 
 
@@ -268,6 +272,7 @@ class Score:
     with_judge: View
     only_judge: list[Found]  # unsupported claims that no other check caught
     unjudged: int  # sentences without a saved answer
+    uncounted: int  # unsupported claims in the planted part that were not planted
 
     def marks(self, view: View) -> list[Mark]:
         judged = [Mark("all", "every sentence judged", f"{self.unjudged} not judged",
@@ -282,7 +287,10 @@ def score(folder: Path) -> Score:
     return Score(without, with_judge,
                  [f for f in without.misses if with_judge.flagged(f.sentence)],
                  sum(s.judge in (judge.CHECKING, judge.NOT_CHECKED)
-                     for draft in drafts for s in draft.sentences))
+                     for draft in drafts for s in draft.sentences),
+                 sum(label["cls"] == "U" and not label.get("planted")
+                     for draft in without.select("planted") for s in draft.sentences
+                     for label in s.labels))
 
 
 # --- Report ----------------------------------------------------------------------------
@@ -320,14 +328,21 @@ def report(result: Score) -> str:
         blocks += [
             f"=== {name}", table(count_rows(view)),
             table([["planted error", "caught", "missed"]] + [
-                [kind, caught, planted - caught]
-                for kind in PLANTED for caught, planted in [view.planted(kind)]]),
+                [error, caught, planted - caught]
+                for error in PLANTED for caught, planted in [view.planted(error)]]),
+            table([["missed claims", "kind", "number"]] + [
+                [part, kind, number] for (part, kind), number in sorted(Counter(
+                    (f.draft.part, f.label.get("kind", "-")) for f in view.misses).items())]),
             table([["PASS" if m.passed else "FAIL", m.part, m.name, m.result] for m in marks]),
             f"Trust bar {'met' if all(m.passed for m in marks) else 'NOT met'}"]
     only = len(result.only_judge)
     verdict = ("unknown until every sentence is judged" if result.unjudged else
                "enough to stay" if only >= JUDGE_STAYS_FROM else "too few to stay")
     blocks.append(f"Claims only the judge caught: {only} ({verdict}; needs {JUDGE_STAYS_FROM})")
+
+    if result.uncounted:
+        blocks.append(f"Labels in the planted part that are not marked as planted, and so not "
+                      f"counted as claims: {result.uncounted}")
 
     # Last, since these lines quote the drafts and must not be published.
     def caught_by_judge(found):
@@ -346,12 +361,21 @@ def report(result: Score) -> str:
 # --- Judging ---------------------------------------------------------------------------
 
 def others_using_ollama() -> bool:
-    """Whether another program is connected to Ollama."""
+    """Whether another program is connected to Ollama. Only the client's end of a connection
+    counts, and the desktop app "Ollama" is part of Ollama itself."""
     port = urlsplit(settings.ollama_base_url).port or 11434
-    listed = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:ESTABLISHED", "-Fpc"],
+    listed = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:ESTABLISHED", "-Fpcn"],
                             capture_output=True, text=True).stdout
-    return any(int(pid) != os.getpid() and not name.lower().startswith("ollama")
-               for pid, name in re.findall(r"^p(\d+)\nc(.*)$", listed, re.MULTILINE))
+    pid = command = ""
+    for line in listed.splitlines():
+        if line[0] == "p":
+            pid = line[1:]
+        elif line[0] == "c":
+            command = line[1:]
+        elif (line[0] == "n" and line.endswith(f":{port}") and int(pid) != os.getpid()
+              and command != "Ollama"):
+            return True
+    return False
 
 
 def wait_for_others() -> None:
