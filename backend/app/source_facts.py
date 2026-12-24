@@ -182,6 +182,11 @@ def source_facts(resume_text: str, evidence: list[dict]) -> list[SourceFact]:
                     for e in evidence]
 
 
+# Shared specific words that make a fact the likely source of a sentence, and that make it
+# clear which fact the sentence restates.
+LIKELY_MATCH, CLEAR_MATCH = 2, 3
+
+
 def closest_fact(text: str, facts: list[SourceFact], cited_ids: list[int]) -> SourceFact | None:
     """The fact a sentence most likely restates, by shared specific words and numbers.
 
@@ -194,16 +199,12 @@ def closest_fact(text: str, facts: list[SourceFact], cited_ids: list[int]) -> So
         keys = specific_keys(fact.text)
         shared = len(wanted & keys)
         cited = fact.record_id is not None and fact.record_id in cited_ids
-        if shared < 2:
+        if shared < LIKELY_MATCH:
             continue
         rank = (not fact.is_header, shared, cited, bool(fact.employer), shared / len(keys))
         if best_rank is None or rank > best_rank:
             best, best_rank = fact, rank
     return best
-
-
-# Shared specific words that make it clear which fact a sentence restates.
-CLEAR_MATCH = 3
 
 
 def clear_matches(text: str, facts: list[SourceFact]) -> list[SourceFact]:

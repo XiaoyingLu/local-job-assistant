@@ -14,6 +14,7 @@ Shop Assistant, Fabrikam (2020 - Present)
 - Ran two stock counts with handheld scanners.
 - Log broken scanners in the repair sheet and send them to the supplier.
 - Wrote 12 care leaflets about indoor plants.
+- Debugged label printer faults until weekly reprints fell from 40 to 5.
 - Cut waiting time at the till from 9 to 4 minutes by opening a second queue.
 Phone Assistant, Litware (2017 - 2020)
 - Took phone orders for 30 florists and told them about late vans.
@@ -43,7 +44,8 @@ def letter_flags(shop, *sentences):
     return flags(paragraph["sentences"][-1])
 
 
-@pytest.mark.parametrize("phrase", ["skilled in", "good at", "highly effective at", "well versed in"])
+@pytest.mark.parametrize("phrase", ["skilled in", "good at", "highly effective at", "well versed in",
+                                    "strong at"])
 def test_a_general_claim_of_skill_is_flagged(shop, phrase):
     [(word, flag)] = letter_flags(shop, f"I am {phrase} running stock counts with handheld scanners.").items()
     assert word in phrase and flag == ("inflating_word", False)
@@ -57,6 +59,7 @@ def test_a_claim_of_skill_that_a_source_makes_is_not_flagged(shop):
 
 def test_doing_the_work_is_not_a_claim_of_skill(shop):
     assert letter_flags(shop, "I ran two stock counts with handheld scanners.") == {}
+    assert letter_flags(shop, "I ran two effective in-store stock counts.") == {}
 
 
 @pytest.mark.parametrize("text, word", [
@@ -77,7 +80,10 @@ def test_a_result_that_the_source_does_not_state_is_flagged(shop, text, word):
     "Gave a talk about pond plants to local teachers, which led two schools to ask about visits.",
     "Gave a talk about pond plants to local teachers, resulting in two schools asking about visits.",
     "Gave a talk about pond plants to local teachers, resulting in requests about visits from two schools.",
+    "Gave a talk about pond plants to local teachers, leading to questions about visits from two schools.",
     # The same result with another verb, or another order.
+    "Debugged label printer faults, reducing weekly reprints from 40 to 5.",
+    "Debugged label printer faults, which cut weekly reprints from 40 to 5.",
     "Reduced waiting time at the till from 9 to 4 minutes by opening a second queue.",
     "Opened a second queue at the till, reducing waiting time from 9 to 4 minutes.",
     "Opened a second queue at the till, resulting in 4 minutes of waiting time.",
@@ -92,6 +98,10 @@ def test_a_result_that_the_source_states_is_not_flagged(shop, text):
      "to 4 minutes.", "cut"),
     ("I cut waiting time at the till from 9 to 4 minutes by logging broken scanners in the "
      "repair sheet.", "logging"),
+    ("I cut waiting time at the till from 9 to 4 minutes through logging broken scanners in the "
+     "repair sheet.", "logging"),
+    ("I logged broken scanners in the repair sheet, thereby cutting waiting time at the till from "
+     "9 to 4 minutes.", "cutting"),
     ("I wrote 12 care leaflets on the broken scanners I logged in the repair sheet.", "logged"),
 ])
 def test_two_facts_joined_as_if_they_were_one_are_flagged(shop, text, word):
@@ -156,6 +166,9 @@ def test_years_spread_over_more_kinds_of_work_are_flagged(shop, text):
     "Shop assistant with 6 years of experience in garden centre retail, after work in a bakery and a call centre.",
     "Shop assistant with 6 years of garden centre retail experience.",
     "Shop assistant with 6 years of experience.",
+    "Shop assistant with 6 years of experience in garden centre retail, previously in a bakery.",
+    "Shop assistant with 6 years of experience at Fabrikam in garden centre retail.",
+    "Shop assistant with 6 years of experience in garden centre retail where I ran two stock counts.",
     "Shop assistant with 6 years of experience in garden centre retail, complemented by work in a bakery.",
     "Shop assistant with six years of experience in garden centre retail, with Excel in the skills list.",
 ])

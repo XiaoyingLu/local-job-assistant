@@ -2,8 +2,8 @@
 
 Every sentence of a bullet, summary or letter paragraph gets its closest source fact
 and its own flags. The checks are those in services.py, without a few words that claim
-nothing and with a list of inflating words, plus two rules for errors that no word shows: a dropped
-qualifier and, in letters, a wrong employer. The backend decides whether a flag can be confirmed.
+nothing and with a list of inflating words, plus rules for errors that no word shows: a dropped
+qualifier, a wrong employer and those in claim_rules.py. The backend decides whether a flag can be confirmed.
 """
 import re
 from collections.abc import Iterator
@@ -16,7 +16,7 @@ from backend.app.services import (
     checked_letter_text, evidence_source_text, own_sources, source_actions, specific_keys, terms,
 )
 from backend.app.source_facts import (
-    SourceFact, clear_matches, closest_fact, employers_at, employers_named, same_employer, source_facts,
+    LIKELY_MATCH, SourceFact, clear_matches, closest_fact, employers_at, employers_named, same_employer, source_facts,
     stated_qualifiers,
 )
 
@@ -196,7 +196,7 @@ def dropped_qualifier(sentence: str, matches: list[SourceFact]) -> list[dict]:
 
 def wrong_employer(sentence: str, matches: list[SourceFact], named: set[str]) -> list[dict]:
     """A flag when the work a sentence restates does not belong to the employer
-    its paragraph last named. The word is the employer named, source_employer the right one."""
+    named for it (see check_sentence). The word is the employer named, source_employer the right one."""
     if not matches or not named or stated_qualifiers(sentence):
         return []
     if any(not fact.employer or same_employer(fact.employer, name)
@@ -228,21 +228,23 @@ class Sources:
         """The flags of the rules in claim_rules.py."""
         wanted = specific_keys(claim)
         facts = [fact.text for fact in self.facts if not fact.is_header]
-        near = [text for text in facts if len(wanted & specific_keys(text)) >= 2]
+        near = [text for text in facts if len(wanted & specific_keys(text)) >= LIKELY_MATCH]
         for words, kind, check in (
                 (claim_rules.skill_claims(claim, self.all_text), "inflating_word",
                  "unsupported_job_terms"),
                 (claim_rules.raised_verbs(claim, near), "scope_verb", "unsupported_actions"),
                 (claim_rules.tied_facts(claim, facts), "other_source", "mixed_source_terms"),
                 (claim_rules.added_results(claim, near), "added_outcome", "unsupported_outcomes"),
-                (claim_rules.widened_years(claim, self.resume_text), "widened_years",
-                 "widened_years")):
+                (claim_rules.widened_years(
+                    claim, self.resume_text, {fact.employer for fact in self.facts}),
+                 "widened_years", "widened_years")):
             yield from (flag(kind, word, check) for word in words)
 
     def check_sentence(self, text: str, claim: str, cited_ids: list[int],
                        named: set[str] = frozenset(), **options) -> dict:
         """The source fact and flags of one sentence. claim is the part of it that says
-        something about the user, named the employers its letter paragraph last named."""
+        something about the user, named the employers that the letter paragraph last named, or
+        that a resume sentence says the work was done at."""
         whole_claim, claim = claim, NO_CLAIM_RE.sub(" ", claim)
         source = closest_fact(claim, self.all_facts, cited_ids)
         found = check_claim(claim, cited_ids, self.job_description, self.resume_text,

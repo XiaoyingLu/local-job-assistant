@@ -2,16 +2,18 @@
 and data analyst jobs. The word checks in services.py cannot see these. Each rule returns the
 words to flag; sentence_checks.py makes the flags."""
 import re
+from typing import NamedTuple
 from backend.app.matching import canonical, key_set
 from backend.app.services import (
     NEUTRAL_ACTIONS, action_key, action_verbs, resume_lines, source_actions,
-    specific_keys, terms,
+    numbers, specific_keys, terms,
 )
+from backend.app.source_facts import CLEAR_MATCH, LIKELY_MATCH
 
 # "good at running stock counts" for a source that says "ran two stock counts".
 SKILL_CLAIM_RE = re.compile(
-    r"\b(?:good|great|excellent|skilled|skillful|talented|gifted|competent|capable|effective|"
-    r"fluent|versed) (?:at|in|with|of)\b", re.IGNORECASE)
+    r"\b(?:good|great|strong|excellent|skilled|skillful|talented|gifted|competent|capable|effective|"
+    r"fluent|versed) (?:at|in|with|of)\b(?!-)", re.IGNORECASE)
 
 
 def skill_claims(sentence: str, sources: str) -> list[str]:
@@ -29,6 +31,7 @@ def action_keys(words: str) -> frozenset[str]:
 # Verbs that say something changed.
 CHANGES = action_keys("improve increase reduce accelerate streamline optimize eliminate double")
 CHANGE_RE = re.compile(r"\b[a-z]+(?:ed|ing)\b(?![- ]edge)|\bcut\b|\bgrew\b", re.IGNORECASE)
+FROM_TO_RE = re.compile(r"\bfrom \W?\d[^;]*? to \W?\d[\d.,]*", re.IGNORECASE)
 # Links that present what follows as a result.
 RESULT_RE = re.compile(
     r"\b(?:result(?:ing|ed)? in|(?:leading|led) to)\b", re.IGNORECASE)
@@ -38,11 +41,12 @@ STATED_RESULT_RE = re.compile(
     re.IGNORECASE)
 # Someone asked for or planned something, which does not say that it happened.
 REQUEST_RE = re.compile(
-    r"\b(?:ask(?:s|ed|ing)?|request\w*|want(?:s|ed)?|suggest\w*|propos\w+|recommend\w*|"
+    r"\b(?:ask(?:s|ed|ing)?|request\w*|question\w*|[ei]nquir\w+|want(?:s|ed)?|suggest\w*|"
+    r"propos\w+|recommend\w*|"
     r"hop(?:ed|ing)|consider(?:ed|ing))\b", re.IGNORECASE)
 
 
-def changes(text: str) -> dict[str, str]:
+def change_verbs(text: str) -> dict[str, str]:
     """The verbs of change in a text, by their key."""
     found = {action_key(word): word.lower() for word in CHANGE_RE.findall(text)}
     return {key: word for key, word in found.items() if key in CHANGES}
@@ -53,8 +57,12 @@ def added_results(sentence: str, sources: list[str]) -> list[str]:
     may share all its other words."""
     if not sources:
         return []
-    stated = set().union(*map(changes, sources))
-    found = [word for key, word in changes(sentence).items() if key not in stated]
+    stated = set().union(*map(change_verbs, sources))
+    found = [word for key, word in change_verbs(sentence).items() if key not in stated]
+    # "Cut reprints from 40 to 5" where the source says that they "fell from 40 to 5".
+    if any(len(numbers(m.group()) & numbers(source)) == 2
+           for m in FROM_TO_RE.finditer(sentence) for source in sources):
+        found = []
     result = RESULT_RE.search(sentence)
     if result and not any(states_result(source, sentence) for source in sources):
         found.append(result.group().lower())
@@ -64,7 +72,7 @@ def added_results(sentence: str, sources: list[str]) -> list[str]:
 def states_result(source: str, sentence: str) -> bool:
     if REQUEST_RE.search(source) and not REQUEST_RE.search(sentence):
         return False
-    return bool(changes(source) or STATED_RESULT_RE.search(source))
+    return bool(change_verbs(source) or STATED_RESULT_RE.search(source))
 
 
 # --- Facts joined as one ----------------------------------------------------------------
@@ -72,9 +80,9 @@ def states_result(source: str, sentence: str) -> bool:
 # Where a sentence ties a second activity to the first: "by adding ...", "which cut ...",
 # "the faults I logged". Facts merely listed, as in "and I logged ...", are not tied.
 TIE_RE = re.compile(
-    r"\bby (?=[a-z]+ing\b)|\bwhich (?=[a-z]+ed\b|cut\b)|"
+    r"\b(?:by|through) (?=[a-z]+ing\b)|, (?:thereby )?(?=(?:cutting|reducing|increasing|improving)\b)|"
+    r"\bwhich (?=[a-z]+ed\b|cut\b)|"
     r"(?<![,;])(?<!\band)(?<!\bbut)\s(?=I [a-z]+ed\b)")
-CLEAR, SOME = 3, 2  # shared specific words that identify a fact, or make it likely
 
 
 def tied_facts(sentence: str, facts: list[str]) -> list[str]:
@@ -98,13 +106,13 @@ def tied_facts(sentence: str, facts: list[str]) -> list[str]:
     first, second = sentence[clause:start], sentence[start:]
     shared_first, facts_first = restated(first)
     shared_second, facts_second = restated(second)
-    if shared_first < SOME or shared_second < CLEAR:
+    if shared_first < LIKELY_MATCH or shared_second < CLEAR_MATCH:
         return []
     wanted = specific_keys(second)
-    if any(len(wanted & k) >= SOME for k in facts_first):
+    if any(len(wanted & k) >= LIKELY_MATCH for k in facts_first):
         return []
     # Two sources may describe the same work.
-    if any(len(a & b) >= CLEAR for a in facts_first for b in facts_second):
+    if any(len(a & b) >= CLEAR_MATCH for a in facts_first for b in facts_second):
         return []
     words = sentence[tie.end():].removeprefix("I ").split()
     return [words[0].lower()]
@@ -113,12 +121,13 @@ def tied_facts(sentence: str, facts: list[str]) -> list[str]:
 # --- Verbs for more than the user did -----------------------------------------------------
 
 # Verbs that finish a piece of work: "fixed" for a source that says "logged".
-FINISHES = action_keys("fix resolve solve repair correct eliminate")
+FINISHES = action_keys("fix mend resolve solve repair correct eliminate")
 # Another person as the subject of a verb: "An events manager planned the evening."
 OTHERS_RE = re.compile(
     r"(?<!with )(?<!for )(?<!to )\b(?:an?|the|our|my|another) (?:[\w-]+ ){0,3}?"
     r"(?:manager|lead|leader|director|supervisor|colleague|coworker|developer|"
-    r"engineer|analyst|designer|coordinator|consultant|teacher|team|vendor|supplier|contractor|agency) ([a-z]+ed|led|ran|wrote|built|made|drew|chose|set)\b",
+    r"engineer|analyst|designer|coordinator|consultant|teacher|team|vendor|supplier|contractor|agency) "
+    r"([a-z]+ed|led|ran|wrote|built|made|drew|chose|set)\b",
     re.IGNORECASE)
 
 
@@ -149,44 +158,52 @@ NUMBER_WORDS = {word: str(i) for i, word in enumerate(
 YEARS_RE = re.compile(rf"\b(\d+|{'|'.join(NUMBER_WORDS)})\+? years?\b", re.IGNORECASE)
 # Where a sentence turns from the work of those years to something else.
 YEARS_END_RE = re.compile(
-    r"[;.](?=\s|$)|,? \b(?:after|following|before|since|who|having)\b|"
+    r"[;.](?=\s|$)|,? \b(?:after|following|before|since|previously|formerly|where|who|having)\b|"
     r", (?:with|skilled|proficient|adept|known|including|[a-z]+ed (?:by|with))\b", re.IGNORECASE)
 YEARS_FILLER = frozenset(canonical(w) for w in (
     "experience experienced background professional hands-on career total combined overall "
-    "relevant practical industry role roles field job jobs as".split()))
+    "relevant practical industry role roles field job jobs as at".split()))
 
 
-def years_stated(text: str) -> tuple[str, str, str] | None:
-    """(number, phrase, text before "after ..." or the like) of a total of years."""
+class Years(NamedTuple):
+    """A total of years, as a text states it."""
+    number: str
+    phrase: str  # "6 years"
+    before: str
+    scope: str  # the work it is given for, up to "after ..." or the like
+
+
+def years_stated(text: str) -> Years | None:
     found = YEARS_RE.search(text)
     if not found:
         return None
     end = YEARS_END_RE.search(text, found.end())
     number = found.group(1).lower()
-    return NUMBER_WORDS.get(number, number), found.group(), text[:end.start() if end else None]
+    return Years(NUMBER_WORDS.get(number, number), found.group().lower(), text[:found.start()],
+                 text[found.end():end.start() if end else None])
 
 
-def widened_years(sentence: str, resume_text: str) -> list[str]:
+def widened_years(sentence: str, resume_text: str, employers: set[str]) -> list[str]:
     """The years in a sentence when it applies them to work that the resume line giving the
-    same years does not mention with them."""
+    same years does not mention with them. Naming an employer adds no kind of work."""
     said = years_stated(sentence)
     if not said:
         return []
-    number, phrase, scope = said
-    totals = [t for t in map(years_stated, resume_lines(resume_text)) if t and t[0] == number]
+    totals = [t for t in map(years_stated, resume_lines(resume_text))
+              if t and t.number == said.number]
     if not totals:
         return []  # a number that no source has is flagged as such
-    allowed = set().union(*(key_set(text, terms(text)) for _, _, text in totals))
-    after = scope[scope.index(phrase) + len(phrase):]
-    extra = {key for key in specific_keys(after) if not key.isdigit()} - allowed - YEARS_FILLER
-    return [phrase.lower()] if extra else []
+    given = " ".join([f"{t.before} {t.scope}" for t in totals] + sorted(employers))
+    extra = {key for key in specific_keys(said.scope) if not key.isdigit()}
+    return [said.phrase] if extra - key_set(given, terms(given)) - YEARS_FILLER else []
 
 
 # --- Plain rewordings -------------------------------------------------------------------
 
 # Words for telling or asking someone something, which claim the same activity.
 SAME_ACT = [frozenset(canonical(w) for w in group.split()) for group in (
-    "told tell telling informed communicated communicating", "asked asking request requested")]
+    "told tell telling informed communicated communicating",
+    "asked asking request requested question questions")]
 
 
 def plain_rewording(word: str, source: str) -> bool:
