@@ -172,11 +172,17 @@ For solutions engineer and data analyst jobs, every sentence of a bullet, the su
 ```
 
 - `source` is the resume line or record that shares the most specific words and numbers with the sentence, or `null` when none shares two. It is chosen from the resume and every verified record, also those retrieval did not give the draft, so that a confirmation for one source never covers a sentence about another. `employer` comes from the record, or from the title, employer and dates lines above a resume line; it is empty when they do not make it clear.
-- The word checks are those above with two changes; two rules for whole sentences are added. "at", "also", "where" and "such" are never flagged. Inflating words ("adept", "complex", "proven" …) are flagged whenever no source uses them, even if the job description does not either.
-- `kind` is `changed_number`, `scope_verb`, `inflating_word`, `added_outcome`, `other_source`, `unsupported_term` (a tool, a practice term or anything unclear), `invalid_reference`, `borderline_rewording`, `dropped_qualifier` or `wrong_employer`. `check` names the check above, or the rule, that raised it.
+- The word checks are those above with a few changes; rules for whole sentences are added. "at", "also", "where" and "such" are never flagged, nor is another word for telling or asking when the source says the same ("communicated" for "told"). Inflating words ("adept", "complex", "proven" …) are flagged whenever no source uses them, even if the job description does not either.
+- `kind` is `changed_number`, `scope_verb`, `inflating_word`, `added_outcome`, `other_source`, `unsupported_term` (a tool, a practice term or anything unclear), `invalid_reference`, `borderline_rewording`, `dropped_qualifier`, `wrong_employer` or `widened_years`. `check` names the check above, or the rule, that raised it.
 - `dropped_qualifier`: the sentence restates study, volunteering or a hobby without saying so. `word` is the missing label. A record counts as such when its category, role, project or details say so ("Coursework: ...", role "Volunteer"), and a resume line when it, its job title or its section heading does.
-- `wrong_employer` (letters only): the sentence restates work done for another employer than the last one its paragraph named; a mention in passing ("after leaving Fabrikam") does not count. `word` is the employer named, `source_employer` the one the source gives. Sentences that say they describe study, volunteering or a hobby are skipped.
+- `wrong_employer`: the sentence restates work done for another employer than the last one its paragraph named; a mention in passing ("after leaving Fabrikam") does not count. `word` is the employer named, `source_employer` the one the source gives. Sentences that say they describe study, volunteering or a hobby are skipped. In a resume draft, only an employer named after "at" in the same sentence counts.
 - Both rules need a clear match: at least three specific words shared with the source, and no other source that matches as well and would make the sentence right.
+- Five more rules catch claims made of words that the sources do use (`backend/app/claim_rules.py`):
+  - `inflating_word`: a general claim of skill, such as "good at running stock counts" for "ran two stock counts". The heading "SKILLS" does not support "skilled".
+  - `added_outcome`: a result that no matching source states, such as "increased school visits" where the source says a talk "led two schools to ask about visits".
+  - `other_source`: two facts joined as if one caused or explained the other ("cut waiting time by logging broken scanners").
+  - `scope_verb`: a verb that finishes work which the source only logs or passes on ("fixed"), or that the source gives to someone else ("An events manager planned the evening").
+  - `widened_years`: total years applied to more kinds of work than the resume line that gives them.
 - Only `borderline_rewording` is confirmable: an ordinary activity verb, clearly used as a verb, in a sentence whose source describes an activity. If the source describes a minor part ("assisted with the migration"), the verb ("migrated") is a `scope_verb` instead. A flag the user confirmed before may carry `earlier_confirmation` (see below).
 
 `validation` on each bullet, paragraph and summary still holds all flags of the passage, for the evals.
@@ -324,7 +330,7 @@ Measured on 2026-12-24 on two fictional candidates and six public postings, thre
 - The claims missed with the judge are an added outcome, in two drafts, and a general claim of skill.
 - **The judge stays**: only it caught 10 unsupported claims, and the rule set beforehand asked for at least 5. Eight of the 10 were planted. For two of those it also flags the sentence without the planted error.
 - The judge raises most of the false flags with the new prompts: 21 of 24.
-- One more round follows, with new candidates and postings, after the misses are fixed. These drafts cannot show that a fix works.
+- The rules in `backend/app/claim_rules.py` were added afterwards to catch these misses, so these drafts cannot show that they work. The table is not updated. One more round follows, with new candidates and postings.
 
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
