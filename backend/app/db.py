@@ -87,6 +87,11 @@ def init_db():
             employer TEXT DEFAULT '',
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS change_reasons (
+            kind_of_role TEXT PRIMARY KEY,
+            reason TEXT NOT NULL,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS judge_answers (
             sentence TEXT NOT NULL,
             source_hash TEXT NOT NULL,

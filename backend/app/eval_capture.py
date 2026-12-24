@@ -6,6 +6,7 @@ Used by the "Save as an evaluation case" form (POST /jobs/{id}/eval-case) and by
 import json
 import re
 from pathlib import Path
+from backend.app.change_reason import is_reason
 from backend.app.anonymize import anonymize, build_replacements
 
 MODEL_BULLET_FIELDS = ("original_context", "proposed_bullet", "evidence_used", "evidence_ids")
@@ -93,7 +94,9 @@ def build_eval_case(name: str, job: dict, resume_text: str, evidence: list[dict]
         case["mock_letter_response"] = {
             "paragraphs": [
                 {"text": p.get("text", ""), "evidence_ids": p.get("evidence_ids", [])}
-                for p in letter.get("paragraphs", []) if isinstance(p, dict)
+                for p in letter.get("paragraphs", [])
+                # The reason for changing role is personal, and no check reads it.
+                if isinstance(p, dict) and not is_reason(p)
             ],
             "gaps": letter.get("gaps", []),
         }

@@ -13,6 +13,11 @@ class JobCreate(BaseModel):
 class JobUpdate(BaseModel):
     kind_of_role: KindOfRole
 
+class ChangeReasonInput(BaseModel):
+    """The user's reason for changing role. An empty one removes the saved text."""
+    model_config = ConfigDict(str_strip_whitespace=True)
+    reason: str = Field(max_length=2000)
+
 class ExperienceItemInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     category: str = Field(min_length=2, max_length=80)
@@ -107,8 +112,14 @@ class LetterRecheck(BaseModel):
     letter: dict
 
 class LetterInput(BaseModel):
-    """The source facts to write a letter from, as suggested or swapped in."""
-    facts: list[SourceFactInput] = Field(max_length=100)
+    """What the user chose for a new letter."""
+    model_config = ConfigDict(str_strip_whitespace=True)
+    # The source facts to write it from, as suggested or swapped in, for the kinds of role
+    # whose letters are written from chosen facts.
+    facts: list[SourceFactInput] | None = Field(default=None, max_length=100)
+    # The reason for changing role in this letter. The saved one is only offered, so a letter
+    # sent without a reason gives none.
+    reason: str = Field(default="", max_length=2000)
 
 class LetterExport(BaseModel):
     paragraphs: list[str] = Field(min_length=1)
