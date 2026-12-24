@@ -293,6 +293,11 @@ python -m evals.generate_pairs evals/cases/private/my_set --database path/to/rob
 ```
 It writes two cases per posting, each with a resume draft and a letter: `robin-1-natural` from today's prompts and `robin-1-clean` from the new prompts, whose letters use the suggested facts as they are. Every draft is saved at once, so the command can be stopped and run again to go on, and it waits while another program is connected to Ollama. The checks run as part of drafting, but what they find is neither shown nor saved, so these stay test drafts. A letter whose lengthening request fails is made again by the next run. Do not change the prompts or `LETTER_EXPAND` between runs of one set: only a change of sources, posting or model is noticed. Run it once per candidate, with the same folder.
 
+Freeze the labels before any check runs on the drafts. `evals/unseen_labels.sha256` holds the checksums of the unseen set's drafts and labels, which stay local, so a later change can be seen and reported. From the repo root:
+```bash
+shasum -a 256 -c evals/unseen_labels.sha256
+```
+
 How it counts:
 - A flag on a sentence catches every unsupported claim in it.
 - A false flag is a flagged sentence without any label.
