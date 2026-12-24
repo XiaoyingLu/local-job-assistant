@@ -159,7 +159,9 @@ def run_case(case: dict, mock: bool, task: str = "resume", rules: RuleSet = ORIG
     mock_field, output_key = TASKS[task]
     original = services.generate
     if mock:
-        services.generate = lambda prompt, json_mode=False, model=None: json.dumps(case[mock_field])
+        # No facts chosen, for letters that ask for a choice first: the app then fills it up.
+        services.generate = lambda prompt, json_mode=False, model=None: json.dumps(
+            {"facts": [], **case[mock_field]})
     try:
         output = generate_for(case, task, rules)
     except RuntimeError as exc:

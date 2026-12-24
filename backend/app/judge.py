@@ -80,14 +80,14 @@ def bullet_source(bullet: dict, resume_text: str, evidence: list[dict]) -> str:
 def sentences_to_judge(output: dict, resume_text: str, evidence: list[dict],
                        everything: str) -> Iterator[tuple[dict, str | None]]:
     """Every sentence of a checked draft or letter with the source to judge it by, which is
-    None for a stock line."""
+    None for a stock line or one the app wrote."""
     for bullet in output.get("suggested_bullets", []):
         source = bullet_source(bullet, resume_text, evidence) or everything
         yield from ((sentence, source) for sentence in bullet["sentences"])
     yield from ((sentence, everything) for sentence in output.get("summary_sentences", []))
     for paragraph in output.get("paragraphs", []):
         for sentence in paragraph["sentences"]:
-            stock = STOCK_RE.fullmatch(sentence["text"])
+            stock = sentence.get("app_written") or STOCK_RE.fullmatch(sentence["text"])
             yield sentence, None if stock else everything
 
 

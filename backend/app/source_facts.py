@@ -14,6 +14,8 @@ class SourceFact:
     record_id: int | None = None  # None for a resume line
     is_header: bool = False  # a title, employer or dates line
     qualifiers: frozenset[str] = frozenset()  # "coursework": not ordinary work
+    title: str = ""  # the title held, as the source gives it
+    section: str = ""  # the resume heading it stands under
 
     def as_dict(self) -> dict:
         return {"type": "resume" if self.record_id is None else "evidence",
@@ -111,6 +113,25 @@ def employer_in(lines: list[str], known: list[str]) -> str:
     return ""
 
 
+# A company line that ends in a period without being a sentence: "Fabrikam Inc.".
+COMPANY_LINE_RE = re.compile(r"[^.]*\b(?:Inc|Ltd|Co|Corp)\.")
+
+
+def title_in(lines: list[str], employer: str) -> str:
+    """The title held in a job's header lines, or "" when none is recognised."""
+    for line in lines:
+        for part in re.split(r"[|,()•·\t]|\s{2,}|\sat\s", DATE_RE.sub("|", line)):
+            part = part.strip(" -–—:")
+            # "Fabrikam - Analyst" names both, but "Consultant - Data" is one title.
+            pieces = re.split(r"\s[–—-]\s", part)
+            others = [piece for piece in pieces if not (employer and same_employer(piece, employer))]
+            if len(others) < len(pieces):
+                part = " - ".join(others)
+            if TITLE_RE.search(part):
+                return part
+    return ""
+
+
 def source_facts(resume_text: str, evidence: list[dict]) -> list[SourceFact]:
     """Every resume line and evidence record, except headings and contact lines."""
     known = [e["company"].strip() for e in evidence if (e["company"] or "").strip()]
@@ -119,39 +140,46 @@ def source_facts(resume_text: str, evidence: list[dict]) -> list[SourceFact]:
     lines = resume_lines(resume_text)
     facts: list[SourceFact] = []
     header: list[str] = []
-    employer, names_employers = "", True
+    employer, title, section, names_employers = "", "", "", True
     section_qualifiers: frozenset[str] = frozenset()
     job_qualifiers: frozenset[str] = frozenset()
 
     def close_header():
-        nonlocal employer, job_qualifiers
+        nonlocal employer, title, job_qualifiers
         if header:
             named = header[1:] if header[0] == lines[0] else header  # the user's name
             employer = employer_in(named, known) if names_employers else ""
+            title = title_in(named, employer) if names_employers else ""
             job_qualifiers = frozenset().union(*map(stated_qualifiers, header))
-            facts.extend(SourceFact(line, employer, is_header=True) for line in header)
+            facts.extend(SourceFact(line, employer, is_header=True, title=title, section=section)
+                         for line in header)
             header.clear()
 
     for line in lines:
         if is_heading(line) or SECTION_RE.match(line):
             close_header()
-            employer, names_employers = "", not NO_EMPLOYER_RE.search(line)
+            employer, title, names_employers = "", "", not NO_EMPLOYER_RE.search(line)
+            section = line
             section_qualifiers, job_qualifiers = stated_qualifiers(line), frozenset()
             if not is_heading(line) and ":" in line:
-                facts.append(SourceFact(line, qualifiers=section_qualifiers))
+                facts.append(SourceFact(line, qualifiers=section_qualifiers, section=section))
         elif "@" in line:
             close_header()
-        elif (len(line.split()) <= 12 and not line.endswith(".") and not action_verbs(line)
+        elif (len(line.split()) <= 12
+              and (not line.endswith(".") or COMPANY_LINE_RE.fullmatch(line))
+              and not action_verbs(line)
               and not any(line.startswith(b) for b in bullets)):
             header.append(line)
         else:
             close_header()
             facts.append(SourceFact(
                 line, employer,
-                qualifiers=section_qualifiers | job_qualifiers | stated_qualifiers(line)))
+                qualifiers=section_qualifiers | job_qualifiers | stated_qualifiers(line),
+                title=title, section=section))
     close_header()
     return facts + [SourceFact(e["content"], (e["company"] or "").strip(), e["id"],
-                               qualifiers=record_qualifiers(e)) for e in evidence]
+                               qualifiers=record_qualifiers(e), title=(e["role"] or "").strip())
+                    for e in evidence]
 
 
 def closest_fact(text: str, facts: list[SourceFact], cited_ids: list[int]) -> SourceFact | None:

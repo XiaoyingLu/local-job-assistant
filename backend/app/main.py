@@ -5,7 +5,7 @@ from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
     AcceptedTermsInput, DraftRecheck, EvalCaseCapture, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, ProfileImport, ProfileInput,
-    LetterExport, LetterRecheck, PositionInput, WordConfirmationInput
+    LetterExport, LetterInput, LetterRecheck, PositionInput, WordConfirmationInput
 )
 from datetime import date
 from backend.app.config import settings
@@ -18,6 +18,9 @@ from backend.app.judge import add_statuses
 from backend.app.matching import canonical
 from backend.app.rule_sets import ORIGINAL, RuleSet, rules_for
 from backend.app.services import analyze_job, baseline_match, suggest_positions
+from backend.app.short_letters import (
+    MAX_FACTS, MIN_FACTS, LetterFact, count_work, find_fact, usable_facts,
+)
 from backend.app.source_facts import SourceFact, source_facts
 from backend.app.ollama_client import generate
 
@@ -593,19 +596,68 @@ def load_sources(job_description: str, used_ids: set[str] | None = None):
         evidence, retrieval = select_evidence(conn, records, job_description)
     return resume["raw_text"], evidence, retrieval
 
-@app.post("/jobs/{job_id}/cover-letter")
-def cover_letter(job_id: int):
+NO_CHOICE = ("Letters for jobs of this kind of role are written from all your sources, not from "
+             "chosen facts")
+
+@app.post("/jobs/{job_id}/cover-letter/facts")
+def suggest_letter_facts(job_id: int):
+    """Suggest the source facts for a short letter (one model call), beside every other
+    fact the user may choose instead."""
     job = fetch_job(job_id)
     rules = drafting_rules(job)
-    resume_text, evidence, retrieval = load_sources(job["description"])
+    if not rules.suggest_facts:
+        raise HTTPException(status_code=400, detail=NO_CHOICE)
+    resume_text, evidence = load_all_sources(job)
+    try:
+        return rules.suggest_facts(job["description"], resume_text, evidence)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+def load_all_sources(job: dict) -> tuple[str, list[dict]]:
+    """The resume and every verified record, since the user may choose any of them."""
+    resume_text, evidence, _ = load_sources(job["description"], used_ids=set())
+    return resume_text, evidence
+
+def kept_facts(request: LetterInput, resume_text: str, evidence: list[dict]) -> list[LetterFact]:
+    usable = usable_facts(resume_text, evidence)
+    kept: list[LetterFact] = []
+    for shown in request.facts:
+        fact = find_fact(SourceFact(**shown.model_dump()), usable)
+        if not fact:
+            raise HTTPException(status_code=409, detail="A chosen fact has changed in your "
+                                "sources since; suggest facts again")
+        if fact not in kept:
+            kept.append(fact)
+    if not MIN_FACTS <= count_work(kept) <= MAX_FACTS:
+        raise HTTPException(status_code=400, detail=f"Choose {MIN_FACTS} to {MAX_FACTS} facts; "
+                            f"{count_work(kept)} chosen. Study and unpaid work does not count")
+    return kept
+
+@app.post("/jobs/{job_id}/cover-letter")
+def cover_letter(job_id: int, request: LetterInput | None = None):
+    """Write a letter: from the facts the user kept if the job's kind of role has them
+    chosen, otherwise from all sources."""
+    job = fetch_job(job_id)
+    rules = drafting_rules(job)
+    chosen, retrieval = {}, None
+    if rules.suggest_facts:
+        if not request:
+            raise HTTPException(status_code=400, detail="Choose the facts for this letter first")
+        resume_text, evidence = load_all_sources(job)
+        chosen["facts"] = kept_facts(request, resume_text, evidence)
+    elif request:
+        raise HTTPException(status_code=400, detail=NO_CHOICE)
+    else:
+        resume_text, evidence, retrieval = load_sources(job["description"])
     try:
         letter = rules.write_cover_letter(
             job["description"], job["title"], job["company"] or "", resume_text, evidence,
-            load_confirmed(rules),
+            load_confirmed(rules), **chosen,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
-    letter["retrieval"] = retrieval
+    if retrieval:
+        letter["retrieval"] = retrieval
     return with_judge(rules, letter, resume_text, evidence)
 
 @app.post("/jobs/{job_id}/cover-letter/recheck")
@@ -633,6 +685,9 @@ def expand_letter(job_id: int, request: LetterRecheck):
     The original letter comes back, with length.expand_note, if it cannot be lengthened."""
     job = fetch_job(job_id)
     rules = drafting_rules(job)
+    if not rules.expand_cover_letter:
+        raise HTTPException(status_code=400,
+                            detail="Letters for jobs of this kind of role are kept short")
     letter = request.letter
     if not isinstance(letter.get("paragraphs"), list) or not letter["paragraphs"]:
         raise HTTPException(status_code=400, detail="Letter has no paragraphs")

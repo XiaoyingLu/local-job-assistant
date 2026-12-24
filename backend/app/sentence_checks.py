@@ -306,23 +306,25 @@ def validate_draft(draft: dict, job_description: str, resume_text: str, evidence
 
 def validate_letter(letter: dict, job_description: str, job_title: str, company: str,
                     resume_text: str, evidence: list[dict],
-                    confirmed: Confirmations | None = None) -> dict:
-    """As services.validate_letter, with sentences on each paragraph."""
+                    confirmed: Confirmations | None = None,
+                    no_claims: frozenset[str] | set[str] = frozenset()) -> dict:
+    """As services.validate_letter, with sentences on each paragraph. no_claims are
+    sentences written by the app, which claim nothing about the user."""
     letter = services.validate_letter(letter, job_description, job_title, company,
                                       resume_text, evidence)
     sources = Sources(job_description, resume_text, evidence, confirmed)
     for paragraph in letter["paragraphs"]:
         paragraph["sentences"], paragraph["validation"] = sources.check_passage(
             paragraph["text"], paragraph["evidence_ids"],
-            claim_of=lambda s: checked_letter_text(s, job_title, company),
+            claim_of=lambda s: (
+                "" if s in no_claims else checked_letter_text(s, job_title, company)),
             check_employers=True, check_mixing=False, ignore_keys=LETTER_KEYS)
     letter["validation_summary"]["paragraphs_needing_review"] = sum(
         p["validation"]["needs_review"] for p in letter["paragraphs"])
     return letter
 
 
-# Drafting, with the output checked by sentence. Resume drafts restate source facts;
-# letters still use the original prompts.
+# Resume drafts that restate source facts. Letters are written in short_letters.py.
 
 def without_notes(evidence: list[dict]) -> list[dict]:
     """The records as the model gets them: no evidence note, since the checks do not
@@ -335,21 +337,3 @@ def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
     draft = services.tailor_resume(job_description, resume_text, without_notes(evidence),
                                    rules=services.RESTATE_RULES)
     return validate_draft(draft, job_description, resume_text, evidence, confirmed)
-
-
-def write_cover_letter(job_description: str, job_title: str, company: str, resume_text: str,
-                       evidence: list[dict], confirmed: Confirmations | None = None,
-                       expand: bool | None = None) -> dict:
-    letter = services.write_cover_letter(job_description, job_title, company, resume_text,
-                                         without_notes(evidence), expand=expand)
-    return validate_letter(letter, job_description, job_title, company, resume_text,
-                           evidence, confirmed)
-
-
-def expand_cover_letter(letter: dict, job_description: str, job_title: str, company: str,
-                        resume_text: str, evidence: list[dict],
-                        confirmed: Confirmations | None = None) -> dict:
-    letter = services.expand_cover_letter(letter, job_description, job_title, company,
-                                          resume_text, without_notes(evidence))
-    return validate_letter(letter, job_description, job_title, company, resume_text,
-                           evidence, confirmed)
