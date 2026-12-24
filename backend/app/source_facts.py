@@ -254,3 +254,9 @@ def employers_named(sentence: str, facts: list[SourceFact]) -> tuple[set[str], s
             if not PASSING_RE.search(sentence[:found.start()]):
                 placed.add(name)
     return named, placed
+
+
+def employers_at(sentence: str, facts: list[SourceFact]) -> set[str]:
+    """The employers of the sources that a sentence names after "at"."""
+    return {name for name in employers_named(sentence, facts)[1]
+            if re.search(rf"\bat {re.escape(name)}(?!\w)", sentence, re.IGNORECASE)}

@@ -6,16 +6,17 @@ nothing and with a list of inflating words, plus two rules for errors that no wo
 qualifier and, in letters, a wrong employer. The backend decides whether a flag can be confirmed.
 """
 import re
-from backend.app import services
+from collections.abc import Iterator
+from backend.app import claim_rules, services
 from backend.app.confirmations import Confirmations
 from backend.app.matching import SCOPE_KEYS, canonical
 from backend.app.services import (
     FLAG_KINDS, LETTER_KEYS, NEUTRAL_ACTIONS, OUTCOME_RE, STRONG_ACTIONS,
     WEAK_ACTIONS, action_verbs, all_source_text, check_claim,
-    checked_letter_text, evidence_source_text, own_sources, source_actions, terms,
+    checked_letter_text, evidence_source_text, own_sources, source_actions, specific_keys, terms,
 )
 from backend.app.source_facts import (
-    SourceFact, clear_matches, closest_fact, employers_named, same_employer, source_facts,
+    SourceFact, clear_matches, closest_fact, employers_at, employers_named, same_employer, source_facts,
     stated_qualifiers,
 )
 
@@ -45,9 +46,10 @@ def split_sentences(text: str) -> list[str]:
 NO_CLAIM_RE = re.compile(r"(?<![\w-])(?:at|also|where|such)(?![\w-])", re.IGNORECASE)
 
 # Inflating words, one family per line: a source that says "proficient" supports
-# "proficiency".
+# "proficiency". Matched as written, since other forms may praise nothing: the heading
+# "SKILLS" does not support "skilled".
 INFLATING_FAMILIES = {
-    canonical(word): group.split()[0]
+    word: group.split()[0]
     for group in (
         "adept adeptly", "complex complexity complexities", "proven", "expert expertly expert-level",
         "expertise", "proficient proficiency proficiently", "robust robustly robustness",
@@ -68,7 +70,7 @@ INFLATING_PHRASE_RE = re.compile(
 def inflating_words(text: str) -> dict[str, str]:
     """The inflating words of a text, each with its family."""
     words = sorted(terms(text)) + [m.lower() for m in INFLATING_PHRASE_RE.findall(text)]
-    families = {w: INFLATING_FAMILIES.get(canonical(w.replace(" ", "-"))) for w in words}
+    families = {w: INFLATING_FAMILIES.get(w.replace(" ", "-")) for w in words}
     return {word: family for word, family in families.items() if family}
 
 
@@ -163,7 +165,7 @@ def word_flag(word: str, check: str, sentence: str, outcome_keys: set[str],
     key = canonical(word)
     if check == "unsupported_numbers" or word[:1].isdigit():
         return flag("changed_number", word, check)
-    if key in INFLATING_FAMILIES:
+    if word.lower() in INFLATING_FAMILIES:
         return flag("inflating_word", word, check)
     if key in STRONG_ACTIONS or key in SCOPE_KEYS or check == "unsupported_actions":
         return flag("scope_verb", word, check)
@@ -180,7 +182,7 @@ def word_flag(word: str, check: str, sentence: str, outcome_keys: set[str],
 
 
 # Checks of a whole sentence, which no word check covers and no confirmation clears.
-RULE_KINDS = ("dropped_qualifier", "wrong_employer")
+RULE_KINDS = ("dropped_qualifier", "wrong_employer", "widened_years")
 
 
 def dropped_qualifier(sentence: str, matches: list[SourceFact]) -> list[dict]:
@@ -219,13 +221,29 @@ class Sources:
         # What the source of a sentence is chosen from. A draft may be given only some records.
         self.all_facts = source_facts(resume_text, evidence + [
             item for item in self.confirmed.records if item["id"] not in self.by_id])
-        self.inflating = set(inflating_words(all_source_text(resume_text, self.by_id)).values())
+        self.all_text = all_source_text(resume_text, self.by_id)
+        self.inflating = set(inflating_words(self.all_text).values())
+
+    def claim_flags(self, claim: str) -> Iterator[dict]:
+        """The flags of the rules in claim_rules.py."""
+        wanted = specific_keys(claim)
+        facts = [fact.text for fact in self.facts if not fact.is_header]
+        near = [text for text in facts if len(wanted & specific_keys(text)) >= 2]
+        for words, kind, check in (
+                (claim_rules.skill_claims(claim, self.all_text), "inflating_word",
+                 "unsupported_job_terms"),
+                (claim_rules.raised_verbs(claim, near), "scope_verb", "unsupported_actions"),
+                (claim_rules.tied_facts(claim, facts), "other_source", "mixed_source_terms"),
+                (claim_rules.added_results(claim, near), "added_outcome", "unsupported_outcomes"),
+                (claim_rules.widened_years(claim, self.resume_text), "widened_years",
+                 "widened_years")):
+            yield from (flag(kind, word, check) for word in words)
 
     def check_sentence(self, text: str, claim: str, cited_ids: list[int],
                        named: set[str] = frozenset(), **options) -> dict:
         """The source fact and flags of one sentence. claim is the part of it that says
         something about the user, named the employers its letter paragraph last named."""
-        claim = NO_CLAIM_RE.sub(" ", claim)
+        whole_claim, claim = claim, NO_CLAIM_RE.sub(" ", claim)
         source = closest_fact(claim, self.all_facts, cited_ids)
         found = check_claim(claim, cited_ids, self.job_description, self.resume_text,
                             self.by_id, **options)
@@ -245,6 +263,12 @@ class Sources:
             if family not in self.inflating:
                 flags.setdefault(canonical(word),
                                  flag("inflating_word", word, "unsupported_job_terms"))
+        flags = {key: f for key, f in flags.items()
+                 if not (source and claim_rules.plain_rewording(f["word"], source.text))}
+        for found_flag in self.claim_flags(whole_claim):
+            key = canonical(found_flag["word"].split()[0])
+            if key not in flags or flags[key]["confirmable"]:
+                flags[key] = found_flag
         # A confirmation clears only what may be confirmed.
         cleared = [f for key, f in flags.items()
                    if f["confirmable"] and self.confirmed.covers(key, source)]
@@ -264,7 +288,8 @@ class Sources:
         the form of services.check_claim, which the evals and summaries count."""
         sentences, current = [], set()
         for sentence in split_sentences(text):
-            named = set()
+            # A bullet has no employer of its own, so only "at Fabrikam" places its work.
+            named = employers_at(sentence, self.facts)
             if check_employers:  # a name holds until the paragraph places work elsewhere
                 mentioned, placed = employers_named(sentence, self.facts)
                 current = placed or current

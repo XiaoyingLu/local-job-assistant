@@ -110,6 +110,7 @@ SENTENCE_FLAG_LABELS = {
     "unsupported_term": "not found in your sources",
     "dropped_qualifier": "label left out; say so in this sentence",
     "wrong_employer": "wrong employer; your source places this work at {source_employer}",
+    "widened_years": "applied to more kinds of work than your resume gives these years for",
     "borderline_rewording": "may suggest a different kind of work; you can confirm it",
 }
 
