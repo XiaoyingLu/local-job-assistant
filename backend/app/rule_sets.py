@@ -15,6 +15,9 @@ class RuleSet:
     write_cover_letter: Callable[..., dict]
     expand_cover_letter: Callable[..., dict]
     validate_letter: Callable[..., dict]
+    # Whether a word is confirmed for one source fact (Confirmations) or everywhere
+    # (accepted terms). The functions above take the matching kind as their last argument.
+    confirms_by_fact: bool = False
 
 
 ORIGINAL = RuleSet(
@@ -34,6 +37,7 @@ SENTENCE = RuleSet(
     write_cover_letter=sentence_checks.write_cover_letter,
     expand_cover_letter=sentence_checks.expand_cover_letter,
     validate_letter=sentence_checks.validate_letter,
+    confirms_by_fact=True,
 )
 
 RULE_SETS = {rules.name: rules for rules in (ORIGINAL, SENTENCE)}

@@ -80,6 +80,20 @@ class AcceptedTermsInput(BaseModel):
                   "unsupported_actions"]
     note: str = Field(default="", max_length=500)
 
+class ConfirmedSource(BaseModel):
+    record_id: int | None = None
+    text: str
+    employer: str = ""
+
+class WordConfirmationInput(BaseModel):
+    """A flagged word of one sentence, with the draft or letter it is in and the source
+    fact shown for it."""
+    draft: dict | None = None
+    letter: dict | None = None
+    sentence: str = Field(min_length=1)
+    word: str = Field(min_length=1, max_length=200)
+    source: ConfirmedSource | None = None
+
 class DraftRecheck(BaseModel):
     draft: dict
 

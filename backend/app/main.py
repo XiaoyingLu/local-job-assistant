@@ -5,10 +5,11 @@ from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
     AcceptedTermsInput, DraftRecheck, EvalCaseCapture, JobCreate, JobUpdate, ExperienceItemInput, ExportRequest, ProfileImport, ProfileInput,
-    LetterExport, LetterRecheck, PositionInput
+    LetterExport, LetterRecheck, PositionInput, WordConfirmationInput
 )
 from datetime import date
 from backend.app.config import settings
+from backend.app.confirmations import Confirmations, WordConfirmation, same_fact
 from backend.app.exporter import build_cover_letter_docx, build_resume_docx
 from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
@@ -16,6 +17,7 @@ from backend.app.eval_capture import build_eval_case, write_case
 from backend.app.matching import canonical
 from backend.app.rule_sets import ORIGINAL, RuleSet, rules_for
 from backend.app.services import analyze_job, baseline_match, suggest_positions
+from backend.app.source_facts import SourceFact, source_facts
 from backend.app.ollama_client import generate
 
 app = FastAPI(title="Local AI Job Assistant", version="0.2.0")
@@ -384,7 +386,7 @@ def tailor(job_id: int):
     # remain stored in the library for the user to validate later.
     resume_text, evidence, retrieval = load_sources(job["description"])
     try:
-        draft = rules.tailor_resume(job["description"], resume_text, evidence, load_accepted_keys())
+        draft = rules.tailor_resume(job["description"], resume_text, evidence, load_confirmed(rules))
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
@@ -397,14 +399,112 @@ def recheck_draft(job_id: int, request: DraftRecheck):
     bullets or confirming words, without calling the model. Uses the evidence
     records the draft was generated from that are still verified."""
     job = fetch_job(job_id)
-    draft = request.draft
+    return check_draft(job, request.draft, load_confirmed(recheck_rules(job)))
+
+def check_draft(job: dict, draft: dict, confirmed) -> dict:
     if not isinstance(draft.get("suggested_bullets"), list):
         raise HTTPException(status_code=400, detail="Draft has no suggested_bullets")
     resume_text, evidence, _ = load_sources(
         job["description"], set(draft.get("evidence_index") or {})
     )
     return recheck_rules(job).validate_draft(
-        draft, job["description"], resume_text, evidence, load_accepted_keys())
+        draft, job["description"], resume_text, evidence, confirmed)
+
+def load_confirmed(rules: RuleSet) -> Confirmations | dict[str, set[str]]:
+    """What the user confirmed, in the form a rule set takes."""
+    return load_confirmations() if rules.confirms_by_fact else load_accepted_keys()
+
+def confirmed_source(row) -> SourceFact:
+    return SourceFact(row["source_text"], row["employer"], row["record_id"])
+
+def load_confirmations() -> Confirmations:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM word_confirmations ORDER BY id").fetchall()
+    return Confirmations(
+        words=tuple(WordConfirmation(row["term_key"], confirmed_source(row)) for row in rows),
+        everywhere=frozenset().union(*load_accepted_keys().values()),
+        records=load_verified_records())
+
+def load_verified_records() -> tuple[dict, ...]:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM experience_items WHERE verified=1 ORDER BY id").fetchall()
+    return tuple(serialize_experience(row) for row in rows)
+
+@app.post("/jobs/{job_id}/confirmations", status_code=201)
+def confirm_word(job_id: int, request: WordConfirmationInput):
+    """Confirm a borderline rewording for the source fact it describes. The draft is
+    checked again here, so only what the checks call confirmable can be confirmed."""
+    job = fetch_job(job_id)
+    if not recheck_rules(job).confirms_by_fact:
+        raise HTTPException(status_code=400, detail="Words are not confirmed for one source "
+                            "fact in jobs of this kind of role; use the confirmed words instead")
+    if (request.draft is None) == (request.letter is None):
+        raise HTTPException(status_code=400, detail="Send either a draft or a letter")
+    # Without the confirmations, so that a word confirmed before is found too.
+    nothing = Confirmations(records=load_verified_records())
+    if request.draft is not None:
+        checked = check_draft(job, request.draft, nothing)
+        passages = [b["sentences"] for b in checked["suggested_bullets"]]
+        passages.append(checked["summary_sentences"])
+    else:
+        checked = check_letter(job, request.letter, nothing)
+        passages = [p["sentences"] for p in checked["paragraphs"]]
+    shown = request.source and SourceFact(**request.source.model_dump())
+    sentences = [
+        s for passage in passages for s in passage if s["text"] == request.sentence
+        and (same_fact(shown, source_fact(s)) if shown and s["source"]
+             else not shown and not s["source"])]
+    if not sentences:
+        raise HTTPException(status_code=409, detail="This sentence or its source has changed; "
+                            "re-check the draft first")
+    key = canonical(request.word)
+    flags = [f for s in sentences for f in s["flags"] if canonical(f["word"]) == key]
+    if not flags:
+        raise HTTPException(status_code=400, detail="This word is not flagged in this sentence")
+    if not all(f["confirmable"] for f in flags):
+        raise HTTPException(status_code=400, detail="This flag cannot be confirmed; "
+                            "edit the sentence or its source instead")
+    source = source_fact(sentences[0])
+    with connect() as conn:
+        same_word = conn.execute(
+            "SELECT * FROM word_confirmations WHERE term_key=?", (key,)).fetchall()
+        row = next((r for r in same_word if same_fact(confirmed_source(r), source)), None)
+        if not row:
+            cur = conn.execute(
+                """INSERT INTO word_confirmations (term_key, word, record_id, source_text, employer)
+                VALUES (?, ?, ?, ?, ?)""",
+                (key, flags[0]["word"], source.record_id, source.text, source.employer))
+            row = conn.execute("SELECT * FROM word_confirmations WHERE id=?",
+                               (cur.lastrowid,)).fetchone()
+    return serialize_confirmation(row)
+
+def source_fact(sentence: dict) -> SourceFact:
+    """The source fact of a checked sentence that has one."""
+    source = sentence["source"]
+    return SourceFact(source["text"], source["employer"], source["record_id"])
+
+def serialize_confirmation(row) -> dict:
+    return {"id": row["id"], "word": row["word"], "created_at": row["created_at"],
+            "source": confirmed_source(row).as_dict()}
+
+@app.get("/confirmations")
+def list_confirmations():
+    """Every confirmation, with whether its source is still as it was then."""
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM word_confirmations ORDER BY word, id").fetchall()
+        resume = conn.execute("SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1").fetchone()
+        records = conn.execute("SELECT * FROM experience_items").fetchall()
+    facts = source_facts(resume["raw_text"] if resume else "", [dict(r) for r in records])
+    return [{**serialize_confirmation(row),
+             "applies": any(same_fact(confirmed_source(row), fact) for fact in facts)}
+            for row in rows]
+
+@app.delete("/confirmations/{confirmation_id}", status_code=204)
+def delete_confirmation(confirmation_id: int):
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM word_confirmations WHERE id=?", (confirmation_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Confirmation not found")
 
 def load_accepted_keys() -> dict[str, set[str]]:
     with connect() as conn:
@@ -475,7 +575,7 @@ def cover_letter(job_id: int):
     try:
         letter = rules.write_cover_letter(
             job["description"], job["title"], job["company"] or "", resume_text, evidence,
-            load_accepted_keys(),
+            load_confirmed(rules),
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
@@ -486,7 +586,9 @@ def cover_letter(job_id: int):
 def recheck_cover_letter(job_id: int, request: LetterRecheck):
     """Re-run the checks on an edited letter without calling the model."""
     job = fetch_job(job_id)
-    letter = request.letter
+    return check_letter(job, request.letter, load_confirmed(recheck_rules(job)))
+
+def check_letter(job: dict, letter: dict, confirmed) -> dict:
     if not isinstance(letter.get("paragraphs"), list):
         raise HTTPException(status_code=400, detail="Letter has no paragraphs")
     resume_text, evidence, _ = load_sources(
@@ -494,7 +596,7 @@ def recheck_cover_letter(job_id: int, request: LetterRecheck):
     )
     return recheck_rules(job).validate_letter(
         letter, job["description"], job["title"], job["company"] or "", resume_text,
-        evidence, load_accepted_keys(),
+        evidence, confirmed,
     )
 
 @app.post("/jobs/{job_id}/cover-letter/expand")
@@ -509,15 +611,15 @@ def expand_letter(job_id: int, request: LetterRecheck):
     resume_text, evidence, _ = load_sources(
         job["description"], set(letter.get("evidence_index") or {})
     )
-    accepted = load_accepted_keys()
+    confirmed = load_confirmed(rules)
     letter = rules.validate_letter(
         letter, job["description"], job["title"], job["company"] or "", resume_text,
-        evidence, accepted,
+        evidence, confirmed,
     )
     letter["length"].pop("expand_note", None)
     return rules.expand_cover_letter(
         letter, job["description"], job["title"], job["company"] or "", resume_text,
-        evidence, accepted,
+        evidence, confirmed,
     )
 
 @app.post("/jobs/{job_id}/cover-letter/export")
