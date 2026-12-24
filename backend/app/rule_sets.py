@@ -18,6 +18,8 @@ class RuleSet:
     # Whether a word is confirmed for one source fact (Confirmations) or everywhere
     # (accepted terms). The functions above take the matching kind as their last argument.
     confirms_by_fact: bool = False
+    # Whether the judge gives the sentences a status after the checks (judge.py).
+    judged: bool = False
 
 
 ORIGINAL = RuleSet(
@@ -38,6 +40,7 @@ SENTENCE = RuleSet(
     expand_cover_letter=sentence_checks.expand_cover_letter,
     validate_letter=sentence_checks.validate_letter,
     confirms_by_fact=True,
+    judged=True,
 )
 
 RULE_SETS = {rules.name: rules for rules in (ORIGINAL, SENTENCE)}

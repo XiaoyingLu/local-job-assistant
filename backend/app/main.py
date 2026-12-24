@@ -4,7 +4,7 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
-    AcceptedTermsInput, DraftRecheck, EvalCaseCapture, JobCreate, JobUpdate, ExperienceItemInput, ExportRequest, ProfileImport, ProfileInput,
+    AcceptedTermsInput, DraftRecheck, EvalCaseCapture, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, ProfileImport, ProfileInput,
     LetterExport, LetterRecheck, PositionInput, WordConfirmationInput
 )
 from datetime import date
@@ -14,6 +14,7 @@ from backend.app.exporter import build_cover_letter_docx, build_resume_docx
 from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
 from backend.app.eval_capture import build_eval_case, write_case
+from backend.app.judge import add_statuses
 from backend.app.matching import canonical
 from backend.app.rule_sets import ORIGINAL, RuleSet, rules_for
 from backend.app.services import analyze_job, baseline_match, suggest_positions
@@ -291,6 +292,11 @@ def recheck_rules(job: dict) -> RuleSet:
     draft made before jobs had a kind can be re-checked without one."""
     return rules_for(job["kind_of_role"]) if job["kind_of_role"] else ORIGINAL
 
+def with_judge(rules: RuleSet, output: dict, resume_text: str, evidence: list[dict],
+               ask_judge: bool = False) -> dict:
+    """A checked draft or letter, with judge statuses if its rule set uses the judge."""
+    return add_statuses(output, resume_text, evidence, ask_judge) if rules.judged else output
+
 @app.get("/jobs/{job_id}")
 def get_job(job_id: int):
     return fetch_job(job_id)
@@ -391,7 +397,7 @@ def tailor(job_id: int):
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
     suggest_positions(draft, evidence, load_positions())
-    return draft
+    return with_judge(rules, draft, resume_text, evidence)
 
 @app.post("/jobs/{job_id}/recheck")
 def recheck_draft(job_id: int, request: DraftRecheck):
@@ -401,14 +407,35 @@ def recheck_draft(job_id: int, request: DraftRecheck):
     job = fetch_job(job_id)
     return check_draft(job, request.draft, load_confirmed(recheck_rules(job)))
 
-def check_draft(job: dict, draft: dict, confirmed) -> dict:
+def check_draft(job: dict, draft: dict, confirmed, ask_judge: bool = False) -> dict:
     if not isinstance(draft.get("suggested_bullets"), list):
         raise HTTPException(status_code=400, detail="Draft has no suggested_bullets")
     resume_text, evidence, _ = load_sources(
         job["description"], set(draft.get("evidence_index") or {})
     )
-    return recheck_rules(job).validate_draft(
-        draft, job["description"], resume_text, evidence, confirmed)
+    rules = recheck_rules(job)
+    draft = rules.validate_draft(draft, job["description"], resume_text, evidence, confirmed)
+    return with_judge(rules, draft, resume_text, evidence, ask_judge)
+
+@app.post("/jobs/{job_id}/judge")
+def judge_sentences(job_id: int, request: JudgeInput):
+    """Check a draft or letter again and ask the judge model about the sentences it has not
+    answered yet. Slow, so drafting and re-checking leave it to this request. Sentences the
+    model cannot judge are marked as not fully checked."""
+    job = fetch_job(job_id)
+    rules = recheck_rules(job)
+    if not rules.judged:
+        raise HTTPException(status_code=400,
+                            detail="Drafts for jobs of this kind of role are not judged")
+    require_one_output(request)
+    confirmed = load_confirmed(rules)
+    if request.draft is not None:
+        return check_draft(job, request.draft, confirmed, ask_judge=True)
+    return check_letter(job, request.letter, confirmed, ask_judge=True)
+
+def require_one_output(request: JudgeInput | WordConfirmationInput):
+    if (request.draft is None) == (request.letter is None):
+        raise HTTPException(status_code=400, detail="Send either a draft or a letter")
 
 def load_confirmed(rules: RuleSet) -> Confirmations | dict[str, set[str]]:
     """What the user confirmed, in the form a rule set takes."""
@@ -438,8 +465,7 @@ def confirm_word(job_id: int, request: WordConfirmationInput):
     if not recheck_rules(job).confirms_by_fact:
         raise HTTPException(status_code=400, detail="Words are not confirmed for one source "
                             "fact in jobs of this kind of role; use the confirmed words instead")
-    if (request.draft is None) == (request.letter is None):
-        raise HTTPException(status_code=400, detail="Send either a draft or a letter")
+    require_one_output(request)
     # Without the confirmations, so that a word confirmed before is found too.
     nothing = Confirmations(records=load_verified_records())
     if request.draft is not None:
@@ -580,7 +606,7 @@ def cover_letter(job_id: int):
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     letter["retrieval"] = retrieval
-    return letter
+    return with_judge(rules, letter, resume_text, evidence)
 
 @app.post("/jobs/{job_id}/cover-letter/recheck")
 def recheck_cover_letter(job_id: int, request: LetterRecheck):
@@ -588,16 +614,18 @@ def recheck_cover_letter(job_id: int, request: LetterRecheck):
     job = fetch_job(job_id)
     return check_letter(job, request.letter, load_confirmed(recheck_rules(job)))
 
-def check_letter(job: dict, letter: dict, confirmed) -> dict:
+def check_letter(job: dict, letter: dict, confirmed, ask_judge: bool = False) -> dict:
     if not isinstance(letter.get("paragraphs"), list):
         raise HTTPException(status_code=400, detail="Letter has no paragraphs")
     resume_text, evidence, _ = load_sources(
         job["description"], set(letter.get("evidence_index") or {})
     )
-    return recheck_rules(job).validate_letter(
+    rules = recheck_rules(job)
+    letter = rules.validate_letter(
         letter, job["description"], job["title"], job["company"] or "", resume_text,
         evidence, confirmed,
     )
+    return with_judge(rules, letter, resume_text, evidence, ask_judge)
 
 @app.post("/jobs/{job_id}/cover-letter/expand")
 def expand_letter(job_id: int, request: LetterRecheck):
@@ -617,10 +645,11 @@ def expand_letter(job_id: int, request: LetterRecheck):
         evidence, confirmed,
     )
     letter["length"].pop("expand_note", None)
-    return rules.expand_cover_letter(
+    letter = rules.expand_cover_letter(
         letter, job["description"], job["title"], job["company"] or "", resume_text,
         evidence, confirmed,
     )
+    return with_judge(rules, letter, resume_text, evidence)
 
 @app.post("/jobs/{job_id}/cover-letter/export")
 def export_cover_letter(job_id: int, request: LetterExport):

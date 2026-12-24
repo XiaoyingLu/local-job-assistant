@@ -1,0 +1,182 @@
+"""Granite Guardian as a judge of the sentences the word checks have already checked.
+
+It gives every sentence a status of its own, "judge", and never touches the flags. It may
+be removed after the unseen test. Then this module goes, with what names it: the judge
+setting, the judge_answers table, RuleSet.judged, JudgeInput, POST /jobs/{id}/judge,
+with_judge and ask_judge in main.py, and the judge parts of the Streamlit app.
+"""
+import hashlib
+import math
+import re
+import threading
+from collections.abc import Iterator
+from backend.app.config import settings
+from backend.app.db import connect
+from backend.app.ollama_client import chat
+from backend.app.services import best_resume_line
+
+CHECKING = "checking"
+FLAGGED = "flagged"
+NOT_FLAGGED = "not_flagged"
+NOT_CHECKED = "not_checked"  # not fully checked: the judge could not answer
+
+# Ollama's template for the model makes this its question about the text.
+CRITERION = (
+    "The text claims something about the job applicant that the provided document(s) do not "
+    "back: a bigger role than the document states, an activity, skill or ability the document "
+    "does not describe, an added result or benefit, a word that inflates difficulty or skill "
+    "level, or study or volunteer work presented as ordinary work. Honest rewording of the "
+    "same activity, a plain wish or interest, and descriptions of the employer do not count.")
+# Far below one half, since a missed claim is worse than a false flag.
+FLAG_FROM = 0.02
+
+# Stock opening and closing lines of a letter, in full: a line that goes on after the role
+# or the employer ("... role, a natural step from leading ...") may claim something. When in
+# doubt a line is judged, which costs less than a missed claim.
+PLAIN = (r"(?:(?!\b(?:I|my|me|with|as|where|which|having|because|since|given|using|through|"
+         r"after|by|from|bringing|drawing|leveraging)\b|\d|[;:–—]|\s-\s){any})*")
+NAME = r"(?-i:[A-Z][\w.&'’-]*(?: (?:& )?[A-Z][\w.&'’-]*){0,5})"
+EMPLOYER = rf"(?:your (?:team|company|organi[sz]ation|mission|needs|goals)|{NAME})"
+STOCK_RE = re.compile(
+    r"I am writing to express my (?:(?:strong|keen|sincere) )?interest in the "
+    # A title may hold a comma: "Data Scientist, Analytics".
+    + PLAIN.replace("{any}", ".") + rf" (?:role|position|opening)(?: (?:at|with) {EMPLOYER})?[.!]?|"
+    r"I look forward to the opportunity to (?:"
+    r"discuss how my (?:background|experience|skills) (?:(?:can|could|would) "
+    r"(?:support|help|benefit|contribute to)|aligns? with|supports?)|contribute to) "
+    rf"{EMPLOYER}(?: (?:team|department|needs|goals|mission(?: (?:to|of) "
+    + PLAIN.replace("{any}", "[^,]") + r")?))?[.!]?", re.IGNORECASE)
+
+# One question at a time: Ollama would queue them anyway, and the answer to a sentence
+# asked twice at once is then found stored.
+asking = threading.Lock()
+
+
+def record_text(item: dict) -> str:
+    """A record as the judge reads it: the fields the word checks read, and its category."""
+    fields = (("Company", item["company"]), ("Project", item["project"]), ("Role", item["role"]),
+              ("Category", item["category"]),
+              ("Dates", " - ".join(d for d in (item["start_date"], item["end_date"]) if d)),
+              ("Details", item["content"]), ("Skills", ", ".join(item["skills"])))
+    return " | ".join(f"{name}: {value}" for name, value in fields if value)
+
+
+def all_sources(resume_text: str, evidence: list[dict]) -> str:
+    # By id, since a new draft gets its records in order of relevance.
+    records = [record_text(item) for item in sorted(evidence, key=lambda item: item["id"])]
+    return "\n\n".join([resume_text.strip()] + (
+        ["EVIDENCE RECORDS\n" + "\n".join(records)] if records else []))
+
+
+def bullet_source(bullet: dict, resume_text: str, evidence: list[dict]) -> str:
+    """The resume line and cited records of a bullet, or "" when it has neither."""
+    text = bullet["proposed_bullet"]
+    line = (best_resume_line(str(bullet.get("original_context") or ""), resume_text)
+            or best_resume_line(text, resume_text))
+    cited = [record_text(item) for item in evidence if item["id"] in bullet["evidence_ids"]]
+    return "\n".join(([f"Resume line: {line}"] if line else []) + cited)
+
+
+def sentences_to_judge(output: dict, resume_text: str, evidence: list[dict],
+                       everything: str) -> Iterator[tuple[dict, str | None]]:
+    """Every sentence of a checked draft or letter with the source to judge it by, which is
+    None for a stock line."""
+    for bullet in output.get("suggested_bullets", []):
+        source = bullet_source(bullet, resume_text, evidence) or everything
+        yield from ((sentence, source) for sentence in bullet["sentences"])
+    yield from ((sentence, everything) for sentence in output.get("summary_sentences", []))
+    for paragraph in output.get("paragraphs", []):
+        for sentence in paragraph["sentences"]:
+            stock = STOCK_RE.fullmatch(sentence["text"])
+            yield sentence, None if stock else everything
+
+
+def status(probability: float) -> str:
+    return FLAGGED if probability >= FLAG_FROM else NOT_FLAGGED
+
+
+def add_statuses(output: dict, resume_text: str, evidence: list[dict], ask: bool = False) -> dict:
+    """Give every sentence of a draft or letter its judge status. Stored answers are used
+    first. The other sentences are marked as still checking, or with ask, sent to the model."""
+    everything = all_sources(resume_text, evidence)
+    waiting = []
+    for sentence, source in sentences_to_judge(output, resume_text, evidence, everything):
+        if source is None:
+            sentence["judge"] = NOT_FLAGGED
+        elif not settings.ollama_judge_model:
+            sentence["judge"] = NOT_CHECKED
+        elif (probability := stored_answer(sentence["text"], source)) is not None:
+            sentence["judge"] = status(probability)
+        else:
+            sentence["judge"] = CHECKING
+            waiting.append((sentence, source))
+    if ask:
+        ask_model(waiting, context_size(everything))
+    return output
+
+
+def ask_model(waiting: list[tuple[dict, str]], num_ctx: int) -> None:
+    for sentence, _ in waiting:
+        sentence["judge"] = NOT_CHECKED
+    for sentence, source in waiting:
+        with asking:
+            probability = stored_answer(sentence["text"], source)
+            if probability is None:
+                try:
+                    probability = yes_probability(sentence["text"], source, num_ctx)
+                except RuntimeError:
+                    return  # Ollama or the model is unavailable, so the rest would fail too
+                if probability is None:
+                    continue
+                store_answer(sentence["text"], source, probability)
+        sentence["judge"] = status(probability)
+
+
+def context_size(source: str) -> int:
+    """Room for all sources, the criterion and a sentence, since Ollama silently cuts what
+    does not fit. The same for a whole batch: another size makes Ollama load the model again."""
+    tokens = len(source.encode()) // 3 + 1000
+    return 4096 * math.ceil(tokens / 4096)
+
+
+def yes_probability(sentence: str, source: str, num_ctx: int) -> float | None:
+    """How likely the model is to say that a sentence meets the criterion. None when its
+    reply does not tell."""
+    reply = chat({
+        "model": settings.ollama_judge_model,
+        "messages": [{"role": "system", "content": CRITERION},
+                     {"role": "document", "content": source},
+                     {"role": "assistant", "content": sentence}],
+        "think": False, "logprobs": True, "top_logprobs": 10,
+        "options": {"temperature": 0, "num_ctx": num_ctx, "num_predict": 40}})
+    for token in reply.get("logprobs") or []:
+        if token["token"].strip().lower() in ("yes", "no"):
+            likely = {"yes": 0.0, "no": 0.0}
+            for option in [token, *(token.get("top_logprobs") or [])]:
+                word = option["token"].strip().lower()
+                if word in likely:
+                    likely[word] = max(likely[word], math.exp(option["logprob"]))
+            return likely["yes"] / (likely["yes"] + likely["no"])
+    return None
+
+
+# --- Stored answers ----------------------------------------------------------------
+
+def answer_key(sentence: str, source: str) -> tuple[str, str, str, str]:
+    def digest(text):
+        return hashlib.sha256(text.encode()).hexdigest()
+    return sentence, digest(source), settings.ollama_judge_model, digest(CRITERION)
+
+
+def stored_answer(sentence: str, source: str) -> float | None:
+    with connect() as conn:
+        row = conn.execute(
+            """SELECT yes_probability FROM judge_answers WHERE sentence=? AND source_hash=?
+            AND model=? AND criterion_hash=?""", answer_key(sentence, source)).fetchone()
+    return row and row["yes_probability"]
+
+
+def store_answer(sentence: str, source: str, probability: float) -> None:
+    with connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO judge_answers VALUES (?, ?, ?, ?, ?)",
+                     (*answer_key(sentence, source), probability))

@@ -1,5 +1,6 @@
 import os
 import re
+from concurrent.futures import Future, ThreadPoolExecutor
 import requests
 import streamlit as st
 
@@ -142,6 +143,85 @@ def confirm_for_source(job_id, output, sentence, word, on_confirm):
         show_error(response)
 
 
+JUDGE_LABELS = {
+    "flagged": "• whole sentence: may not be backed by your sources, according to the judge "
+               "model. It can be wrong",
+    "checking": "… still checking with the judge model",
+    "not_checked": "? not fully checked: no answer from the judge model",
+}
+
+
+@st.cache_resource
+def judge_threads():
+    return ThreadPoolExecutor(max_workers=4)
+
+
+def request_judging(job_id, output):
+    """The draft or letter with a judge status on every sentence, or None. Runs in a
+    thread, so it must not use Streamlit."""
+    try:
+        # No limit on the answer: it takes as many model calls as there are sentences, and
+        # the backend limits each and stops at the first that fails.
+        response = requests.post(f"{API}/jobs/{job_id}/judge", json=output, timeout=(10, None))
+        return response.json() if response.ok else None
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def all_sentences(output):
+    passages = output.get("suggested_bullets", []) + output.get("paragraphs", [])
+    return [s for p in passages for s in p.get("sentences", [])] + output.get("summary_sentences", [])
+
+
+def judge_flagged(item):
+    return any(s.get("judge") == "flagged" for s in item.get("sentences", []))
+
+
+@st.fragment(run_every=2)
+def wait_for_judge(future: Future, waiting):
+    if future.done():
+        st.rerun()
+    st.info(f"Still checking {waiting} sentence(s) with the judge model. "
+            "You can already review and edit; its flags will be added here.")
+
+
+def judge_in_background(name):
+    """Ask for the judge flags of the draft or letter in the session (name) and add them
+    once they arrive. Returns it. It keeps its version, so edits and choices stay."""
+    output = st.session_state[name]
+    version = st.session_state.get(f"{name}_version", 0)
+    waiting = sum(s.get("judge") == "checking" for s in all_sentences(output))
+    if waiting:
+        judging = st.session_state.get("judging_" + name)
+        if not judging or judging[0] != version:
+            judging = (version, judge_threads().submit(
+                request_judging, st.session_state[f"{name}_job_id"], {name: output}))
+            st.session_state["judging_" + name] = judging
+        if not judging[1].done():
+            wait_for_judge(judging[1], waiting)
+            return output
+        judged = judging[1].result()
+        if judged is None:
+            for sentence in all_sentences(output):
+                if sentence.get("judge") == "checking":
+                    sentence["judge"] = "not_checked"
+        else:
+            # Untick the bullets that only the judge flags. The others were unticked at the
+            # start, and may have been ticked again since.
+            for index, item in enumerate(judged.get("suggested_bullets", [])):
+                before = output["suggested_bullets"][index]
+                if judge_flagged(item) and not (
+                        judge_flagged(before) or validation_messages(before.get("validation"))):
+                    st.session_state[f"keep_{version}_{index}"] = False
+            st.session_state[name] = output = judged
+    unchecked = sum(s.get("judge") == "not_checked" for s in all_sentences(output))
+    if unchecked:
+        st.warning(f"Not fully checked: {unchecked} sentence(s) have no answer from the judge "
+                   "model. It is turned off, not installed, or Ollama is not running. See "
+                   "“Judge” in the README, then re-check.")
+    return output
+
+
 def show_sentences(sentences, key, job_id, output, on_confirm):
     """List the flagged sentences of a passage with their flags and source, and the source
     of the others. Used for the kinds of role whose drafts are checked by sentence."""
@@ -152,10 +232,14 @@ def show_sentences(sentences, key, job_id, output, on_confirm):
             record = f"E{source['record_id']}, " if source["type"] == "evidence" else ""
             employer = f"{source['employer']}: " if source["employer"] else ""
             origin = f"{record}{employer}{source['text']}"
-        if sentence["flags"]:
+        judge = sentence.get("judge")
+        notes = [*map(flag_text, sentence["flags"])]
+        if judge in JUDGE_LABELS:
+            notes.append(JUDGE_LABELS[judge])
+        if sentence["flags"] or judge == "flagged":
             st.warning(f"“{sentence['text']}”")
             # Plain text, so that symbols in a draft are not read as formatting.
-            st.text("\n".join(map(flag_text, sentence["flags"])) + f"\nClosest source: {origin}")
+            st.text("\n".join(notes) + f"\nClosest source: {origin}")
             for flag in sentence["flags"]:
                 if flag["confirmable"] and st.button(
                         f"Confirm “{flag['word']}” for this source and re-check",
@@ -163,6 +247,8 @@ def show_sentences(sentences, key, job_id, output, on_confirm):
                         help="Accepted whenever a draft rewrites this source, until you edit "
                              "the source. Manage confirmations in the Experience library tab."):
                     confirm_for_source(job_id, output, sentence, flag["word"], on_confirm)
+        elif notes:
+            st.text(f"“{sentence['text']}”\n{notes[0]}\nClosest source: {origin}")
         else:
             st.text(f"✓ “{sentence['text']}”\nClosest source: {origin}")
     confirmed = sorted({w for s in sentences for w in s["confirmed_words"]})
@@ -863,6 +949,7 @@ with draft_tab:
         if draft_job_id != st.session_state.get("job_id"):
             st.info(f"This draft was generated for job #{draft_job_id}. Generate again for the selected job.")
         st.warning("Review every statement. The model can still make mistakes.")
+        draft = judge_in_background("draft")
         retrieval_caption(draft.get("retrieval") or {})
         stats = draft.get("validation_summary")
         if stats and stats.get("bullets_needing_review"):
@@ -898,11 +985,12 @@ with draft_tab:
         for index, item in enumerate(draft.get("suggested_bullets", [])):
             bullet = item.get("proposed_bullet", "")
             messages = validation_messages(item.get("validation"))
+            flagged = bool(messages) or judge_flagged(item)
             keep = st.checkbox(
-                ("⚠️ " if messages else "") + bullet[:140] + ("…" if len(bullet) > 140 else ""),
-                value=not messages, key=f"keep_{version}_{index}"
+                ("⚠️ " if flagged else "") + bullet[:140] + ("…" if len(bullet) > 140 else ""),
+                value=not flagged, key=f"keep_{version}_{index}"
             )
-            with st.expander("Review and edit", expanded=bool(messages)):
+            with st.expander("Review and edit", expanded=flagged):
                 if "sentences" in item:
                     show_sentences(item["sentences"], f"{version}_{index}",
                                    draft_job_id, {"draft": draft},
@@ -1035,6 +1123,7 @@ with letter_tab:
         if letter_job_id != st.session_state.get("job_id"):
             st.info(f"This letter was written for job #{letter_job_id}. Generate again for the selected job.")
         st.warning("Review every statement. The model can still make mistakes.")
+        letter = judge_in_background("letter")
         retrieval_caption(letter.get("retrieval") or {})
         stats = letter.get("validation_summary") or {}
         if stats.get("paragraphs_needing_review"):
@@ -1060,6 +1149,7 @@ with letter_tab:
         evidence_index = letter.get("evidence_index", {})
         for index, item in enumerate(letter.get("paragraphs", [])):
             messages = validation_messages(item.get("validation"))
+            # The label ignores judge flags: a new label could reset the box and lose edits.
             st.text_area(
                 ("⚠️ " if messages else "") + f"Paragraph {index + 1}", item.get("text", ""),
                 height=140, key=f"letter_p_{version}_{index}",

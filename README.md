@@ -10,9 +10,12 @@ Local-first resume tailoring MVP: Streamlit + FastAPI + Ollama + SQLite.
 ```bash
 ollama pull qwen3:latest    # job analysis and profile pre-fill (OLLAMA_MODEL)
 ollama pull gemma4:latest   # resume drafts and cover letters (OLLAMA_TAILOR_MODEL)
+ollama pull granite4.1-guardian:8b-q4_K_M   # judge for solutions engineer and data analyst drafts (OLLAMA_JUDGE_MODEL)
 ollama serve
 ```
-`.env.example` uses both. To use a single model, set `OLLAMA_MODEL` and leave `OLLAMA_TAILOR_MODEL` empty.
+The judge needs Ollama 0.12.11 or later. You can skip it: drafts still work, but are marked "not fully checked" (see [Judge](#judge)).
+
+`.env.example` uses these. To use a single model for analysis and drafting, set `OLLAMA_MODEL` and leave `OLLAMA_TAILOR_MODEL` empty.
 
 ## Install and run
 ```bash
@@ -55,6 +58,7 @@ streamlit run frontend/streamlit_app.py
 - `DELETE /jobs/{id}` — delete a job
 - `POST /jobs/{id}/analyze` — extract requirements with Ollama
 - `POST /jobs/{id}/tailor` — generate a tailored draft from verified evidence
+- `POST /jobs/{id}/judge` — ask the judge model about a draft's sentences (see [Judge](#judge))
 - `POST /jobs/{id}/export` — build a DOCX from reviewed content (see below)
 
 ### Kind of role
@@ -141,6 +145,20 @@ For solutions engineer and data analyst jobs, every sentence of a bullet, the su
 
 `validation` on each bullet, paragraph and summary still holds all flags of the passage, for the evals.
 
+### Judge
+For the same jobs, a local model, Granite Guardian 4.1 8B, then judges each sentence as a whole (`backend/app/judge.py`). It is a second opinion beside the checks above: it can flag a sentence they passed, and never removes or changes their flags. It can be wrong, and it gives no reason.
+
+Install it with `ollama pull granite4.1-guardian:8b-q4_K_M` (Ollama 0.12.11 or later). `OLLAMA_JUDGE_MODEL` names the model; the cut-off below was chosen for this one. Leave it empty to turn the judge off.
+
+Drafting and re-checking do not wait for it. They return every sentence with `judge` set to `checking`, or to its result if the answer is already stored. `POST /jobs/{id}/judge` with `{"draft": ...}` or `{"letter": ...}` then checks the draft again, asks the model about the remaining sentences, and returns the draft with every sentence `flagged`, `not_flagged` or `not_checked`. The app makes this request in the background and adds the results to the page, keeping your edits.
+
+- A sentence is flagged when the model gives "yes, this claims something the sources do not back" a probability of at least 0.02. The model runs at temperature 0.
+- A bullet is judged by the resume line it rewrites and the records it cites, or by all sources if it has neither. Summary and letter sentences are judged by the resume and all records supplied to the draft. Evidence notes are not shown, since the other checks do not read them either.
+- Stock lines of a letter, such as "I am writing to express my interest in the Data Analyst role", are `not_flagged` without asking, unless they go on to your own work.
+- Answers are stored by sentence, source text, model and question, so only sentences whose text or source changed are judged again.
+- `not_checked` means the judge could not answer: Ollama is not running, the model is not installed, or the judge is turned off. The rest of the draft works as usual. Re-check to try again.
+- In a prototype on a 16 GB M3, judging took about 25 s for a resume draft and 60 s for a letter, plus loading the model. Whether the judge stays depends on a test on drafts it has not seen.
+
 ### Confirming flagged words and re-checking edits
 **Solutions engineer and data analyst jobs.** A borderline rewording is confirmed for the source it describes, with the button under the sentence. The word is then accepted whenever a draft or letter for either kind of role rewrites that source, and is still flagged for any other. The confirmation applies only while the source's text (apart from spacing) and employer are unchanged; a record that repeats a resume line for the same employer is the same source. After an edit the word is flagged again with `"earlier_confirmation": {"reason": "source_changed", "source_text": "...", "employer": "..."}`, and putting the old text back makes it apply again. A resume line has no id, so an edited line is recognised as the one most like the confirmed text still on the resume; if they share fewer than two specific words, the flag gives no reason. Words confirmed for all your work (below) clear nothing here; a borderline flag on one says `{"reason": "confirmed_everywhere"}`.
 
@@ -168,8 +186,9 @@ When you have more than `EVIDENCE_TOP_K` verified records, only the most relevan
 OLLAMA_ANALYZE_MODEL=               # job analysis; empty means OLLAMA_MODEL
 OLLAMA_TAILOR_MODEL=gemma4:latest   # resume drafts and cover letters
 OLLAMA_EXTRACT_MODEL=               # profile pre-fill; empty means OLLAMA_MODEL
+OLLAMA_JUDGE_MODEL=granite4.1-guardian:8b-q4_K_M   # judge; empty turns it off
 ```
-`.env.example` sets the tailor model to gemma4, chosen from the comparison under Evaluation. `GET /health` lists the model each step uses. Compare candidates for the tailor step with `--compare` (below) before switching.
+`.env.example` sets the tailor model to gemma4, chosen from the comparison under Evaluation. `GET /health` lists the model each step uses, except the judge. Compare candidates for the tailor step with `--compare` (below) before switching.
 
 ## Evaluation
 `evals/cases/*.json` holds sample resumes, jobs and evidence with expected behaviour (terms or numbers that must not be claimed, gaps that should be reported). The bundled cases cover keyword stuffing, a job with no matching evidence, abbreviations and synonyms, scope inflation (contributed vs. led), invented metrics, and an unverified record that must not be used.

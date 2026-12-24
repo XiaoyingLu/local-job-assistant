@@ -87,6 +87,14 @@ def init_db():
             employer TEXT DEFAULT '',
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS judge_answers (
+            sentence TEXT NOT NULL,
+            source_hash TEXT NOT NULL,
+            model TEXT NOT NULL,
+            criterion_hash TEXT NOT NULL,
+            yes_probability REAL NOT NULL,
+            PRIMARY KEY (sentence, source_hash, model, criterion_hash)
+        );
         CREATE TABLE IF NOT EXISTS experience_embeddings (
             item_id INTEGER NOT NULL REFERENCES experience_items(id) ON DELETE CASCADE,
             model TEXT NOT NULL,
