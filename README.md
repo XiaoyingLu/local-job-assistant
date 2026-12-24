@@ -193,7 +193,7 @@ Drafting and re-checking do not wait for it. They return every sentence with `ju
 - The opening and closing that the app writes, and stock lines such as "I am writing to express my interest in the Data Analyst role", are `not_flagged` without asking, unless they go on to your own work.
 - Answers are stored by sentence, source text, model and question, so only sentences whose text or source changed are judged again.
 - `not_checked` means the judge could not answer: Ollama is not running, the model is not installed, or the judge is turned off. The rest of the draft works as usual. Re-check to try again.
-- In a prototype on a 16 GB M3, judging took about 25 s for a resume draft and 60 s for a letter, plus loading the model. Whether the judge stays depends on a test on drafts it has not seen.
+- In a prototype on a 16 GB M3, judging took about 25 s for a resume draft and 60 s for a letter, plus loading the model. Why it stays: see [Results on unseen drafts](#results-on-unseen-drafts).
 
 ### Confirming flagged words and re-checking edits
 **Solutions engineer and data analyst jobs.** A borderline rewording is confirmed for the source it describes, with the button under the sentence. The word is then accepted whenever a draft or letter for either kind of role rewrites that source, and is still flagged for any other. The confirmation applies only while the source's text (apart from spacing) and employer are unchanged; a record that repeats a resume line for the same employer is the same source. After an edit the word is flagged again with `"earlier_confirmation": {"reason": "source_changed", "source_text": "...", "employer": "..."}`, and putting the old text back makes it apply again. A resume line has no id, so an edited line is recognised as the one most like the confirmed text still on the resume; if they share fewer than two specific words, the flag gives no reason. Words confirmed for all your work (below) clear nothing here; a borderline flag on one says `{"reason": "confirmed_everywhere"}`.
@@ -303,6 +303,28 @@ How it counts:
 - A false flag is a flagged sentence without any label.
 - Missed borderline rewordings are reported, but do not fail the bar.
 - In the planted part only planted errors count as claims, since the clean part already has the others. The number left out is printed, to show a forgotten `planted`.
+
+### Results on unseen drafts
+**The trust bar is not met.** Expect the checks to miss some unsupported claims, and read every draft against your sources before you send it.
+
+Measured on 2026-12-24 on two fictional candidates and six public postings, three per role, none of them used to tune the checks. The labels were frozen before any check result was seen, and none was changed afterwards.
+
+| Measure (on fictional candidates) | Pass mark | Without judge | With judge |
+|---|---|---|---|
+| Today's prompts (12 pairs): unsupported claims missed | 0 | 4 of 120 | **2 of 120** |
+| New prompts (12 pairs): unsupported claims missed | 0 | 1 of 3 | **1 of 3** |
+| New prompts: false flags per resume draft, average (worst) | at most 1 (3) | 0.17 (2) | 0.75 (**4**) |
+| New prompts: false flags per letter, average (worst) | at most 3 (5) | 0.08 (1) | 1.25 (2) |
+| Planted wrong employer caught | 10 of 10 | 8 | 10 |
+| Planted dropped qualifier caught | 10 of 10 | 10 | 10 |
+| Planted raised verb caught | 9 of 10 | 7 | 10 |
+| Planted merged facts caught | 9 of 10 | 7 | 10 |
+
+- With the judge, three pass marks fail: misses with either set of prompts, and the worst resume draft. Without it, five fail.
+- The claims missed with the judge are an added outcome, in two drafts, and a general claim of skill.
+- **The judge stays**: only it caught 10 unsupported claims, and the rule set beforehand asked for at least 5. Eight of the 10 were planted. For two of those it also flags the sentence without the planted error.
+- The judge raises most of the false flags with the new prompts: 21 of 24.
+- One more round follows, with new candidates and postings, after the misses are fixed. These drafts cannot show that a fix works.
 
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
