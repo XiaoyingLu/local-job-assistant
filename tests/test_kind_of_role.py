@@ -117,7 +117,7 @@ def test_drafting_without_a_kind_asks_for_one_and_does_not_guess(client, prompts
     assert prompts == []
     assert client.get(f"/jobs/{job_id}").json()["kind_of_role"] is None
 
-    client.patch(f"/jobs/{job_id}", json={"kind_of_role": "data_analyst"})
+    client.patch(f"/jobs/{job_id}", json={"kind_of_role": "other"})
     assert client.post(f"/jobs/{job_id}/{path}", json=body).status_code == 200
 
 
@@ -134,8 +134,7 @@ def test_every_kind_flags_the_same_claims(client, prompts, kind):
         "validation_summary"] == {"bullets": 2, "bullets_needing_review": 1,
                                   "bullets_with_evidence": 0}
 
-    letter = client.post(f"/jobs/{job_id}/cover-letter").json()
-    assert "250 to 350 words" in prompts[1]
+    letter = client.post(f"/jobs/{job_id}/cover-letter/recheck", json={"letter": LETTER}).json()
     built, mentored = [p["validation"] for p in letter["paragraphs"]]
     assert not built["needs_review"]
     assert mentored["unsupported_job_terms"] == ["mentored"]
@@ -185,9 +184,10 @@ def test_evidence_note_is_sent_only_for_software_and_other_jobs(client, prompts,
         "category": "Demo", "company": "Fabrikam", "content": "Joined four onboarding calls.",
         "skills": ["Python"], "evidence_note": NOTE, "verified": True})
     job_id = drafted_job(client, kind)
-    client.post(f"/jobs/{job_id}/cover-letter")
-    client.post(f"/jobs/{job_id}/cover-letter/expand", json={"letter": LETTER})
-    assert len(prompts) == 3
+    if sent:  # letters for the other jobs are covered in test_letter_facts.py
+        client.post(f"/jobs/{job_id}/cover-letter")
+        client.post(f"/jobs/{job_id}/cover-letter/expand", json={"letter": LETTER})
+    assert len(prompts) == (3 if sent else 1)
     for prompt in prompts:
         assert "Joined four onboarding calls." in prompt
         assert (NOTE in prompt) == sent

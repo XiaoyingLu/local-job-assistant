@@ -51,9 +51,9 @@ class Api:
         return response.json()
 
     def letter(self, *paragraphs, kind="data_analyst"):
-        self.model_writes({"paragraphs": [{"text": p, "evidence_ids": []} for p in paragraphs],
-                           "gaps": []})
-        return self.client.post(f"/jobs/{self.job(kind)}/cover-letter").json()
+        """A letter with exactly these paragraphs, checked."""
+        return self.client.post(f"/jobs/{self.job(kind)}/cover-letter/recheck", json={"letter": {
+            "paragraphs": [{"text": p, "evidence_ids": []} for p in paragraphs], "gaps": []}}).json()
 
     def sentence(self, text, **options):
         """The one sentence of a draft with a single one-sentence bullet."""

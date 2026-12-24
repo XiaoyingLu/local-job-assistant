@@ -64,7 +64,7 @@ streamlit run frontend/streamlit_app.py
 ### Kind of role
 Each job has a kind of role: `solutions_engineer`, `data_analyst`, `software_engineer` or `other`. Choose it when saving the job or later. It may be left out when saving (`kind_of_role` is then `null`, as for jobs saved by earlier versions), but drafting, writing or lengthening a letter returns 400 until you choose one: the app never guesses.
 
-The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). Software engineer and other jobs use `original`. Solutions engineer and data analyst jobs use `sentence`: a resume prompt with stricter rules (see [Resume drafts that restate source facts](#resume-drafts-that-restate-source-facts)) and checks that flag sentences (see [Checks by sentence](#checks-by-sentence)). Their letters still use the original prompt, without the evidence note.
+The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). Software engineer and other jobs use `original`. Solutions engineer and data analyst jobs use `sentence`: a resume prompt with stricter rules (see [Resume drafts that restate source facts](#resume-drafts-that-restate-source-facts)) and checks that flag sentences (see [Checks by sentence](#checks-by-sentence)). Their letters are short and written from facts you choose (see [Short letters from facts you choose](#short-letters-from-facts-you-choose)).
 
 ## Profile and work history API
 - `GET /profile` / `PUT /profile` — name, headline, email, phone, location, links, education
@@ -97,6 +97,8 @@ Every position is listed so the work history is complete; tailored bullets go un
 Mark a record verified only after checking it against a reliable source or your confirmed project knowledge. Only verified records are supplied to resume generation; unverified records remain in the library as notes until you confirm them.
 
 ## Cover letters
+This section describes the letters of software engineer and other jobs. For solutions engineer and data analyst jobs, see [Short letters from facts you choose](#short-letters-from-facts-you-choose); editing, re-checking and export work the same way.
+
 The "Cover letter" tab writes 3–4 paragraphs for the selected job from your resume and verified evidence (`POST /jobs/{id}/cover-letter`, using the tailor model). The prompt (`LETTER_RULES`) applies the same rules as the original resume prompt, and every paragraph gets the evidence checks below, with two differences: naming the role and the company, phrases about the employer ("your emphasis on security and auditability", up to the end of the sentence, or to I, my, me or a word that starts a new clause such as "because" or "having", where your own claims are checked again), the same kind of phrase after the company's name ("Acme's mission of …") or a wish to contribute ("interested in contributing to the services that …"), and application phrasing such as "join", "opportunity", "my background" or "I am writing to", are not flagged as job terms; self-praise that no source states ("expertise", "proficient", "robust") is flagged even when the job description does not use the word; and the mixed-source check is off, since a paragraph naturally connects several pieces of work. Confirmed words apply to letters too.
 
 **Length.** The prompt asks for 250–350 words, but models often write far less (qwen3 averaged about 120). Every letter reports its length (`length` in the response: `words`, `min`, `max`, `short`, `long`), and the tab says when it is short. A letter under 200 words is lengthened once, automatically: a second request gets the letter and the source facts it does not use yet, meaning resume lines and uncited records that share fewer than two specific words with it (headings, contact lines and lines under five words are left out). It is asked to add one or two paragraphs, or sentences, from those facts only, under the same rules, keeping the existing paragraphs. The result is checked like any letter. If the request fails, finds nothing unused, or does not come back longer, the first letter is kept and `length.expand_note` says why. `length.expanded_from` gives the word count before lengthening. Lines that only give a job title, employer and dates are not offered as facts. This costs one more model call; set `LETTER_EXPAND=false` to turn it off. "Lengthen letter" in the tab (`POST /jobs/{id}/cover-letter/expand` with `{"letter": ...}`) does the same for an edited letter, keeping your edits.
@@ -105,6 +107,20 @@ Edit the paragraphs, then "Re-check edited letter" (`POST /jobs/{id}/cover-lette
 ```json
 {"paragraphs": ["..."], "greeting": "Dear Hiring Manager,", "closing": "Sincerely,", "include_contact": true}
 ```
+
+### Short letters from facts you choose
+For solutions engineer and data analyst jobs, a letter takes two steps (`backend/app/short_letters.py`):
+
+1. **Choose the facts.** `POST /jobs/{id}/cover-letter/facts` asks the model for 4 to 6 source facts from at most two employers, plus relevant study work. It returns every usable fact, the suggested ones first and marked `suggested`, and the `gaps` your sources do not show. If the model picks too many facts or employers, the extra ones are not ticked; if it picks fewer than 4, the facts sharing the most words with the posting are added, as far as two employers allow.
+2. **Write the letter.** `POST /jobs/{id}/cover-letter` with `{"facts": [{"record_id": null, "text": "...", "employer": "..."}, ...]}` writes it from those facts and the posting. No other fact is sent to the model. You may choose from more than two employers, but must keep 4 to 6 facts (400 otherwise). A fact whose source changed since step 1 is refused with 409.
+
+- **Usable facts** are the resume lines and verified records that describe a piece of work or study. All verified records are listed, whatever retrieval would select. Headings, titles, skills, certificates, the summary and lines under five words are left out, and a record that repeats a resume line is listed once.
+- **Study, volunteering and hobby work** (`study: true`) comes on top of the 4 to 6 facts and gets its own paragraph.
+- **The app writes the opening and closing.** The opening names the role and company, then repeats the resume's own sentence with your title and years ("Software engineer with 6 years of experience …" becomes "I am a software engineer with …"). If no sentence starts with a title and gives the years, they are left out. The closing says you would welcome a talk about the role. Both are ordinary paragraphs, marked with `part`: you can edit them, and they are exported with the rest. Until you change them, their sentences are not flagged or judged.
+- **The model writes the middle**: one paragraph per employer, named at the start with the title held there, in 120–180 words, with no linking sentences and no total years. The rules on labels, praise and the posting are those of the resume prompt below.
+- **Never lengthened.** `length` counts the middle only and has `"can_lengthen": false`; `/cover-letter/expand` returns 400 and `LETTER_EXPAND` has no effect.
+
+The evals cannot choose facts, so `--task letter --rules sentence` writes from the model's suggestion as it is.
 
 ## Resume drafts that restate source facts
 For solutions engineer and data analyst jobs, the resume prompt (`RESTATE_RULES` in `backend/app/services.py`) keeps the rules of `TAILOR_RULES` (see [Evidence checks](#evidence-checks)) and adds four, because nearly all unsupported claims were in general statements about the applicant:
@@ -166,7 +182,7 @@ Drafting and re-checking do not wait for it. They return every sentence with `ju
 
 - A sentence is flagged when the model gives "yes, this claims something the sources do not back" a probability of at least 0.02. The model runs at temperature 0.
 - A bullet is judged by the resume line it rewrites and the records it cites, or by all sources if it has neither. Summary and letter sentences are judged by the resume and all records supplied to the draft. Evidence notes are not shown, since the other checks do not read them either.
-- Stock lines of a letter, such as "I am writing to express my interest in the Data Analyst role", are `not_flagged` without asking, unless they go on to your own work.
+- The opening and closing that the app writes, and stock lines such as "I am writing to express my interest in the Data Analyst role", are `not_flagged` without asking, unless they go on to your own work.
 - Answers are stored by sentence, source text, model and question, so only sentences whose text or source changed are judged again.
 - `not_checked` means the judge could not answer: Ollama is not running, the model is not installed, or the judge is turned off. The rest of the draft works as usual. Re-check to try again.
 - In a prototype on a 16 GB M3, judging took about 25 s for a resume draft and 60 s for a letter, plus loading the model. Whether the judge stays depends on a test on drafts it has not seen.

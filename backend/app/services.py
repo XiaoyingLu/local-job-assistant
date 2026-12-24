@@ -77,9 +77,8 @@ TAILOR_RULES = """\
    "ensuring reliability", "improving efficiency" or "demonstrating my ability to ...".
    State what was done and the result the source gives, and stop there."""
 
-# TAILOR_RULES plus rules against general claims, which held most of the unsupported
-# claims in drafts for solutions engineer and data analyst jobs.
-RESTATE_RULES = TAILOR_RULES + """
+# Rules for drafts that restate source facts, in resumes and letters.
+LABEL_RULES = """\
 7. Keep the label on study and unpaid work. If the source calls something coursework,
    a course project, volunteering or a hobby, the same sentence must say so, for
    example "As coursework, built a weather app in Kotlin".
@@ -87,7 +86,11 @@ RESTATE_RULES = TAILOR_RULES + """
    complex, robust, advanced, strong, proven, adept, skilled, expert or extensive.
 9. The job description tells you which source facts to choose. Its phrases describe the
    employer's work, not the applicant's. Never write one as something the applicant did,
-   knows or is able to do, unless a source fact describes that same activity.
+   knows or is able to do, unless a source fact describes that same activity."""
+
+# TAILOR_RULES plus rules against general claims, which held most of the unsupported
+# claims in drafts for solutions engineer and data analyst jobs.
+RESTATE_RULES = TAILOR_RULES + "\n" + LABEL_RULES + """
 10. The summary has two or three short sentences. The first gives the held job title and
    the years of experience exactly as the source states them. Each other sentence
    restates one or two particular pieces of work from the source that matter most for

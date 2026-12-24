@@ -357,6 +357,88 @@ def recheck_letter(job_id, letter, version, action="recheck"):
     st.rerun()
 
 
+# Kinds of role whose letters are written from facts the user chooses.
+CHOSEN_FACT_KINDS = ("solutions_engineer", "data_analyst")
+MIN_FACTS, MAX_FACTS = 4, 6  # as the backend requires
+
+
+def write_letter(job_id, facts=None, gaps=()):
+    """Ask for a letter, from these facts if given, and keep it in the session."""
+    try:
+        with st.spinner("Writing with your local Ollama model..."):
+            response = requests.post(
+                f"{API}/jobs/{job_id}/cover-letter", timeout=LLM_TIMEOUT,
+                json=None if facts is None else {"facts": facts})
+    except requests.RequestException as exc:
+        st.error(str(exc))
+        return
+    if not response.ok:
+        show_error(response)
+        return
+    letter = response.json()
+    if gaps:  # found when the facts were suggested
+        letter["gaps"] = gaps
+    st.session_state["letter"] = letter
+    st.session_state["letter_job_id"] = job_id
+    st.session_state["letter_version"] = st.session_state.get("letter_version", 0) + 1
+    st.session_state.pop("letter_file", None)
+
+
+def fact_checkbox(fact, key):
+    place = ", ".join(p for p in (fact["title"], fact["employer"]) if p)
+    if fact["study"]:
+        place = " · ".join(p for p in ("study or unpaid", place) if p)
+    record = f"E{fact['record_id']} · " if fact["record_id"] is not None else ""
+    ticked = st.checkbox(f"{record}{place or 'no employer given'}", value=fact["suggested"], key=key)
+    # Plain text, so that symbols in a source are not read as formatting.
+    st.text(fact["text"])
+    return ticked
+
+
+def choose_letter_facts(job_id):
+    """Suggest the facts for a letter, let the user change the choice, then write it."""
+    if st.button("Suggest facts for the letter", type="primary"):
+        try:
+            with st.spinner("Choosing with your local Ollama model..."):
+                response = requests.post(f"{API}/jobs/{job_id}/cover-letter/facts",
+                                         timeout=LLM_TIMEOUT)
+            if response.ok:
+                st.session_state["letter_facts"] = {**response.json(), "job_id": job_id}
+                st.session_state["letter_facts_version"] = (
+                    st.session_state.get("letter_facts_version", 0) + 1)
+            else:
+                show_error(response)
+        except requests.RequestException as exc:
+            st.error(str(exc))
+    suggestion = st.session_state.get("letter_facts")
+    if not suggestion or suggestion["job_id"] != job_id:
+        return
+    version = st.session_state["letter_facts_version"]
+    st.caption(f"Tick {MIN_FACTS} to {MAX_FACTS} facts. Study and unpaid work comes on top. "
+               "The letter is written from the ticked facts only.")
+    kept = []
+    columns = st.columns(2)
+    for column, title, suggested in zip(
+            columns, ("Suggested", "Your other facts"), (True, False)):
+        with column:
+            st.markdown(f"**{title}**")
+            for index, fact in enumerate(suggestion["facts"]):
+                if fact["suggested"] == suggested and fact_checkbox(
+                        fact, f"letter_fact_{version}_{index}"):
+                    kept.append(fact)
+    if suggestion["gaps"]:
+        with st.expander("Requirements your sources do not show"):
+            for gap in suggestion["gaps"]:
+                st.text(gap)
+    count = sum(not fact["study"] for fact in kept)
+    enough = MIN_FACTS <= count <= MAX_FACTS
+    st.caption(f"{count} fact(s) ticked, plus {len(kept) - count} from study or unpaid work."
+               + ("" if enough else f" Tick {MIN_FACTS} to {MAX_FACTS} to write the letter."))
+    if st.button("Write letter from ticked facts", type="primary", disabled=not enough):
+        write_letter(job_id, [{key: fact[key] for key in ("record_id", "text", "employer")}
+                              for fact in kept], suggestion["gaps"])
+
+
 def draft_with_edits(draft, version):
     """The draft with the user's current edits to summary, bullets and placement."""
     edited = {**draft, "summary": st.session_state.get(f"summary_{version}", draft.get("summary", ""))}
@@ -1101,21 +1183,10 @@ with letter_tab:
         "checks as resume drafts. The greeting, closing and contact details are added at export."
     )
     can_write = ready_to_draft(selected_job, "letter")
-    if st.button("Generate cover letter", type="primary", disabled=not can_write):
-        try:
-            with st.spinner("Writing with your local Ollama model..."):
-                response = requests.post(
-                    f"{API}/jobs/{st.session_state['job_id']}/cover-letter", timeout=LLM_TIMEOUT
-                )
-            if response.ok:
-                st.session_state["letter"] = response.json()
-                st.session_state["letter_job_id"] = st.session_state["job_id"]
-                st.session_state["letter_version"] = st.session_state.get("letter_version", 0) + 1
-                st.session_state.pop("letter_file", None)
-            else:
-                show_error(response)
-        except requests.RequestException as exc:
-            st.error(str(exc))
+    if can_write and selected_job["kind_of_role"] in CHOSEN_FACT_KINDS:
+        choose_letter_facts(selected_job["id"])
+    elif st.button("Generate cover letter", type="primary", disabled=not can_write):
+        write_letter(st.session_state["job_id"])
     letter = st.session_state.get("letter")
     if letter:
         version = st.session_state.get("letter_version", 0)
@@ -1138,7 +1209,10 @@ with letter_tab:
                 st.caption(f"Lengthened from {length['expanded_from']} to {length['words']} "
                            "words with source facts the first draft did not use. Check the "
                            "added sentences like the rest.")
-            if length.get("short"):
+            if length.get("can_lengthen") is False:
+                st.caption(f"{length['words']} words without the opening and closing, which the "
+                           f"app writes; the target is {target}.")
+            elif length.get("short"):
                 st.info(f"This letter has {length['words']} words; the target is {target}. "
                         "Use \"Lengthen letter\" below to add unused facts from your sources, "
                         "or add your own.")
@@ -1150,8 +1224,9 @@ with letter_tab:
         for index, item in enumerate(letter.get("paragraphs", [])):
             messages = validation_messages(item.get("validation"))
             # The label ignores judge flags: a new label could reset the box and lose edits.
+            part = {"opening": " (opening)", "closing": " (closing)"}.get(item.get("part"), "")
             st.text_area(
-                ("⚠️ " if messages else "") + f"Paragraph {index + 1}", item.get("text", ""),
+                ("⚠️ " if messages else "") + f"Paragraph {index + 1}{part}", item.get("text", ""),
                 height=140, key=f"letter_p_{version}_{index}",
             )
             if "sentences" in item:
@@ -1181,7 +1256,7 @@ with letter_tab:
             recheck_letter(letter_job_id, letter, version)
         # Lengthening is drafting too, so it needs the kind of role of the letter's job.
         letter_job = next((j for j in jobs if j["id"] == letter_job_id), None)
-        if length.get("short") and st.button(
+        if length.get("short") and length.get("can_lengthen", True) and st.button(
                 "Lengthen letter", disabled=not (letter_job or {}).get("kind_of_role"),
                 help="Asks the model to add facts from your resume and evidence that the "
                      "letter does not use yet, keeping your edits. The result is checked again."):
