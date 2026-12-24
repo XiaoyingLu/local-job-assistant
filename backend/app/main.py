@@ -292,6 +292,11 @@ def recheck_rules(job: dict) -> RuleSet:
     draft made before jobs had a kind can be re-checked without one."""
     return rules_for(job["kind_of_role"]) if job["kind_of_role"] else ORIGINAL
 
+def with_judge(rules: RuleSet, output: dict, resume_text: str, evidence: list[dict],
+               ask_judge: bool = False) -> dict:
+    """A checked draft or letter, with judge statuses if its rule set uses the judge."""
+    return add_statuses(output, resume_text, evidence, ask_judge) if rules.judged else output
+
 @app.get("/jobs/{job_id}")
 def get_job(job_id: int):
     return fetch_job(job_id)
@@ -392,7 +397,7 @@ def tailor(job_id: int):
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
     suggest_positions(draft, evidence, load_positions())
-    return add_statuses(draft, resume_text, evidence) if rules.judged else draft
+    return with_judge(rules, draft, resume_text, evidence)
 
 @app.post("/jobs/{job_id}/recheck")
 def recheck_draft(job_id: int, request: DraftRecheck):
@@ -410,7 +415,7 @@ def check_draft(job: dict, draft: dict, confirmed, ask_judge: bool = False) -> d
     )
     rules = recheck_rules(job)
     draft = rules.validate_draft(draft, job["description"], resume_text, evidence, confirmed)
-    return add_statuses(draft, resume_text, evidence, ask_judge) if rules.judged else draft
+    return with_judge(rules, draft, resume_text, evidence, ask_judge)
 
 @app.post("/jobs/{job_id}/judge")
 def judge_sentences(job_id: int, request: JudgeInput):
@@ -601,7 +606,7 @@ def cover_letter(job_id: int):
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     letter["retrieval"] = retrieval
-    return add_statuses(letter, resume_text, evidence) if rules.judged else letter
+    return with_judge(rules, letter, resume_text, evidence)
 
 @app.post("/jobs/{job_id}/cover-letter/recheck")
 def recheck_cover_letter(job_id: int, request: LetterRecheck):
@@ -620,7 +625,7 @@ def check_letter(job: dict, letter: dict, confirmed, ask_judge: bool = False) ->
         letter, job["description"], job["title"], job["company"] or "", resume_text,
         evidence, confirmed,
     )
-    return add_statuses(letter, resume_text, evidence, ask_judge) if rules.judged else letter
+    return with_judge(rules, letter, resume_text, evidence, ask_judge)
 
 @app.post("/jobs/{job_id}/cover-letter/expand")
 def expand_letter(job_id: int, request: LetterRecheck):
@@ -644,7 +649,7 @@ def expand_letter(job_id: int, request: LetterRecheck):
         letter, job["description"], job["title"], job["company"] or "", resume_text,
         evidence, confirmed,
     )
-    return add_statuses(letter, resume_text, evidence) if rules.judged else letter
+    return with_judge(rules, letter, resume_text, evidence)
 
 @app.post("/jobs/{job_id}/cover-letter/export")
 def export_cover_letter(job_id: int, request: LetterExport):

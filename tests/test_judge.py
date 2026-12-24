@@ -145,7 +145,11 @@ def test_a_long_resume_still_fits_in_the_context_of_the_model(api, granite):
 @pytest.mark.parametrize("line", [
     "I am writing to express my strong interest in the Data Analyst role at Contoso.",
     "I look forward to the opportunity to discuss how my experience aligns with Contoso's mission.",
-    "I look forward to the opportunity to contribute to your team."])
+    "I am writing to express my interest in the Senior Data Scientist, Analytics role at Contoso.",
+    "I look forward to the opportunity to contribute to your team.",
+    "I look forward to the opportunity to contribute to Contoso's Strategy & Analytics department.",
+    "I look forward to the opportunity to discuss how my skills can support Contoso's mission "
+    "to help people make sense of data."])
 def test_stock_lines_of_a_letter_are_not_sent_to_the_model(api, granite, line):
     letter = judged(api, api.letter(line))
     assert set(statuses(letter).values()) == {"not_flagged"} and granite.requests == []
@@ -153,6 +157,14 @@ def test_stock_lines_of_a_letter_are_not_sent_to_the_model(api, granite, line):
 
 @pytest.mark.parametrize("line", [
     "I am writing to express my interest in the role, where I would build on leading ten teams.",
+    "I am writing to express my interest in the Data Analyst role - an expert Tableau developer.",
+    "I am writing to express my interest in the Data Analyst role, a natural step from leading "
+    "enterprise migrations.",
+    "I am writing to express my interest in the Data Analyst role at Contoso, an expert in Tableau.",
+    "I look forward to the opportunity to discuss how my experience can help Contoso scale its "
+    "platforms, built on a decade of leading migrations.",
+    "I look forward to the opportunity to contribute to Contoso's mission to grow, built on a "
+    "decade of leading migrations.",
     "I am writing to express my interest in this role after leading a migration.",
     "I look forward to the opportunity to discuss how my experience leading teams can help Contoso."])
 def test_a_stock_line_that_goes_on_to_a_claim_is_judged(api, granite, line):

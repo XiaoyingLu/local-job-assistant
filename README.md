@@ -15,7 +15,7 @@ ollama serve
 ```
 The judge needs Ollama 0.12.11 or later. You can skip it: drafts still work, but are marked "not fully checked" (see [Judge](#judge)).
 
-`.env.example` uses both. To use a single model, set `OLLAMA_MODEL` and leave `OLLAMA_TAILOR_MODEL` empty.
+`.env.example` uses these. To use a single model for analysis and drafting, set `OLLAMA_MODEL` and leave `OLLAMA_TAILOR_MODEL` empty.
 
 ## Install and run
 ```bash

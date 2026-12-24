@@ -147,7 +147,7 @@ JUDGE_LABELS = {
     "flagged": "• whole sentence: may not be backed by your sources, according to the judge "
                "model. It can be wrong",
     "checking": "… still checking with the judge model",
-    "not_checked": "? not fully checked: the judge model could not answer",
+    "not_checked": "? not fully checked: no answer from the judge model",
 }
 
 
@@ -160,7 +160,9 @@ def request_judging(job_id, output):
     """The draft or letter with a judge status on every sentence, or None. Runs in a
     thread, so it must not use Streamlit."""
     try:
-        response = requests.post(f"{API}/jobs/{job_id}/judge", json=output, timeout=LLM_TIMEOUT)
+        # No limit on the answer: it takes as many model calls as there are sentences, and
+        # the backend limits each and stops at the first that fails.
+        response = requests.post(f"{API}/jobs/{job_id}/judge", json=output, timeout=(10, None))
         return response.json() if response.ok else None
     except (requests.RequestException, ValueError):
         return None
@@ -214,8 +216,9 @@ def judge_in_background(name):
             st.session_state[name] = output = judged
     unchecked = sum(s.get("judge") == "not_checked" for s in all_sentences(output))
     if unchecked:
-        st.warning(f"Not fully checked: the judge model could not check {unchecked} sentence(s). "
-                   "Start Ollama, install the model (see the README), then re-check.")
+        st.warning(f"Not fully checked: {unchecked} sentence(s) have no answer from the judge "
+                   "model. It is turned off, not installed, or Ollama is not running. See "
+                   "“Judge” in the README, then re-check.")
     return output
 
 

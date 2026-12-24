@@ -2,8 +2,8 @@
 
 It gives every sentence a status of its own, "judge", and never touches the flags. It may
 be removed after the unseen test. Then this module goes, with what names it: the judge
-setting, the judge_answers table, RuleSet.judged, POST /jobs/{id}/judge and the calls to
-add_statuses in main.py, and the judge parts of the Streamlit app.
+setting, the judge_answers table, RuleSet.judged, JudgeInput, POST /jobs/{id}/judge,
+with_judge and ask_judge in main.py, and the judge parts of the Streamlit app.
 """
 import hashlib
 import math
@@ -30,15 +30,22 @@ CRITERION = (
 # Far below one half, since a missed claim is worse than a false flag.
 FLAG_FROM = 0.02
 
-# Stock opening and closing lines of a letter. A line that goes on to the user's own work
-# ("... role, where my ten years ...") is not stock.
+# Stock opening and closing lines of a letter, in full: a line that goes on after the role
+# or the employer ("... role, a natural step from leading ...") may claim something. When in
+# doubt a line is judged, which costs less than a missed claim.
+PLAIN = (r"(?:(?!\b(?:I|my|me|with|as|where|which|having|because|since|given|using|through|"
+         r"after|by|from|bringing|drawing|leveraging)\b|\d|[;:–—]|\s-\s){any})*")
+NAME = r"(?-i:[A-Z][\w.&'’-]*(?: (?:& )?[A-Z][\w.&'’-]*){0,5})"
+EMPLOYER = rf"(?:your (?:team|company|organi[sz]ation|mission|needs|goals)|{NAME})"
 STOCK_RE = re.compile(
-    r"I am writing to express my (?:(?:strong|keen|sincere) )?interest in\b{rest}|"
-    r"I look forward to the opportunity to (?:discuss how my (?:background|experience|skills) "
-    r"(?:can|could|would|aligns? with|fits?|match(?:es)?|supports?)\b)?{rest}".replace(
-        "{rest}", r"(?:(?!\b(?:I|my|me|with|as|where|which|having|because|since|given|using|"
-                  r"through|after|by|bringing|drawing|leveraging)\b|\d).)*"),
-    re.IGNORECASE | re.DOTALL)
+    r"I am writing to express my (?:(?:strong|keen|sincere) )?interest in the "
+    # A title may hold a comma: "Data Scientist, Analytics".
+    + PLAIN.replace("{any}", ".") + rf" (?:role|position|opening)(?: (?:at|with) {EMPLOYER})?[.!]?|"
+    r"I look forward to the opportunity to (?:"
+    r"discuss how my (?:background|experience|skills) (?:(?:can|could|would) "
+    r"(?:support|help|benefit|contribute to)|aligns? with|supports?)|contribute to) "
+    rf"{EMPLOYER}(?: (?:team|department|needs|goals|mission(?: (?:to|of) "
+    + PLAIN.replace("{any}", "[^,]") + r")?))?[.!]?", re.IGNORECASE)
 
 # One question at a time: Ollama would queue them anyway, and the answer to a sentence
 # asked twice at once is then found stored.
