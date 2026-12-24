@@ -291,7 +291,7 @@ To make the `natural` and `clean` drafts, save a fictional candidate and the pos
 ```bash
 python -m evals.generate_pairs evals/cases/private/my_set --database path/to/robin.sqlite3
 ```
-It writes two cases per posting, each with a resume draft and a letter: `robin-1-natural` from today's prompts and `robin-1-clean` from the new prompts, whose letters use the suggested facts as they are. Every draft is saved at once, so the command can be stopped and run again to go on, and it waits while another program is connected to Ollama. It does not show or save what the checks find, so the drafts stay unseen. Run it once per candidate, with the same folder.
+It writes two cases per posting, each with a resume draft and a letter: `robin-1-natural` from today's prompts and `robin-1-clean` from the new prompts, whose letters use the suggested facts as they are. Every draft is saved at once, so the command can be stopped and run again to go on, and it waits while another program is connected to Ollama. The checks run as part of drafting, but what they find is neither shown nor saved, so these stay test drafts. A letter whose lengthening request fails is made again by the next run. Do not change the prompts or `LETTER_EXPAND` between runs of one set: only a change of sources, posting or model is noticed. Run it once per candidate, with the same folder.
 
 How it counts:
 - A flag on a sentence catches every unsupported claim in it.

@@ -6,7 +6,7 @@ today's prompts and from the new ones, for scoring against the trust bar (evals/
 The database holds one fictional candidate and the postings, saved with the app; never use
 your own. Each draft is saved at once: stop at any time and run it again to go on. It waits
 while another program uses Ollama. What the checks find is neither shown nor saved, so that
-the drafts stay unseen.
+these stay test drafts (GLOSSARY.md).
 """
 import argparse
 import json
@@ -20,24 +20,10 @@ from backend.app.db import connect
 from backend.app.eval_capture import build_eval_case
 from backend.app.main import load_positions, load_profile, load_sources
 from backend.app.rule_sets import ORIGINAL, SENTENCE, RuleSet
-from evals.trust_bar import DRAFTS, ROLES, wait_for_others
+from evals.trust_bar import DRAFTS, ROLES, using_database, wait_for_others
 
 # Part of the trust bar's set: the prompts its drafts come from.
 PART_RULES = {"natural": ORIGINAL, "clean": SENTENCE}
-
-
-@contextmanager
-def candidate_database(path: Path) -> Iterator[None]:
-    original = settings.database_path
-    if not path.is_file():
-        raise ValueError(f"No database at {path}")
-    if path.resolve() == Path(original).resolve():
-        raise ValueError("This is the app's own database: use a separate one for the candidate")
-    settings.database_path = str(path)
-    try:
-        yield
-    finally:
-        settings.database_path = original
 
 
 @contextmanager
@@ -109,8 +95,12 @@ def generate_case(path: Path, job: dict, part: str, report: Callable[[str], None
 
 def generate_pairs(folder: Path, database: Path) -> bool:
     """Every pair for the candidate in a database. False if a draft failed."""
+    if not database.is_file():
+        raise ValueError(f"No database at {database}")
+    if database.resolve() == Path(settings.database_path).resolve():
+        raise ValueError("This is the app's own database: use a separate one for the candidate")
     folder.mkdir(parents=True, exist_ok=True)
-    with candidate_database(database), waiting_for_others():
+    with using_database(database), waiting_for_others():
         with connect() as conn:
             jobs = [dict(row) for row in conn.execute("SELECT * FROM jobs ORDER BY id")]
         jobs = [job for job in jobs if job["kind_of_role"] in ROLES]
