@@ -94,6 +94,11 @@ class WordConfirmationInput(BaseModel):
     word: str = Field(min_length=1, max_length=200)
     source: ConfirmedSource | None = None
 
+class JudgeInput(BaseModel):
+    """A draft or a letter, as it was last checked."""
+    draft: dict | None = None
+    letter: dict | None = None
+
 class DraftRecheck(BaseModel):
     draft: dict
 

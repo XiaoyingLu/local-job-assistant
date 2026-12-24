@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     ollama_analyze_model: str = ""
     ollama_tailor_model: str = ""
     ollama_extract_model: str = ""
+    # Judges the sentences of solutions engineer and data analyst drafts. Its probabilities
+    # are read, so another model needs its own cut-off (judge.FLAG_FROM). Empty turns it off.
+    ollama_judge_model: str = "granite4.1-guardian:8b-q4_K_M"
     database_path: str = "./data/job_assistant.sqlite3"
     # OCR for scanned PDFs (needs Tesseract installed). Language codes as Tesseract
     # uses them, e.g. "eng" or "eng+deu".

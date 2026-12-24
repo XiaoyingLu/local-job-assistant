@@ -16,19 +16,23 @@ def generate(prompt: str, json_mode: bool = False, model: str | None = None) -> 
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": prompt}
         ],
-        "stream": False,
         "options": {"temperature": 0.2}
     }
     if json_mode:
         payload["format"] = "json"
+    return chat(payload)["message"]["content"]
+
+def chat(payload: dict) -> dict:
+    """Ollama's reply to a chat request. RuntimeError when there is none."""
+    model = payload["model"]
     try:
         response = requests.post(
             f"{settings.ollama_base_url}/api/chat",
-            json=payload,
+            json={**payload, "stream": False},
             timeout=settings.ollama_timeout
         )
         response.raise_for_status()
-        return response.json()["message"]["content"]
+        return response.json()
     except requests.Timeout as exc:
         raise RuntimeError(
             f"Ollama model '{model}' did not answer within "
