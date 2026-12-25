@@ -26,7 +26,7 @@ from backend.app.services import analyze_job, baseline_match, suggest_positions
 from backend.app.short_letters import (
     MAX_FACTS, MIN_FACTS, LetterFact, count_work, find_fact, usable_facts,
 )
-from backend.app.source_facts import SourceFact, closest_fact, source_facts
+from backend.app.source_facts import SourceFact, source_facts
 from backend.app.ollama_client import generate
 
 app = FastAPI(title="Local AI Job Assistant", version="0.2.0")
@@ -705,13 +705,8 @@ def list_sentence_confirmations():
     with connect() as conn:
         rows = conn.execute("SELECT * FROM sentence_confirmations ORDER BY id").fetchall()
     facts = current_facts()
-
-    def applies(confirmation: SentenceConfirmation) -> bool:
-        if confirmation.source is None:
-            return closest_fact(confirmation.sentence, facts, []) is None
-        return any(same_fact(confirmation.source, fact) for fact in facts)
-    return [{**serialize_sentence_confirmation(row), "applies": applies(sentence_confirmation(row))}
-            for row in rows]
+    return [{**serialize_sentence_confirmation(row),
+             "applies": sentence_confirmation(row).source_unchanged(facts)} for row in rows]
 
 @app.delete("/sentence-confirmations/{confirmation_id}", status_code=204)
 def delete_sentence_confirmation(confirmation_id: int):

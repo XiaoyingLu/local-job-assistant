@@ -225,3 +225,15 @@ def test_only_a_flag_of_the_judge_is_explained(api, granite, explainer):
     assert ask(api, draft, RAISED, "explain", job_id=api.job("other")).status_code == 400
     assert ask(api, draft, RAISED, "explain", sentence="Another.").status_code == 409
     assert explainer.requests == []
+
+
+def test_a_source_that_matches_better_lapses_it_and_says_so(api, granite):
+    granite.yes = {CLEAN: 0.9}
+    draft = judged(api, api.resume_draft(CLEAN))
+    source = shown(draft, CLEAN)["source"]
+    confirmed(api, draft, CLEAN)
+    upload(api, RESUME.replace("SKILLS", f"- {CLEAN}\nSKILLS"))
+    after = shown(judged(api, draft), CLEAN)
+    assert state(after) == ("flagged", True) and after["source"]["text"] == CLEAN
+    assert after["judge_earlier_confirmation"] == {
+        "reason": "other_source", "source_text": source["text"], "employer": "Fabrikam"}

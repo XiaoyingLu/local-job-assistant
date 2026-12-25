@@ -129,7 +129,7 @@ def judge_in_background(name):
     once they arrive. Returns it. It keeps its version, so unsaved edits and choices stay."""
     output = st.session_state[name]
     version = st.session_state.get(f"{name}_version", 0)
-    waiting = sum(s.get("judge") == "checking" for s in all_sentences(output))
+    waiting = side_panel.count_judge(all_sentences(output), "checking")
     if waiting:
         judging = st.session_state.get("judging_" + name)
         if not judging or judging[0] != version:
@@ -148,7 +148,7 @@ def judge_in_background(name):
         else:
             side_panel.keep_result(name, judged)
             output = judged
-    unchecked = sum(s.get("judge") == "not_checked" for s in all_sentences(output))
+    unchecked = side_panel.count_judge(all_sentences(output), "not_checked")
     if unchecked:
         st.warning(f"Not fully checked: {unchecked} sentence(s) have no answer from the judge "
                    "model. It is turned off, not installed, or Ollama is not running. See "

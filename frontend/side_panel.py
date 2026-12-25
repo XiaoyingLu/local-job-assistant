@@ -107,10 +107,11 @@ def keep_result(name, output):
     for index, (item, choice) in enumerate(
             zip(output["suggested_bullets"], st.session_state["draft_choices"])):
         flagged = bool(attention(item["sentences"]))
-        waiting = any(s.get("judge") == "checking" for s in item["sentences"])
+        # The judge may flag it again, or could not say whether the flag still holds.
+        unanswered = count_judge(item["sentences"], *UNCHECKED)
         if flagged and not choice["flagged"]:
             choice.update(flagged=True, unticked_here=choice["keep"], keep=False)
-        elif choice["flagged"] and not flagged and not waiting:  # the judge may flag it again
+        elif choice["flagged"] and not flagged and not unanswered:
             choice.update(flagged=False, unticked_here=False,
                           keep=choice["keep"] or choice["unticked_here"])
         st.session_state[f"tick_{index}"] = choice["keep"]
@@ -245,6 +246,8 @@ def save_source(name, source, key):
         record = call(name, "GET", path)
         if not record or not call(name, "PUT", path, json={**record, "content": text}):
             return
+    # The judge may have read this source for any sentence.
+    st.session_state.pop("explanations", None)
     recheck_open()
 
 
@@ -306,9 +309,11 @@ def icon(sentence):
 def earlier_text(earlier, what="word"):
     """Why a word or sentence that was confirmed before is flagged again."""
     earlier = earlier or {}
-    if earlier.get("reason") == "source_changed":
+    why = {"source_changed": "but the source has changed since. It was: ",
+           "other_source": "but for another source: "}.get(earlier.get("reason"))
+    if why:
         employer = f"{earlier['employer']}: " if earlier["employer"] else ""
-        return (f"You confirmed this {what}, but the source has changed since. It was: "
+        return (f"You confirmed this {what}, {why}"
                 f"{employer}{earlier['source_text'] or 'no clear match'}")
     if earlier.get("reason") == "confirmed_everywhere":
         return "You confirmed this word before, for all your work rather than this source."
