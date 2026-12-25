@@ -17,7 +17,7 @@ from backend.app.services import (
 )
 from backend.app.source_facts import (
     LIKELY_MATCH, SourceFact, clear_matches, closest_fact, employers_at, employers_named, same_employer, source_facts,
-    stated_qualifiers,
+    split_lead, stated_qualifiers,
 )
 
 # --- Sentences ---------------------------------------------------------------------
@@ -296,8 +296,15 @@ class Sources:
                 mentioned, placed = employers_named(sentence, self.facts)
                 current = placed or current
                 named = current | mentioned
-            sentences.append(self.check_sentence(
-                sentence, claim_of(sentence), cited_ids, named, **options))
+            checked = self.check_sentence(sentence, claim_of(sentence), cited_ids, named, **options)
+            if check_employers:
+                for found in checked["flags"]:
+                    if found["kind"] == "wrong_employer":
+                        # Under another employer the sentence is right, unless it names this
+                        # one in a way that a move cannot leave out.
+                        found["movable"] = not employers_named(
+                            split_lead(sentence, self.facts)[1], self.facts)[1]
+            sentences.append(checked)
         if sentences:
             # A reference belongs to the passage, so it is reported once.
             sentences[0]["flags"] = [

@@ -206,6 +206,13 @@ LOWERED = frozenset(
 AN_LETTERS = "AEFHILMNORSX"
 
 
+def article(title: str) -> str:
+    first = title.split()[0]
+    acronym = len(first) > 1 and first.isupper()
+    vowel = first[0] in AN_LETTERS if acronym else first[0].lower() in "aeio"
+    return "an" if vowel else "a"
+
+
 def title_and_years(resume_text: str) -> str:
     """The resume's own sentence giving title and years of experience, as "I am a ...", or
     "" when it has none. Only the start and the word between the two change, to make it a
@@ -220,11 +227,9 @@ def title_and_years(resume_text: str) -> str:
                     or {v.lower() for v in services.action_verbs(title)} - {"lead"}):
                 continue
             first, *others = title.split()
-            acronym = len(first) > 1 and first.isupper()
             if first.lower() in LOWERED and not any(word[0].isupper() for word in others[:1]):
                 title = title[0].lower() + title[1:]
-            vowel = first[0] in AN_LETTERS if acronym else first[0].lower() in "aeio"
-            return f"I am {'an' if vowel else 'a'} {title} with {match['years'].rstrip('.!')}."
+            return f"I am {article(title)} {title} with {match['years'].rstrip('.!')}."
     return ""
 
 

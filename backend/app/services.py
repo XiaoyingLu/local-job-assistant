@@ -216,27 +216,32 @@ def resume_lines(resume_text: str) -> list[str]:
     "using"). A bullet mark, a blank line or an upper-case heading such as WORK
     EXPERIENCE always starts a new line, so lines without bullet marks or
     closing periods (as in DOCX uploads) stay separate."""
-    units: list[str] = []
-    current = ""
-    for raw in resume_text.splitlines():
+    return [text for text, _, _ in resume_line_spans(resume_text)]
+
+def resume_line_spans(resume_text: str) -> list[tuple[str, int, int]]:
+    """The lines of resume_lines, each with the first and last line of the text it takes up."""
+    units: list[tuple[str, int, int]] = []
+    current, first, last = "", 0, 0
+    for number, raw in enumerate(resume_text.splitlines()):
         if not raw.strip():
             if current:
-                units.append(current)
+                units.append((current, first, last))
             current = ""
             continue
         marked = bool(BULLET_START_RE.match(raw))
         text = raw.strip(BULLET_MARKS)
         if not current:
-            current = text
+            current, first = text, number
         elif (not marked and not is_heading(text) and not is_heading(current)
               and (re.match(r"[a-z0-9]", text) or ends_mid_phrase(current))):
             current = f"{current} {text}".strip()
         else:
-            units.append(current)
-            current = text
+            units.append((current, first, last))
+            current, first = text, number
+        last = number
     if current:
-        units.append(current)
-    return [u for u in units if u]
+        units.append((current, first, last))
+    return units
 
 def best_resume_line(text: str, resume_text: str, min_shared: int = 2) -> str | None:
     """The resume line a statement most likely rewrites, by shared specific words

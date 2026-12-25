@@ -257,6 +257,21 @@ def employers_named(sentence: str, facts: list[SourceFact]) -> tuple[set[str], s
     return named, placed
 
 
+# The start of a letter sentence that only places the work: "At Fabrikam, as an Analyst, I ...".
+LEAD_RE = re.compile(
+    r"At [^,]+(?:, (?:Inc|Ltd|LLC|Corp)\b\.?)?,\s+(?:(?:working )?as (?:an? |the |their )?[^,]+,\s+)?"
+    r"(?=I\b)")
+
+
+def split_lead(sentence: str, facts: list[SourceFact]) -> tuple[str, str]:
+    """The start of a sentence that places its work at an employer of the sources, or "",
+    and the rest."""
+    lead = LEAD_RE.match(sentence)
+    if not lead or not employers_named(lead.group(), facts)[1]:
+        return "", sentence
+    return lead.group(), sentence[lead.end():]
+
+
 def employers_at(sentence: str, facts: list[SourceFact]) -> set[str]:
     """The employers of the sources that a sentence names after "at"."""
     return {name for name in employers_named(sentence, facts)[1]

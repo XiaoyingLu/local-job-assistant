@@ -60,6 +60,7 @@ streamlit run frontend/streamlit_app.py
 - `POST /jobs/{id}/analyze` — extract requirements with Ollama
 - `POST /jobs/{id}/tailor` — generate a tailored draft from verified evidence
 - `POST /jobs/{id}/judge` — ask the judge model about a draft's sentences (see [Judge](#judge))
+- `POST /jobs/{id}/revise` — change one sentence of a draft or letter (see [Reviewing a draft in the side panel](#reviewing-a-draft-in-the-side-panel))
 - `POST /jobs/{id}/export` — build a DOCX from reviewed content (see below)
 
 ### Kind of role
@@ -98,7 +99,7 @@ Every position is listed so the work history is complete; tailored bullets go un
 Mark a record verified only after checking it against a reliable source or your confirmed project knowledge. Only verified records are supplied to resume generation; unverified records remain in the library as notes until you confirm them.
 
 ## Cover letters
-This section describes the letters of software engineer and other jobs. For solutions engineer and data analyst jobs, see [Short letters from facts you choose](#short-letters-from-facts-you-choose); editing, re-checking and export work the same way.
+This section describes the letters of software engineer and other jobs. For solutions engineer and data analyst jobs, see [Short letters from facts you choose](#short-letters-from-facts-you-choose); export works the same way, and editing is described under [Reviewing a draft in the side panel](#reviewing-a-draft-in-the-side-panel).
 
 The "Cover letter" tab writes 3–4 paragraphs for the selected job from your resume and verified evidence (`POST /jobs/{id}/cover-letter`, using the tailor model). The prompt (`LETTER_RULES`) applies the same rules as the original resume prompt, and every paragraph gets the evidence checks below, with two differences: naming the role and the company, phrases about the employer ("your emphasis on security and auditability", up to the end of the sentence, or to I, my, me or a word that starts a new clause such as "because" or "having", where your own claims are checked again), the same kind of phrase after the company's name ("Acme's mission of …") or a wish to contribute ("interested in contributing to the services that …"), and application phrasing such as "join", "opportunity", "my background" or "I am writing to", are not flagged as job terms; self-praise that no source states ("expertise", "proficient", "robust") is flagged even when the job description does not use the word; and the mixed-source check is off, since a paragraph naturally connects several pieces of work. Confirmed words apply to letters too.
 
@@ -192,7 +193,7 @@ For the same jobs, a local model, Granite Guardian 4.1 8B, then judges each sent
 
 Install it with `ollama pull granite4.1-guardian:8b-q4_K_M` (Ollama 0.12.11 or later). `OLLAMA_JUDGE_MODEL` names the model; the cut-off below was chosen for this one. Leave it empty to turn the judge off.
 
-Drafting and re-checking do not wait for it. They return every sentence with `judge` set to `checking`, or to its result if the answer is already stored. `POST /jobs/{id}/judge` with `{"draft": ...}` or `{"letter": ...}` then checks the draft again, asks the model about the remaining sentences, and returns the draft with every sentence `flagged`, `not_flagged` or `not_checked`. The app makes this request in the background and adds the results to the page, keeping your edits.
+Drafting and re-checking do not wait for it. They return every sentence with `judge` set to `checking`, or to its result if the answer is already stored. `POST /jobs/{id}/judge` with `{"draft": ...}` or `{"letter": ...}` then checks the draft again, asks the model about the remaining sentences, and returns the draft with every sentence `flagged`, `not_flagged` or `not_checked`. The app makes this request in the background and adds the results to the page, keeping your edits. A flagged sentence is highlighted as a whole.
 
 - A sentence is flagged when the model gives "yes, this claims something the sources do not back" a probability of at least 0.02. The model runs at temperature 0.
 - A bullet is judged by the resume line it rewrites and the records it cites, or by all sources if it has neither. Summary and letter sentences are judged by the resume and all records supplied to the draft. Evidence notes are not shown, since the other checks do not read them either.
@@ -201,8 +202,27 @@ Drafting and re-checking do not wait for it. They return every sentence with `ju
 - `not_checked` means the judge could not answer: Ollama is not running, the model is not installed, or the judge is turned off. The rest of the draft works as usual. Re-check to try again.
 - In a prototype on a 16 GB M3, judging took about 25 s for a resume draft and 60 s for a letter, plus loading the model. Why it stays: see [Results on unseen drafts](#results-on-unseen-drafts).
 
+### Reviewing a draft in the side panel
+For the same jobs, the draft and letter tabs show the document on the left and the selected sentence in a panel on the right (`frontend/side_panel.py`). Each sentence has an icon: flagged, confirmed or no flags. Flagged words are highlighted, or the whole sentence when a flag names no word in it. A line above counts the sentences that need attention, and "Next flag" goes through them in the order of the document.
+
+In the panel you can edit the sentence, take its source's wording, edit the source, confirm a word where the checks allow it, move a letter sentence to its right employer, and add your own sentences to a letter. Every change is checked again at once, without calling the drafting model. Flagged bullets start unticked. A bullet that becomes flagged later is unticked, and one that was unticked because of its flags is ticked once they are gone; your own choice stays otherwise. Open flags do not block the export; a warning counts the flagged sentences that will be in it.
+
+The panel does not decide what is flagged or can be confirmed. Every sentence of a checked draft carries `needs_attention` (it has a flag, or the judge flagged it), and `validation_summary` has `sentences` and `sentences_needing_attention`. The changes are made by the backend (`backend/app/revisions.py`):
+
+- `POST /jobs/{id}/revise` changes one sentence and returns the checked draft or letter, with the sentence's new place in `selected`:
+  ```json
+  {"letter": {}, "part": "paragraph", "index": 1, "sentence": 0, "action": "replace", "text": "..."}
+  ```
+  `part` is `summary`, `bullet` or `paragraph`. `sentence: null` means the whole passage.
+  - `replace` puts `text` in its place; an empty text removes the sentence, but not a whole bullet.
+  - `source_wording` takes the words of `source`, given as the checks returned it. Study, volunteering and hobby work is labelled, and a letter says "I" and goes on naming the employer.
+  - `move` puts a letter sentence under the employer its source gives, in the paragraph that names it or in a new one. A `wrong_employer` flag in a letter says whether this would help (`movable`): not when the sentence itself names the wrong employer, unless only in its start ("At Fabrikam, as an Analyst, I …").
+  - `add` puts your own `text` after a letter sentence, or in a new paragraph with `sentence: null`.
+- `PUT /resume/latest/line` with `{"source": {...}, "new_text": "..."}` changes one resume line and saves the resume as a new version. Records are edited with `PUT /experience/{id}`. Confirmations given for the old text lapse.
+- A sentence, source or line that has changed since is refused with 409.
+
 ### Confirming flagged words and re-checking edits
-**Solutions engineer and data analyst jobs.** A borderline rewording is confirmed for the source it describes, with the button under the sentence. The word is then accepted whenever a draft or letter for either kind of role rewrites that source, and is still flagged for any other. The confirmation applies only while the source's text (apart from spacing) and employer are unchanged; a record that repeats a resume line for the same employer is the same source. After an edit the word is flagged again with `"earlier_confirmation": {"reason": "source_changed", "source_text": "...", "employer": "..."}`, and putting the old text back makes it apply again. A resume line has no id, so an edited line is recognised as the one most like the confirmed text still on the resume; if they share fewer than two specific words, the flag gives no reason. Words confirmed for all your work (below) clear nothing here; a borderline flag on one says `{"reason": "confirmed_everywhere"}`.
+**Solutions engineer and data analyst jobs.** A borderline rewording is confirmed for the source it describes, with the button in the side panel. The word is then accepted whenever a draft or letter for either kind of role rewrites that source, and is still flagged for any other. The confirmation applies only while the source's text (apart from spacing) and employer are unchanged; a record that repeats a resume line for the same employer is the same source. After an edit the word is flagged again with `"earlier_confirmation": {"reason": "source_changed", "source_text": "...", "employer": "..."}`, and putting the old text back makes it apply again. A resume line has no id, so an edited line is recognised as the one most like the confirmed text still on the resume; if they share fewer than two specific words, the flag gives no reason. Words confirmed for all your work (below) clear nothing here; a borderline flag on one says `{"reason": "confirmed_everywhere"}`.
 
 API: `GET /confirmations`, `DELETE /confirmations/{id}`, and `POST /jobs/{id}/confirmations` with `{"draft": ..., "sentence": "...", "word": "analyzed", "source": {...}}`, or `"letter"` instead of `"draft"`. `sentence` and `source` are given as the checks returned them. The draft is checked again on the server: a flag that is not confirmable is refused with 400, and a sentence or source that has changed with 409.
 

@@ -6,9 +6,10 @@ from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
     AcceptedTermsInput, ChangeReasonInput, DraftRecheck, EvalCaseCapture, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
-    SourceFactInput, LetterExport, LetterInput, LetterRecheck, PositionInput, WordConfirmationInput
+    ResumeLineInput, ReviseInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, PositionInput, WordConfirmationInput
 )
 from datetime import date
+from backend.app import revisions
 from backend.app.change_reason import with_reason, without_reason
 from backend.app.config import settings
 from backend.app.confirmations import Confirmations, WordConfirmation, same_fact
@@ -16,7 +17,7 @@ from backend.app.exporter import build_cover_letter_docx, build_resume_docx
 from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
 from backend.app.eval_capture import build_eval_case, write_case
-from backend.app.judge import add_statuses
+from backend.app.judge import FLAGGED, add_statuses
 from backend.app.matching import canonical
 from backend.app.rule_sets import ORIGINAL, RuleSet, rules_for
 from backend.app.services import analyze_job, baseline_match, suggest_positions
@@ -76,6 +77,26 @@ def latest_resume():
     if not row:
         raise HTTPException(status_code=404, detail="No resume uploaded yet")
     return dict(row)
+
+@app.put("/resume/latest/line")
+def edit_resume_line(request: ResumeLineInput):
+    """Change one line of the resume. Saved as a new version, which it returns."""
+    resume = latest_resume()
+    try:
+        text = revisions.edit_resume_line(
+            resume["raw_text"], SourceFact(**request.source.model_dump()), request.new_text)
+    except revisions.Refused as exc:
+        raise refusal(exc) from exc
+    if text == resume["raw_text"]:
+        return resume
+    with connect() as conn:
+        conn.execute("INSERT INTO resumes(filename, raw_text) VALUES (?, ?)",
+                     (resume["filename"], text))
+    return latest_resume()
+
+def refusal(exc: revisions.Refused) -> HTTPException:
+    return HTTPException(status_code=409 if isinstance(exc, revisions.Missing) else 400,
+                         detail=str(exc))
 
 @app.get("/experience")
 def list_experience():
@@ -299,8 +320,23 @@ def recheck_rules(job: dict) -> RuleSet:
 
 def with_judge(rules: RuleSet, output: dict, resume_text: str, evidence: list[dict],
                ask_judge: bool = False) -> dict:
-    """A checked draft or letter, with judge statuses if its rule set uses the judge."""
-    return add_statuses(output, resume_text, evidence, ask_judge) if rules.judged else output
+    """A checked draft or letter, with judge statuses and the sentences that need the user's
+    attention if its rule set uses the judge."""
+    if not rules.judged:
+        return output
+    output = add_statuses(output, resume_text, evidence, ask_judge)
+    sentences = [s for passage in checked_passages(output) for s in passage]
+    for sentence in sentences:
+        sentence["needs_attention"] = bool(sentence["flags"]) or sentence["judge"] == FLAGGED
+    output["validation_summary"]["sentences"] = len(sentences)
+    output["validation_summary"]["sentences_needing_attention"] = sum(
+        s["needs_attention"] for s in sentences)
+    return output
+
+def checked_passages(output: dict) -> list[list[dict]]:
+    """The checked sentences of a draft or letter, by passage."""
+    items = output["suggested_bullets"] if "suggested_bullets" in output else output["paragraphs"]
+    return [item["sentences"] for item in items] + [output.get("summary_sentences", [])]
 
 @app.get("/jobs/{job_id}")
 def get_job(job_id: int):
@@ -438,7 +474,58 @@ def judge_sentences(job_id: int, request: JudgeInput):
         return check_draft(job, request.draft, confirmed, ask_judge=True)
     return check_letter(job, request.letter, confirmed, ask_judge=True)
 
-def require_one_output(request: JudgeInput | WordConfirmationInput):
+@app.post("/jobs/{job_id}/revise")
+def revise(job_id: int, request: ReviseInput):
+    """Change one sentence and check the draft or letter again, without calling the model:
+    replace it (an empty text removes it), give it its source's wording, move it under the
+    right employer, or add the user's own after it. Returns the draft or letter, and where
+    the sentence is now."""
+    job = fetch_job(job_id)
+    if not recheck_rules(job).confirms_by_fact:
+        raise HTTPException(status_code=400, detail="Drafts for jobs of this kind of role are "
+                            "not checked by sentence; edit the text and re-check it instead")
+    require_one_output(request)
+    confirmed = load_confirmed(recheck_rules(job))
+    if request.draft is not None:
+        name, output, check = "draft", request.draft, check_draft
+    else:
+        name, output, check = "letter", request.letter, check_letter
+    output = check(job, output, confirmed)
+    index = request.index
+    try:
+        sentence = change_sentence(job, output, request)
+    except revisions.Refused as exc:
+        raise refusal(exc) from exc
+    output = check(job, output, confirmed)
+    if request.action in ("add", "move"):
+        index = revisions.take_changed(output)
+    return {name: output, "selected": None if sentence is None else {
+        "part": request.part, "index": index, "sentence": sentence}}
+
+def change_sentence(job: dict, output: dict, request: ReviseInput) -> int | None:
+    """Make the change to a checked draft or letter. Returns the sentence's number."""
+    place = (request.part, request.index, request.sentence)
+    if request.action == "replace":
+        return revisions.replace(output, *place, request.text)
+    if request.action != "source_wording" and request.part != "paragraph":
+        raise revisions.Refused("Only a letter's sentences can be moved or added")
+    if request.action == "add":
+        return revisions.add(output, *place[1:], request.text)
+    resume_text, evidence = load_all_sources(job)
+    facts = source_facts(resume_text, evidence)
+    if request.action == "source_wording":
+        shown = request.source and SourceFact(**request.source.model_dump())
+        source = shown and next((fact for fact in facts if fact.record_id == shown.record_id
+                                 and same_fact(fact, shown)), None)
+        if not source:
+            raise revisions.Missing("This source has changed; re-check the draft first")
+        return revisions.use_source(output, *place, source, facts)
+    sentences = revisions.passage(output, "paragraph", request.index)[0]["sentences"]
+    if request.sentence is None or request.sentence >= len(sentences):
+        raise revisions.Missing("This sentence has changed; re-check the letter first")
+    return revisions.move(output, *place[1:], sentences[request.sentence], facts)
+
+def require_one_output(request: JudgeInput | WordConfirmationInput | ReviseInput):
     if (request.draft is None) == (request.letter is None):
         raise HTTPException(status_code=400, detail="Send either a draft or a letter")
 
@@ -475,14 +562,11 @@ def confirm_word(job_id: int, request: WordConfirmationInput):
     nothing = Confirmations(records=load_verified_records())
     if request.draft is not None:
         checked = check_draft(job, request.draft, nothing)
-        passages = [b["sentences"] for b in checked["suggested_bullets"]]
-        passages.append(checked["summary_sentences"])
     else:
         checked = check_letter(job, request.letter, nothing)
-        passages = [p["sentences"] for p in checked["paragraphs"]]
     shown = request.source and SourceFact(**request.source.model_dump())
     sentences = [
-        s for passage in passages for s in passage if s["text"] == request.sentence
+        s for passage in checked_passages(checked) for s in passage if s["text"] == request.sentence
         and (same_fact(shown, source_fact(s)) if shown and s["source"]
              else not shown and not s["source"])]
     if not sentences:
