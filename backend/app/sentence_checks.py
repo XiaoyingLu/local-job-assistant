@@ -17,7 +17,7 @@ from backend.app.services import (
 )
 from backend.app.source_facts import (
     CLEAR_MATCH, LIKELY_MATCH, SourceFact, clear_matches, closest_fact, employers_at, employers_named,
-    same_employer, same_project, source_facts, split_lead, stated_qualifiers,
+    same_employer, same_project, source_facts, split_lead, stated_qualifiers, unsaid_labels,
 )
 
 # --- Sentences ---------------------------------------------------------------------
@@ -273,7 +273,7 @@ class Sources:
         flags = {key: f for key, f in flags.items()
                  if not (source and (claim_rules.plain_rewording(f["word"], source.text)
                                      # The label may stand only in the heading above the source.
-                                     or key in map(canonical, source.qualifiers)))}
+                                     or key in map(canonical, [*source.qualifiers, *source.label.split()])))}
         for found_flag in self.claim_flags(whole_claim):
             key = canonical(found_flag["word"].split()[0])
             if key not in flags or flags[key]["confirmable"]:
@@ -392,8 +392,7 @@ def with_labels(resume_text: str) -> str:
     """The resume as the model gets it: study, volunteering and hobby work is called that on
     each line, since a model overlooks the heading above."""
     lines = resume_text.splitlines()
-    labels = {fact.text: fact.label for fact in source_facts(resume_text, [])
-              if not fact.is_header and fact.qualifiers - stated_qualifiers(fact.text)}
+    labels = unsaid_labels(resume_text)
     for text, _, last in services.resume_line_spans(resume_text):
         if text in labels:
             lines[last] = f"{lines[last].rstrip()} ({labels[text]})"

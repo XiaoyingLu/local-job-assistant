@@ -65,6 +65,13 @@ def stated_qualifiers(text: str) -> frozenset[str]:
     return frozenset(name for name, said in STATED_QUALIFIERS.items() if said.search(text))
 
 
+def unsaid_labels(resume_text: str) -> dict[str, str]:
+    """The label of each resume line that is study, volunteering or hobby work by its heading
+    or job lines, but does not say so itself."""
+    return {fact.text: fact.label for fact in source_facts(resume_text, [])
+            if not fact.is_header and fact.qualifiers - stated_qualifiers(fact.text)}
+
+
 def record_qualifiers(item: dict) -> frozenset[str]:
     """Whether a record is study, volunteering or a hobby, from any of its fields."""
     fields = [(item[name] or "").strip() for name in ("category", "role", "project", "content")]

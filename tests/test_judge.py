@@ -4,7 +4,9 @@ import pytest
 import requests
 from backend.app import ollama_client
 from backend.app.config import settings
-from tests.test_sentence_flags import RECORD, RESUME, SENTENCE_KINDS, api, flags  # noqa: F401
+from tests.test_sentence_flags import (  # noqa: F401
+    RECORD, RESUME, SENTENCE_KINDS, SIDE_PROJECTS, api, flags,
+)
 
 CLEAN = "Wrote SQL queries to check inventory records."
 RAISED = "Led the nightly import of inventory records."
@@ -273,3 +275,11 @@ def test_a_judge_request_needs_one_draft_or_letter(api, granite):
     draft, letter = api.resume_draft(CLEAN), api.letter(CLEAN)
     for body in ({}, {"draft": draft, "letter": letter}, {"draft": {}}, {"letter": {}}):
         assert api.client.post(f"/jobs/{api.job()}/judge", json=body).status_code == 400
+
+
+def test_the_judge_sees_the_label_that_stands_in_the_heading(api, granite):
+    api.client.post("/resume/upload", files={"file": ("r.txt", SIDE_PROJECTS.encode(), "text/plain")})
+    labelled = "As a side project, programmed a greenhouse thermostat in Rust with a humidity sensor."
+    judged(api, api.resume_draft(labelled, CLEAN))
+    assert granite.document(labelled).endswith("in Rust with a humidity sensor. (side project)")
+    assert granite.document(CLEAN).endswith("after each nightly import.")

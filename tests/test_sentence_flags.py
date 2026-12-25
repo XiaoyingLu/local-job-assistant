@@ -598,3 +598,10 @@ def test_the_resume_prompt_labels_each_line_of_a_side_project(api):
     assert "with vibration alerts. (side project)" in prompt
     assert "after each nightly import.\n" in prompt  # paid work has no label
     assert "side project" not in json.dumps(draft)
+
+
+def test_the_label_of_a_heading_is_no_word_of_another_source(api):
+    resume = SIDE_PROJECTS.replace("- Answered printer", "- Moved tills to the side entrance.\n- Answered printer")
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    text = "As a side project, programmed a greenhouse thermostat in Rust with a humidity sensor."
+    assert flags(api.sentence(text)) == {}

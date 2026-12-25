@@ -13,6 +13,7 @@ from backend.app.config import settings
 from backend.app.db import connect
 from backend.app.ollama_client import chat
 from backend.app.services import best_resume_line
+from backend.app.source_facts import unsaid_labels
 
 CHECKING = "checking"
 FLAGGED = "flagged"
@@ -74,7 +75,10 @@ def bullet_source(bullet: dict, resume_text: str, evidence: list[dict]) -> str:
     line = (best_resume_line(str(bullet.get("original_context") or ""), resume_text)
             or best_resume_line(text, resume_text))
     cited = [record_text(item) for item in evidence if item["id"] in bullet["evidence_ids"]]
-    return "\n".join(([f"Resume line: {line}"] if line else []) + cited)
+    # The judge does not see the heading above the line.
+    label = unsaid_labels(resume_text).get(line)
+    return "\n".join(([f"Resume line: {line}" + (f" ({label})" if label else "")] if line else [])
+                     + cited)
 
 
 def sentences_to_judge(output: dict, resume_text: str, evidence: list[dict],
