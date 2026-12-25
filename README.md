@@ -68,7 +68,7 @@ streamlit run frontend/streamlit_app.py
 ### Kind of role
 Each job has a kind of role: `solutions_engineer`, `data_analyst`, `software_engineer` or `other`. Choose it when saving the job or later. It may be left out when saving (`kind_of_role` is then `null`, as for jobs saved by earlier versions), but drafting, writing or lengthening a letter returns 400 until you choose one: the app never guesses.
 
-The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). Software engineer and other jobs use `original`. Solutions engineer and data analyst jobs use `sentence`: a resume prompt with stricter rules (see [Resume drafts that restate source facts](#resume-drafts-that-restate-source-facts)) and checks that flag sentences (see [Checks by sentence](#checks-by-sentence)). Their letters are short and written from facts you choose (see [Short letters from facts you choose](#short-letters-from-facts-you-choose)).
+The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). Software engineer and other jobs use `original` (software engineer jobs because the new checks raised [more false flags](#why-software-engineer-jobs-keep-the-original-checks) on them). Solutions engineer and data analyst jobs use `sentence`: a resume prompt with stricter rules (see [Resume drafts that restate source facts](#resume-drafts-that-restate-source-facts)) and checks that flag sentences (see [Checks by sentence](#checks-by-sentence)). Their letters are short and written from facts you choose (see [Short letters from facts you choose](#short-letters-from-facts-you-choose)).
 
 ## Profile and work history API
 - `GET /profile` / `PUT /profile` — name, headline, email, phone, location, links, education
@@ -374,6 +374,20 @@ Failed marks are in bold.
 - The claims missed with the judge are a raised verb, a changed fixed fact and a practice term without a source.
 - **The judge stays**: only it caught 8 unsupported claims, 5 of them planted, and the rule set beforehand asked for at least 5. It also raised all 30 false flags with the new prompts.
 - The first round, with earlier checks, failed too ([counts](https://github.com/XiaoyingLu/local-job-assistant/issues/54#issuecomment-8045068035)). The rules in `backend/app/claim_rules.py` were added afterwards to catch what it missed.
+
+### Why software engineer jobs keep the original checks
+These jobs were to move to the `sentence` rules if those showed no new misses and no more false flags than the `original` checks on the existing cases. **They raise more false flags, so nothing was switched.** Measured on 2026-12-24 on 34 resume drafts and 34 letters from the original prompts, for the bundled and real software engineering cases (406 distinct sentences, 126 with an unsupported claim):
+
+| Checks | Sentences with a missed claim | False flags |
+|---|---|---|
+| `original` | 60 | 21 |
+| `sentence`, without the judge | 24 | 32 |
+| `sentence`, with the judge | 14 | 67 |
+
+- Every claim that `original` caught was caught by `sentence` too. In resume drafts alone, misses fell from 14 to 1 and false flags rose from 1 to 2; nearly all the extra false flags are in letters.
+- 9 of the false flags are letter sentences that leave out a label which an earlier sentence of the paragraph gives. Counting them as real still gives 23 without the judge and 58 with it.
+- The `sentence` prompts were tried on four of these jobs. In the resume drafts 7 of 32 sentences held an unsupported claim, all dropped qualifiers and all flagged, with no false flags. In the letters it was 1 of 33, also flagged, with 11 false flags; three letters were over 180 words and one had 48.
+- The labels were made by Claude and not reviewed by the user. Some results of the word checks had been seen before labelling, but none of the judge's.
 
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
