@@ -57,13 +57,15 @@ def build_resume_docx(
     template: str = "highlights",
     profile: dict | None = None,
     positions: list[dict] | None = None,
+    headline: str = "",
 ) -> bytes:
     """Build a resume.
 
     bullets holds strings (placed under Selected Highlights) or dicts with text
     and position_id (placed under that position; unknown ids fall back to
     highlights). positions are listed in the given order, each with its bullets,
-    so the full work history appears even where no bullet was tailored.
+    so the full work history appears even where no bullet was tailored. headline is
+    the one approved for this job, printed instead of the profile's.
     """
     style = TEMPLATES[template]
     profile = profile or {}
@@ -89,8 +91,8 @@ def build_resume_docx(
     name = profile.get("full_name", "").strip()
     if name:
         doc.add_heading(name, level=1)
-        if profile.get("headline", "").strip():
-            paragraph(profile["headline"].strip())
+        if printed := headline or profile.get("headline", "").strip():
+            paragraph(printed)
         contact = [profile.get(k, "").strip() for k in ("email", "phone", "location")]
         contact += [link.strip() for link in profile.get("links", []) if link.strip()]
         if any(contact):
@@ -100,6 +102,8 @@ def build_resume_docx(
         target = " at ".join(part for part in (job_title.strip(), company.strip()) if part)
         if target:
             paragraph(f"Target role: {target}")
+        if headline:
+            paragraph(headline)
 
     by_position: dict[int, list[str]] = {}
     highlights: list[str] = []

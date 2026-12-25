@@ -13,6 +13,10 @@ class JobCreate(BaseModel):
 class JobUpdate(BaseModel):
     kind_of_role: KindOfRole
 
+class HeadlineInput(BaseModel):
+    """The focus terms the user approves for one job; none removes them."""
+    terms: list[str] = Field(max_length=20)
+
 class ChangeReasonInput(BaseModel):
     """The user's reason for changing role. An empty one removes the saved text."""
     model_config = ConfigDict(str_strip_whitespace=True)
@@ -111,13 +115,13 @@ class ReviseInput(BaseModel):
     """One change to a draft or letter, at a place counted from 0 as the checks returned it."""
     draft: dict | None = None
     letter: dict | None = None
-    action: Literal["replace", "source_wording", "add", "move"]
+    action: Literal["replace", "source_wording", "add", "move", "add_line"]
     part: Literal["summary", "bullet", "paragraph"]
     index: int = Field(default=0, ge=0)  # which bullet or paragraph
     # None for the whole passage, or to add a new paragraph after this one.
     sentence: int | None = Field(default=None, ge=0)
     text: str = Field(default="", max_length=5000)
-    source: SourceFactInput | None = None  # the source shown, for source_wording
+    source: SourceFactInput | None = None  # the source shown, for source_wording and add_line
 
 class JudgeInput(BaseModel):
     """A draft or a letter, as it was last checked."""

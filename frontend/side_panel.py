@@ -39,6 +39,7 @@ STYLE = """<style>
   position: sticky; top: 4rem; align-self: flex-start;
   max-height: calc(100vh - 5rem); overflow-y: auto; }
 </style>"""
+PANEL_TABS = {"sentence": "Sentence", "headline": "Headline", "left_out": "Left out"}
 PART_LABELS = {"opening": "Opening", "closing": "Closing"}
 
 
@@ -92,10 +93,13 @@ def start_choices(draft):
     """The user's choices for each bullet of a new draft: flagged ones start unticked."""
     for key in [k for k in st.session_state if re.fullmatch(r"(?:tick|place)_\w+", str(k))]:
         del st.session_state[key]
-    st.session_state["draft_choices"] = [
-        {"keep": not flagged, "flagged": flagged, "unticked_here": flagged,
-         "position_id": item.get("suggested_position_id")}
-        for item in draft["suggested_bullets"] for flagged in [bool(attention(item["sentences"]))]]
+    st.session_state["draft_choices"] = [first_choice(item) for item in draft["suggested_bullets"]]
+
+
+def first_choice(item):
+    flagged = bool(attention(item["sentences"]))
+    return {"keep": not flagged, "flagged": flagged, "unticked_here": flagged,
+            "position_id": item.get("suggested_position_id")}
 
 
 def keep_result(name, output):
@@ -104,8 +108,10 @@ def keep_result(name, output):
     st.session_state[name] = output
     if name != "draft":
         return
-    for index, (item, choice) in enumerate(
-            zip(output["suggested_bullets"], st.session_state["draft_choices"])):
+    choices = st.session_state["draft_choices"]
+    # An added line is the last bullet.
+    choices += [first_choice(item) for item in output["suggested_bullets"][len(choices):]]
+    for index, (item, choice) in enumerate(zip(output["suggested_bullets"], choices)):
         flagged = bool(attention(item["sentences"]))
         # The judge may flag it again, or could not say whether the flag still holds.
         unanswered = count_judge(item["sentences"], *UNCHECKED)
@@ -158,6 +164,12 @@ def recheck_open():
 
 def select(name, place):
     st.session_state[f"{name}_selected"] = place
+
+
+def open_sentence(name, place):
+    """Select a sentence and show it in the panel, whichever tab is open."""
+    select(name, place)
+    st.session_state[f"{name}_panel"] = "sentence"
 
 
 def revise(name, action, place, **fields):
@@ -251,6 +263,16 @@ def save_source(name, source, key):
     recheck_open()
 
 
+def add_line(line):
+    revise("draft", "add_line", ("bullet", 0, None), source=line)
+
+
+def approve_headline(terms):
+    if call("draft", "PUT", f"/jobs/{st.session_state['draft_job_id']}/headline",
+            json={"terms": terms}):
+        st.session_state.pop("export_file", None)
+
+
 def set_keep(index, key):
     st.session_state["draft_choices"][index].update(
         keep=st.session_state[key], unticked_here=False)
@@ -332,7 +354,7 @@ def sentence_buttons(name, part, index, sentences, selected):
         st.button(marked(sentence), key=f"pick_{name}_{part}_{index}_{number}", icon=icon(sentence),
                   help=UNCHECKED.get(sentence.get("judge"), (None, None))[1],
                   type="secondary" if place == selected else "tertiary",
-                  on_click=select, args=(name, place))
+                  on_click=open_sentence, args=(name, place))
 
 
 def bullet_groups(draft, positions):
@@ -545,6 +567,79 @@ def show_cited(item, evidence_index):
         for i in item.get("evidence_ids", [])) or "none (resume only)"))
 
 
+def job_headline():
+    """The held title and approved headline of the draft's job, or None if there is no answer,
+    e.g. because the job's kind of role was changed since."""
+    try:
+        response = requests.get(
+            f"{API}/jobs/{st.session_state['draft_job_id']}/headline", timeout=20)
+        return response.json() if response.ok else None
+    except requests.RequestException:
+        return None
+
+
+def show_headline(draft):
+    st.markdown("**Headline for this job**")
+    saved = job_headline()
+    if not saved:
+        st.caption("Not available for this job.")
+        return
+    if not saved["title"]:
+        st.caption("No held title found. Add your positions in the Master resume tab.")
+        return
+    suggested = draft.get("focus_terms", [])
+    options = suggested + [term for term in saved["terms"] if term not in suggested]
+    if options:
+        # Other options are another choice.
+        key = f"focus_{st.session_state['draft_number']}_{'|'.join(options)}"
+        chosen = st.pills("Focus, from terms your sources support", options,
+                          selection_mode="multi", default=saved["terms"] or options[:3], key=key)
+    else:
+        chosen = []
+        st.caption("None of this draft's keywords can be used as a focus.")
+    title = plain(saved["title"])
+    st.markdown(f"{title} | {plain(', '.join(chosen))}" if chosen else title)
+    if saved["lapsed"]:
+        st.warning("Your sources or title changed, so the headline you approved no longer applies.")
+    with st.container(horizontal=True):
+        st.button("Approve for this job", key="approve_headline", type="primary",
+                  disabled=not chosen or set(chosen) == set(saved["terms"]),
+                  on_click=approve_headline, args=(chosen,))
+        if saved["headline"] or saved["lapsed"]:
+            st.button("Use my profile headline", key="remove_headline",
+                      on_click=approve_headline, args=([],))
+    show_printed_headline(saved)
+
+
+def show_printed_headline(saved):
+    """Say which headline the export prints."""
+    if saved["headline"]:
+        st.caption(f"The export prints: {plain(saved['headline'])}")
+    else:
+        normal = plain(saved["profile_headline"]) or "none, as your profile has no headline"
+        st.caption(f"Until you approve a focus, the export prints your profile headline: {normal}")
+
+
+def headline_notice():
+    if saved := job_headline():
+        show_printed_headline(saved)
+
+
+def show_left_out(draft):
+    lines = draft.get("left_out", [])
+    st.caption("Resume lines this draft does not use. This is information, not a problem to fix."
+               if lines else "This draft uses every line of your resume about work or study.")
+    version = st.session_state.get("draft_version", 0)
+    for number, line in enumerate(lines):
+        with st.container(border=True):
+            if line["employer"]:
+                st.caption(plain(line["employer"]))
+            st.text(line["text"])
+            st.button("Add to the draft", key=f"add_line_{version}_{number}",
+                      icon=":material/add:", on_click=add_line, args=(line,),
+                      help="Adds it as a bullet under its employer, checked like the others.")
+
+
 # --- Both ------------------------------------------------------------------------------------------------
 
 def review(name, positions=None):
@@ -581,13 +676,30 @@ def review(name, positions=None):
         else:
             show_letter(output, selected)
     with panel, st.container(border=True, key=f"panel_{name}"):
+        tab = panel_tab(output) if name == "draft" else "sentence"
         later = [p for p in flagged if selected and ids.index(p) > ids.index(selected)]
         others = [p for p in later + flagged if p != selected]
         st.button("Next flag", key=f"next_{name}", icon=":material/arrow_forward:",
-                  disabled=not others, on_click=select, args=(name, others[0] if others else None))
-        if selected:
+                  disabled=not others, on_click=open_sentence,
+                  args=(name, others[0] if others else None))
+        if tab == "headline":
+            show_headline(output)
+        elif tab == "left_out":
+            show_left_out(output)
+        elif selected:
             show_selected(name, output, selected, dict(places)[selected], version, positions)
     return include
+
+
+def panel_tab(draft):
+    """The open tab of a draft's panel. Not st.tabs, which a click on a sentence could not
+    switch."""
+    def label(tab):
+        count = len(draft.get("left_out", [])) if tab == "left_out" else 0
+        return PANEL_TABS[tab] + (f" ({count})" if count else "")
+    st.session_state.setdefault("draft_panel", "sentence")
+    return st.segmented_control("Panel", list(PANEL_TABS), format_func=label, key="draft_panel",
+                                label_visibility="collapsed") or "sentence"
 
 
 def show_selected(name, output, place, sentence, version, positions):

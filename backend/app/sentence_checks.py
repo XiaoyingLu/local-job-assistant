@@ -266,7 +266,9 @@ class Sources:
                 flags.setdefault(canonical(word),
                                  flag("inflating_word", word, "unsupported_job_terms"))
         flags = {key: f for key, f in flags.items()
-                 if not (source and claim_rules.plain_rewording(f["word"], source.text))}
+                 if not (source and (claim_rules.plain_rewording(f["word"], source.text)
+                                     # The label may stand only in the heading above the source.
+                                     or key in map(canonical, source.qualifiers)))}
         for found_flag in self.claim_flags(whole_claim):
             key = canonical(found_flag["word"].split()[0])
             if key not in flags or flags[key]["confirmable"]:

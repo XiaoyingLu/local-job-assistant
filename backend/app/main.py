@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
-    AcceptedTermsInput, ChangeReasonInput, DraftRecheck, EvalCaseCapture, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
+    AcceptedTermsInput, ChangeReasonInput, DraftRecheck, EvalCaseCapture, HeadlineInput, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
     ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, PositionInput, WordConfirmationInput
 )
 from datetime import date
@@ -19,6 +19,8 @@ from backend.app.exporter import build_cover_letter_docx, build_resume_docx
 from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
 from backend.app.eval_capture import build_eval_case, write_case
+from backend.app.headline import MAX_APPROVED, FocusTerms, headline, held_title
+from backend.app.left_out import add_line, left_out_lines
 from backend.app.judge import CONFIRMED, FLAGGED, add_statuses, explain
 from backend.app.matching import canonical
 from backend.app.rule_sets import ORIGINAL, RuleSet, rules_for
@@ -361,6 +363,63 @@ def update_job(job_id: int, update: JobUpdate):
             raise HTTPException(status_code=404, detail="Job not found")
     return fetch_job(job_id)
 
+@app.get("/jobs/{job_id}/headline")
+def get_headline(job_id: int):
+    """The held title, and the headline the user approved for this job, if any. An approval
+    lapses while the title or sources no longer support it."""
+    job = fetch_job(job_id)
+    require_focus(job)
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM headline_focus WHERE job_id=?", (job_id,)).fetchone()
+    resume_text, evidence = load_all_sources(job)
+    title = held_title(load_positions(), resume_text)
+    chosen = json.loads(row["terms"]) if row else []
+    applies = False
+    if row and title == row["title"]:
+        focus = FocusTerms(job["description"], resume_text, evidence)
+        applies = all(focus.supported(term) == term for term in chosen)
+    return {"title": title, "terms": chosen if applies else [],
+            "headline": headline(title, chosen) if applies else None,
+            "lapsed": bool(row) and not applies, "profile_headline": load_profile()["headline"]}
+
+@app.put("/jobs/{job_id}/headline")
+def approve_headline(job_id: int, request: HeadlineInput):
+    """Approve focus terms for this job's headline. None brings the profile headline back."""
+    job = fetch_job(job_id)
+    require_focus(job)
+    chosen = list(dict.fromkeys(request.terms))
+    if len(chosen) > MAX_APPROVED:
+        raise HTTPException(status_code=400, detail=f"Choose at most {MAX_APPROVED} terms")
+    resume_text, evidence = load_all_sources(job)
+    title = held_title(load_positions(), resume_text)
+    if chosen and not title:
+        raise HTTPException(status_code=400, detail="No held title found; add your positions in "
+                            "the Master resume tab first")
+    focus = FocusTerms(job["description"], resume_text, evidence)
+    refused = [term for term in chosen if focus.supported(term) != term]
+    if refused:
+        raise HTTPException(status_code=400, detail="Your sources do not support this as written: "
+                            + "; ".join(refused))
+    with connect() as conn:
+        conn.execute("DELETE FROM headline_focus WHERE job_id=?", (job_id,))
+        if chosen:
+            conn.execute("INSERT INTO headline_focus (job_id, title, terms) VALUES (?, ?, ?)",
+                         (job_id, title, json.dumps(chosen)))
+    return get_headline(job_id)
+
+def require_focus(job: dict) -> None:
+    if not recheck_rules(job).confirms_by_fact:
+        raise HTTPException(status_code=400, detail="Jobs of this kind of role print the headline "
+                            "of your profile")
+
+def approved_headline(job: dict) -> str:
+    """The headline to print instead of the profile's, or ""."""
+    with connect() as conn:
+        saved = conn.execute("SELECT 1 FROM headline_focus WHERE job_id=?", (job["id"],)).fetchone()
+    if not saved or not recheck_rules(job).confirms_by_fact:
+        return ""
+    return get_headline(job["id"])["headline"] or ""
+
 @app.delete("/jobs/{job_id}", status_code=204)
 def delete_job(job_id: int):
     with connect() as conn:
@@ -384,6 +443,7 @@ def export_docx(job_id: int, request: ExportRequest):
         template=request.template,
         profile=load_profile() if request.include_contact else None,
         positions=load_positions(),
+        headline=approved_headline(job),
     )
     slug = re.sub(r"[^A-Za-z0-9]+", "-", job["title"]).strip("-").lower() or "resume"
     return Response(
@@ -447,7 +507,16 @@ def tailor(job_id: int):
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
     suggest_positions(draft, evidence, load_positions())
-    return with_judge(rules, draft, resume_text, evidence, confirmed)
+    return with_judge(rules, with_panel(rules, job, draft), resume_text, evidence, confirmed)
+
+def with_panel(rules: RuleSet, job: dict, draft: dict) -> dict:
+    """A checked draft with what the side panel shows beside its sentences."""
+    if rules.confirms_by_fact:
+        resume_text, evidence = load_all_sources(job)
+        draft["focus_terms"] = FocusTerms(job["description"], resume_text, evidence).suggest(
+            draft.get("keywords_to_consider") or [])
+        draft["left_out"] = [line.as_dict() for line in left_out_lines(draft, resume_text)]
+    return draft
 
 @app.post("/jobs/{job_id}/recheck")
 def recheck_draft(job_id: int, request: DraftRecheck):
@@ -465,7 +534,7 @@ def check_draft(job: dict, draft: dict, confirmed, ask_judge: bool = False) -> d
     )
     rules = recheck_rules(job)
     draft = rules.validate_draft(draft, job["description"], resume_text, evidence, confirmed)
-    return with_judge(rules, draft, resume_text, evidence, confirmed, ask_judge)
+    return with_judge(rules, with_panel(rules, job, draft), resume_text, evidence, confirmed, ask_judge)
 
 @app.post("/jobs/{job_id}/judge")
 def judge_sentences(job_id: int, request: JudgeInput):
@@ -484,8 +553,8 @@ def judge_sentences(job_id: int, request: JudgeInput):
 def revise(job_id: int, request: ReviseInput):
     """Change one sentence and check the draft or letter again, without calling the model:
     replace it (an empty text removes it), give it its source's wording, move it under the
-    right employer, or add the user's own after it. Returns the draft or letter, and where
-    the sentence is now."""
+    right employer, or add the user's own after it. Or add a left-out resume line to a draft.
+    Returns the draft or letter, and where the sentence is now."""
     job = fetch_job(job_id)
     if not recheck_rules(job).confirms_by_fact:
         raise HTTPException(status_code=400, detail="Drafts for jobs of this kind of role are "
@@ -505,6 +574,8 @@ def revise(job_id: int, request: ReviseInput):
     output = check(job, output, confirmed)
     if request.action in ("add", "move"):
         index = revisions.take_changed(output)
+    elif request.action == "add_line":
+        index = len(output["suggested_bullets"]) - 1
     return {name: output, "selected": None if sentence is None else {
         "part": request.part, "index": index, "sentence": sentence}}
 
@@ -513,6 +584,11 @@ def change_sentence(job: dict, output: dict, request: ReviseInput) -> int | None
     place = (request.part, request.index, request.sentence)
     if request.action == "replace":
         return revisions.replace(output, *place, request.text)
+    if request.action == "add_line":
+        if request.part != "bullet" or not request.source or "suggested_bullets" not in output:
+            raise revisions.Refused("Send a draft and the resume line to add as a bullet")
+        return add_line(output, SourceFact(**request.source.model_dump()),
+                        load_all_sources(job)[0], load_positions())
     if request.action != "source_wording" and request.part != "paragraph":
         raise revisions.Refused("Only a letter's sentences can be moved or added")
     if request.action == "add":
