@@ -385,6 +385,51 @@ def test_a_labelled_resume_line_needs_its_label_too(api):
     assert dropped["word"] == "coursework"
 
 
+SIDE_PROJECTS = RESUME + """
+SIDE PROJECTS
+Greenhouse Controller
+Rust, 2024
+- Programmed a greenhouse thermostat in Rust with a humidity sensor.
+- Logged greenhouse temperature readings to a Postgres table every minute.
+Chess Clock
+Kotlin, 2023
+- Designed a chess clock app in Kotlin with vibration alerts."""
+THERMOSTAT = "I programmed a greenhouse thermostat in Rust with a humidity sensor."
+READINGS = "I logged greenhouse temperature readings to a Postgres table every minute."
+CLOCK = "I designed a chess clock app in Kotlin with vibration alerts."
+
+
+def dropped_in(api, *paragraphs):
+    """For each sentence of a letter, whether it drops a label."""
+    return [[any(f["kind"] == "dropped_qualifier" for f in s["flags"]) for s in p["sentences"]]
+            for p in api.letter(*paragraphs)["paragraphs"]]
+
+
+def test_a_label_holds_for_the_same_project_in_a_letter_paragraph(api):
+    api.client.post("/resume/upload", files={"file": ("r.txt", SIDE_PROJECTS.encode(), "text/plain")})
+    labelled = f"As a side project, {THERMOSTAT}"
+    assert dropped_in(api, f"{THERMOSTAT} {READINGS}") == [[True, True]]
+    assert dropped_in(api, f"{labelled} {READINGS}") == [[False, False]]
+    # Naming the project says it too.
+    assert dropped_in(api, "My side project was a greenhouse controller in Rust. " + READINGS) == [
+        [False, False]]
+    # Not for another project, another paragraph, or after the paragraph turns to paid work.
+    assert dropped_in(api, f"{labelled} {CLOCK}") == [[False, True]]
+    assert dropped_in(api, labelled, READINGS) == [[False], [True]]
+    assert dropped_in(api, f"{labelled} At Litware, I answered printer tickets from 30 branch "
+                           f"offices. {READINGS}") == [[False, False, True]]
+
+
+def test_a_label_does_not_hold_between_bullets_of_an_unnamed_list(api):
+    resume = RESUME + """
+COURSEWORK
+- Counted bike trips per station in PySpark.
+- Mapped harbour noise levels with Leaflet."""
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    assert dropped_in(api, "As coursework, I counted bike trips per station in PySpark. "
+                           "I mapped harbour noise levels with Leaflet.") == [[False, True]]
+
+
 # --- Wrong employers in letters -------------------------------------------------------
 
 def employer_flags(paragraph):

@@ -293,7 +293,7 @@ def kept_facts_block(facts: list[LetterFact]) -> str:
         for fact in members:
             label = f"[E{fact.source.record_id}]" if fact.source.record_id is not None else "-"
             if fact.study:
-                note = f" ({', '.join(sorted(fact.source.qualifiers)) or 'study'})"
+                note = f" ({fact.source.label or 'study'})"
             else:
                 note = f" (as {fact.source.title})" if len(titles) > 1 and fact.source.title else ""
             lines.append(f"{label} {one_line(fact.source.text)}{note}")

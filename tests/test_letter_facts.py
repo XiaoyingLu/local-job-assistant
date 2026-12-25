@@ -426,3 +426,19 @@ def test_an_unknown_id_is_ignored_when_a_kept_fact_is_a_record(letters, monkeypa
     assert letter["paragraphs"][1]["evidence_ids"] == [known]
     assert body(letter)[1:-1] == [MIDDLE[0]]
     assert f"The only valid evidence ids are: {known}." in letters.prompts[-1]
+
+
+# --- The source's own label -----------------------------------------------------------------
+
+def test_the_model_gets_the_label_that_the_source_uses(letters):
+    letters.upload(RESUME + """
+SIDE PROJECTS
+Greenhouse Controller
+Rust, 2024
+- Programmed a greenhouse thermostat in Rust with a humidity sensor.""")
+    facts = named(letters.suggest()["facts"], "SQL queries", "webhooks that", "printer", "spare",
+                  "greenhouse", "bike trips")
+    letters.write(facts)
+    prompt = letters.prompts[-1]
+    assert "with a humidity sensor. (side project)" in prompt
+    assert "in PySpark. (coursework)" in prompt and "(hobby)" not in prompt

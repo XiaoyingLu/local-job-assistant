@@ -205,3 +205,30 @@ def test_other_jobs_do_not_get_these_rules(shop, kind):
         "Gave a talk about pond plants to local teachers, which increased school visits.",
         kind=kind, description=POSTING)
     assert not any(b["validation"]["needs_review"] for b in draft["suggested_bullets"])
+
+
+# --- The same result or years in other words ------------------------------------------------
+
+def test_a_result_that_a_source_states_about_the_same_thing_is_not_flagged(shop):
+    shop.client.post("/resume/upload", files={"file": ("r.txt", RESUME.replace(
+        "- Ran two", "- Improved till response times.\n- Ran two").encode(), "text/plain")})
+    text = "Shop assistant with experience improving till performance, running two stock counts with scanners."
+    assert "improving" not in bullet_flags(shop, text)
+    assert "improving" in bullet_flags(
+        shop, "Ran two stock counts with handheld scanners, improving leaflet sales.")
+
+
+def test_finishing_work_that_the_source_finishes_in_passing_is_not_flagged(shop):
+    shop.client.post("/resume/upload", files={"file": ("r.txt", RESUME.replace(
+        "handheld scanners.\n", "handheld scanners, eliminating shelf gaps.\n", 1).encode(), "text/plain")})
+    assert "eliminated" not in bullet_flags(
+        shop, "Ran two stock counts with handheld scanners and eliminated shelf gaps.")
+    assert "eliminated" in bullet_flags(
+        shop, "Eliminated broken scanners in the repair sheet of the supplier.")
+
+
+def test_years_end_where_a_new_statement_starts(shop):
+    assert letter_flags(shop, "I have 6 years of experience in garden centre retail, and I am "
+                              "now focused on indoor plants.") == {}
+    assert "6 years" in letter_flags(
+        shop, "I have 6 years of experience in garden centre retail and indoor plants.")

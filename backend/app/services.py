@@ -81,8 +81,10 @@ TAILOR_RULES = """\
 # (TAILOR_RULES) or a short letter.
 WORDING_RULES = """\
 7. Keep the label on study and unpaid work. If the source calls something coursework,
-   a course project, volunteering or a hobby, the same sentence must say so, for
-   example "As coursework, built a weather app in Kotlin".
+   a course project, volunteering, a side project or a hobby, in its text or in the
+   heading above it, every sentence about it must say so, with the source's own word:
+   "As coursework, built a weather app in Kotlin", or for a line under the heading SIDE
+   PROJECTS, "As a side project, built ...". Never use another label than the source's.
 8. Do not praise the work or the applicant with words the source does not use, such as
    complex, robust, advanced, strong, proven, adept, skilled, expert or extensive.
 9. The job description tells you which source facts to choose. Its phrases describe the

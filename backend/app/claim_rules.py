@@ -52,13 +52,29 @@ def change_verbs(text: str) -> dict[str, str]:
     return {key: word for key, word in found.items() if key in CHANGES}
 
 
-def added_results(sentence: str, sources: list[str]) -> list[str]:
+def changed_things(text: str) -> dict[str, set[str]]:
+    """What each verb of change in a text is about: the specific words between it and the next
+    comma, "and" or "by"."""
+    things: dict[str, set[str]] = {}
+    for found in CHANGE_RE.finditer(text):
+        key = action_key(found.group())
+        if key in CHANGES:
+            thing = re.split(r"[,;.](?!\d)|\b(?:and|by)\b", text[found.end():])[0]
+            things.setdefault(key, set()).update(specific_keys(thing) - {key})
+    return things
+
+
+def added_results(sentence: str, sources: list[str], others: list[str] = ()) -> list[str]:
     """Words that claim a result which none of the sources of a sentence states, though they
-    may share all its other words."""
+    may share all its other words. others are the remaining sources: a sentence that sums up
+    several pieces of work may take a result from one it shares little else with."""
     if not sources:
         return []
     stated = set().union(*map(change_verbs, sources))
-    found = [word for key, word in change_verbs(sentence).items() if key not in stated]
+    about = changed_things(sentence)
+    elsewhere = [changed_things(source) for source in others]
+    found = [word for key, word in change_verbs(sentence).items() if key not in stated
+             and not any(about.get(key, set()) & things.get(key, set()) for things in elsewhere)]
     # "Cut reprints from 40 to 5" where the source says that they "fell from 40 to 5".
     if any(len(numbers(m.group()) & numbers(source)) == 2
            for m in FROM_TO_RE.finditer(sentence) for source in sources):
@@ -142,6 +158,8 @@ def raised_verbs(sentence: str, sources: list[str]) -> list[str]:
         first = re.match(r"\W*([A-Za-z]+)", source)  # "Fix broken scanners"
         if first:
             own.add(action_key(first.group(1)))
+        # "..., eliminating resource contention"
+        own |= {action_key(m.group(1)) for m in re.finditer(r", ([a-z]+ing)\b", source)} & FINISHES
     found = []
     for verb in action_verbs(OTHERS_RE.sub(" ", sentence)):
         key = action_key(verb)
@@ -158,7 +176,7 @@ NUMBER_WORDS = {word: str(i) for i, word in enumerate(
 YEARS_RE = re.compile(rf"\b(\d+|{'|'.join(NUMBER_WORDS)})\+? years?\b", re.IGNORECASE)
 # Where a sentence turns from the work of those years to something else.
 YEARS_END_RE = re.compile(
-    r"[;.](?=\s|$)|,? \b(?:after|following|before|since|previously|formerly|where|who|having)\b|"
+    r"[;.](?=\s|$)|, and I\b|,? \b(?:after|following|before|since|previously|formerly|where|who|having)\b|"
     r", (?:with|skilled|proficient|adept|known|including|[a-z]+ed (?:by|with))\b", re.IGNORECASE)
 YEARS_FILLER = frozenset(canonical(w) for w in (
     "experience experienced background professional hands-on career total combined overall "
