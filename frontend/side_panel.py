@@ -56,7 +56,7 @@ def by_sentence(output):
     # The user's reason has no sentences to check, whatever the kind of role.
     return "summary_sentences" in output or any(
         "sentences" in item for item in output.get("paragraphs", [])
-        if item.get("part") != "reason")
+        if not is_reason(item))
 
 
 def attention(sentences):
@@ -66,13 +66,18 @@ def attention(sentences):
 def show_new(name, output):
     """Keep a new draft or letter in the session, without what the user chose for the last."""
     st.session_state[name] = output
-    st.session_state[f"{name}_version"] = st.session_state.get(f"{name}_version", 0) + 1
+    text_changed(name)
     # Unlike the version, this stays while the user edits.
     st.session_state[f"{name}_number"] = st.session_state.get(f"{name}_number", 0) + 1
     st.session_state.pop(f"{name}_selected", None)
-    st.session_state.pop("export_file" if name == "draft" else "letter_file", None)
     if name == "draft" and by_sentence(output):
         start_choices(output)
+
+
+def text_changed(name):
+    """The judge is asked again, and a file built before is out of date."""
+    st.session_state[f"{name}_version"] = st.session_state.get(f"{name}_version", 0) + 1
+    st.session_state.pop("export_file" if name == "draft" else "letter_file", None)
 
 
 def start_choices(draft):
@@ -80,30 +85,33 @@ def start_choices(draft):
     for key in [k for k in st.session_state if re.fullmatch(r"(?:tick|place)_\w+", str(k))]:
         del st.session_state[key]
     st.session_state["draft_choices"] = [
-        {"keep": not attention(item["sentences"]), "position_id": item.get("suggested_position_id")}
-        for item in draft["suggested_bullets"]]
+        {"keep": not flagged, "flagged": flagged, "unticked_here": flagged,
+         "position_id": item.get("suggested_position_id")}
+        for item in draft["suggested_bullets"] for flagged in [bool(attention(item["sentences"]))]]
 
 
 def keep_result(name, output):
-    """Show a newly checked draft or letter. A bullet is ticked or unticked again only when
-    its flags appear or go; the user's other choices stay."""
-    before = st.session_state[name]
-    if name == "draft":
-        for index, (old, new) in enumerate(
-                zip(before["suggested_bullets"], output["suggested_bullets"])):
-            flagged = bool(attention(new["sentences"]))
-            if flagged != bool(attention(old["sentences"])):
-                st.session_state["draft_choices"][index]["keep"] = not flagged
-                st.session_state[f"tick_{index}"] = not flagged
+    """Show a newly checked draft or letter. A bullet is unticked when it becomes flagged, and
+    ticked when its flags are gone if it was unticked here rather than by the user."""
     st.session_state[name] = output
+    if name != "draft":
+        return
+    for index, (item, choice) in enumerate(
+            zip(output["suggested_bullets"], st.session_state["draft_choices"])):
+        flagged = bool(attention(item["sentences"]))
+        waiting = any(s.get("judge") == "checking" for s in item["sentences"])
+        if flagged and not choice["flagged"]:
+            choice.update(flagged=True, unticked_here=choice["keep"], keep=False)
+        elif choice["flagged"] and not flagged and not waiting:  # the judge may flag it again
+            choice.update(flagged=False, unticked_here=False,
+                          keep=choice["keep"] or choice["unticked_here"])
+        st.session_state[f"tick_{index}"] = choice["keep"]
 
 
 def store(name, output):
-    """As keep_result, after a change of the text or sources: the judge is asked again and
-    a file built before is out of date."""
+    """As keep_result, after a change of the text or sources."""
     keep_result(name, output)
-    st.session_state[f"{name}_version"] = st.session_state.get(f"{name}_version", 0) + 1
-    st.session_state.pop("export_file" if name == "draft" else "letter_file", None)
+    text_changed(name)
 
 
 def call(name, method, path, **options):
@@ -130,6 +138,13 @@ def recheck(name):
         show_new(name, checked)
 
 
+def recheck_open():
+    """Check whatever is open again, after a change that both a draft and a letter may show."""
+    for name in ("draft", "letter"):
+        if name in st.session_state and by_sentence(st.session_state[name]):
+            recheck(name)
+
+
 # --- What the user does --------------------------------------------------------------------
 
 def select(name, place):
@@ -148,8 +163,10 @@ def revise(name, action, place, **fields):
     select(name, selected and (selected["part"], selected["index"], selected["sentence"]))
 
 
-def save_edit(name, place, key):
-    if place[0] == "paragraph" and is_reason(name, place):
+def save_edit(name, place, key, version):
+    if st.session_state[f"{name}_version"] != version:
+        return  # leaving the box has saved it, before the click on the button
+    if place[0] == "paragraph" and is_reason(st.session_state[name]["paragraphs"][place[1]]):
         place = (*place[:2], None)
     revise(name, "replace", place, text=st.session_state[key])
 
@@ -162,7 +179,7 @@ def confirm(name, sentence, word):
     if call(name, "POST", f"/jobs/{st.session_state[f'{name}_job_id']}/confirmations", json={
             name: st.session_state[name], "sentence": sentence["text"], "word": word,
             "source": sentence["source"]}):
-        recheck(name)
+        recheck_open()
 
 
 def save_source(name, source, key):
@@ -178,13 +195,12 @@ def save_source(name, source, key):
         record = call(name, "GET", path)
         if not record or not call(name, "PUT", path, json={**record, "content": text}):
             return
-    for output in ("draft", "letter"):
-        if output in st.session_state and by_sentence(st.session_state[output]):
-            recheck(output)
+    recheck_open()
 
 
 def set_keep(index, key):
-    st.session_state["draft_choices"][index]["keep"] = st.session_state[key]
+    st.session_state["draft_choices"][index].update(
+        keep=st.session_state[key], unticked_here=False)
 
 
 def set_position(index, key):
@@ -199,8 +215,8 @@ def plain(text):
 
 
 def marked(sentence):
-    """A sentence with its flagged words highlighted, or all of it when a flag names no word
-    that stands in it."""
+    """A sentence with its flagged words highlighted, and all of it, in a lighter colour
+    beside such words, when a flag names no word that stands in it."""
     text = sentence["text"]
     if not sentence["needs_attention"]:
         return plain(text)
@@ -212,11 +228,12 @@ def marked(sentence):
         whole = whole or not matches
         for match in matches:
             found[match.start():match.end()] = [True] * len(match.group())
-    if whole:
+    if whole and not any(found):
         return f":orange-background[{plain(text)}]"
     pieces = re.finditer(r"1+|0+", "".join("1" if f else "0" for f in found))
     return "".join(
         f":orange-background[{plain_part(text[p.start():p.end()])}]" if p.group()[0] == "1"
+        else f":yellow-background[{plain_part(text[p.start():p.end()])}]" if whole
         else plain_part(text[p.start():p.end()]) for p in pieces)
 
 
@@ -245,8 +262,8 @@ def earlier_text(flag):
     return ""
 
 
-def is_reason(name, place):
-    return (st.session_state[name]["paragraphs"][place[1]].get("part") == "reason")
+def is_reason(item):
+    return item.get("part") == "reason"
 
 
 # --- The document ---------------------------------------------------------------------------------
@@ -285,7 +302,7 @@ def order(name, output, positions):
                 for number, s in enumerate(sentences)]
     places = []
     for part, index, item, sentences in passages(output):
-        if item.get("part") == "reason":
+        if is_reason(item):
             places.append(((part, index, 0), None))
         places += [((part, index, number), s) for number, s in enumerate(sentences)]
     return places
@@ -315,7 +332,7 @@ def show_draft(draft, positions, selected):
 
 def show_letter(letter, selected):
     for part, index, item, sentences in passages(letter):
-        if item.get("part") == "reason":
+        if is_reason(item):
             place = (part, index, 0)
             st.caption("Your reason for changing role")
             st.button(plain(item["text"]), key=f"pick_letter_reason_{index}",
@@ -330,10 +347,11 @@ def show_letter(letter, selected):
 # --- The panel ---------------------------------------------------------------------------------------
 
 def edit_box(name, place, text, key):
-    st.text_area("Edit", text, key=key, height=120, on_change=save_edit, args=(name, place, key),
+    # Leaving the box saves it. The button does so too, to try again after an error.
+    save = {"args": (name, place, key, st.session_state[f"{name}_version"])}
+    st.text_area("Edit", text, key=key, height=120, on_change=save_edit, **save,
                  help="Checked again when you save. Leave it empty to remove the sentence.")
-    # Leaving the box saves it, so a click here has already done so.
-    st.button("Save and re-check", key=f"save_{key}")
+    st.button("Save and re-check", key=f"save_{key}", on_click=save_edit, **save)
 
 
 def show_flag(name, place, sentence, flag, key):

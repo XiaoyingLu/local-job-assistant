@@ -50,6 +50,12 @@ def test_an_edit_before_another_sentence_does_not_run_into_it(api):
     assert [s["text"] for s in bullet(result)["sentences"]] == ["Wrote SQL queries.", TICKETS]
 
 
+def test_an_edit_that_joins_the_sentence_before_it_stays_selected(api):
+    draft = api.resume_draft(f"{QUERIES} {TICKETS} Built Tableau reports.")
+    result = revise(api, draft, "replace", sentence=1, text="reduced invoice page load time.")
+    assert result["selected"]["sentence"] == 0
+
+
 def test_the_summary_is_edited_by_sentence_too(api):
     draft = api.resume_draft(TICKETS, summary=f"{QUERIES} {TICKETS}")
     result = revise(api, draft, "replace", part="summary", sentence=1, text="Built Tableau reports.")
@@ -123,6 +129,27 @@ def test_the_wording_of_study_work_says_that_it_is(api, content):
     assert bullet(result)["sentences"][0]["flags"] == []
 
 
+def test_every_sentence_of_a_record_is_in_the_first_person(api):
+    api.client.post("/experience", json={
+        **RECORD, "content": "Trained six clerks on barcode scanners. Wrote a barcode guide."})
+    letter = api.letter("I coached six clerks on barcode scanners.")
+    source = shown_source(letter["paragraphs"][0]["sentences"][0])
+    result = revise(api, letter, "source_wording", source=source)
+    assert "I trained six clerks on barcode scanners. I wrote a barcode guide." in texts(result)[0]
+
+
+def test_the_wording_of_a_record_the_bullet_did_not_cite_is_not_flagged(api):
+    api.client.post("/experience", json={
+        **RECORD, "role": "Technician", "company": "Litware",
+        "content": "Trained six clerks on barcode scanners and stock labels."})
+    draft = api.resume_draft("Taught six clerks barcode scanners and stock labels.",
+                             ids=[api.record_id])
+    source = shown_source(bullet({"draft": draft})["sentences"][0])
+    result = revise(api, draft, "source_wording", source=source)
+    assert bullet(result)["sentences"][0]["flags"] == []
+    assert bullet(result)["evidence_ids"] == [api.record_id, source["record_id"]]
+
+
 def test_a_source_that_changed_is_refused(api):
     draft = api.resume_draft(QUERIES)
     source = shown_source(bullet({"draft": draft})["sentences"][0])
@@ -157,6 +184,16 @@ def test_it_gets_a_paragraph_of_its_own_when_the_employer_has_none(api):
     assert texts(result) == [AT_FABRIKAM.split(". ")[0] + ".", AT_LITWARE, "I like puzzles."]
     assert all_wrong(result) == []
     assert result["selected"] == {"part": "paragraph", "index": 1, "sentence": 0}
+
+
+@pytest.mark.parametrize("sentence,moved", [
+    ("There, I answered printer tickets from 30 branch offices.", AT_LITWARE),
+    ("My work included printer tickets from 30 branch offices.",
+     "At Litware, my work included printer tickets from 30 branch offices.")])
+def test_a_new_paragraph_always_names_the_employer(api, sentence, moved):
+    letter = api.letter(f"At Fabrikam, I wrote SQL queries to check inventory records. {sentence}")
+    result = revise(api, letter, "move", sentence=1)
+    assert texts(result)[1] == moved and all_wrong(result) == []
 
 
 def test_moving_the_first_sentence_leaves_the_employer_with_the_rest(api):

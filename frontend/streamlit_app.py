@@ -144,6 +144,7 @@ def judge_in_background(name):
             for sentence in all_sentences(output):
                 if sentence.get("judge") == "checking":
                     sentence["judge"] = "not_checked"
+            side_panel.keep_result(name, output)
         else:
             side_panel.keep_result(name, judged)
             output = judged

@@ -60,6 +60,7 @@ streamlit run frontend/streamlit_app.py
 - `POST /jobs/{id}/analyze` — extract requirements with Ollama
 - `POST /jobs/{id}/tailor` — generate a tailored draft from verified evidence
 - `POST /jobs/{id}/judge` — ask the judge model about a draft's sentences (see [Judge](#judge))
+- `POST /jobs/{id}/revise` — change one sentence of a draft or letter (see [Reviewing a draft in the side panel](#reviewing-a-draft-in-the-side-panel))
 - `POST /jobs/{id}/export` — build a DOCX from reviewed content (see below)
 
 ### Kind of role
@@ -204,9 +205,9 @@ Drafting and re-checking do not wait for it. They return every sentence with `ju
 ### Reviewing a draft in the side panel
 For the same jobs, the draft and letter tabs show the document on the left and the selected sentence in a panel on the right (`frontend/side_panel.py`). Each sentence has an icon: flagged, confirmed or no flags. Flagged words are highlighted, or the whole sentence when a flag names no word in it. A line above counts the sentences that need attention, and "Next flag" goes through them in the order of the document.
 
-In the panel you can edit the sentence, take its source's wording, edit the source, confirm a word where the checks allow it, move a letter sentence to its right employer, and add your own sentences to a letter. Every change is checked again at once, without calling the drafting model. Flagged bullets start unticked. A bullet is ticked or unticked again only when its flags go or appear. Open flags do not block the export; a warning counts the flagged sentences that will be in it.
+In the panel you can edit the sentence, take its source's wording, edit the source, confirm a word where the checks allow it, move a letter sentence to its right employer, and add your own sentences to a letter. Every change is checked again at once, without calling the drafting model. Flagged bullets start unticked. A bullet that becomes flagged later is unticked, and one that was unticked because of its flags is ticked once they are gone; your own choice stays otherwise. Open flags do not block the export; a warning counts the flagged sentences that will be in it.
 
-The panel has no rules of its own. Every sentence of a checked draft carries `needs_attention` (it has a flag, or the judge flagged it), and `validation_summary` has `sentences` and `sentences_needing_attention`. The changes are made by the backend (`backend/app/revisions.py`):
+The panel does not decide what is flagged or can be confirmed. Every sentence of a checked draft carries `needs_attention` (it has a flag, or the judge flagged it), and `validation_summary` has `sentences` and `sentences_needing_attention`. The changes are made by the backend (`backend/app/revisions.py`):
 
 - `POST /jobs/{id}/revise` changes one sentence and returns the checked draft or letter, with the sentence's new place in `selected`:
   ```json

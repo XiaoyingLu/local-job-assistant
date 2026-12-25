@@ -12,6 +12,7 @@ from backend.app.services import (
     BULLET_MARKS, NEUTRAL_ACTIONS, STRONG_ACTIONS, WEAK_ACTIONS, action_verbs, resume_line_spans,
     resume_lines,
 )
+from backend.app.short_letters import article
 from backend.app.source_facts import (
     SourceFact, employers_named, same_employer, source_facts, split_lead, stated_qualifiers,
 )
@@ -85,7 +86,9 @@ def source_wording(source: SourceFact, first_person: bool) -> str:
     if first_person:
         unlabelled = LABEL_START_RE.sub("", text, count=1)
         if starts_with_verb(unlabelled):
-            text = f"I {unlabelled[0].lower()}{unlabelled[1:]}"
+            text = unlabelled
+        text = " ".join(f"I {s[0].lower()}{s[1:]}" if starts_with_verb(s) else s
+                        for s in split_sentences(text))
     if source.qualifiers and not source.qualifiers & stated_qualifiers(text):
         if not first_person and starts_with_verb(text):
             text = text[0].lower() + text[1:]
@@ -104,6 +107,13 @@ def span(text: str, number: int) -> tuple[int, int]:
         if count == number:
             return start, end
     raise Missing("This sentence has changed; re-check the draft first")
+
+
+def sentence_at(text: str, position: int) -> int:
+    """The number of the sentence at a position. A changed sentence may have become part of
+    the one before it, e.g. when it starts in lower case."""
+    count = len(split_sentences(text))
+    return max((n for n in range(count) if span(text, n)[0] <= position), default=0)
 
 
 def closed(text: str) -> str:
@@ -150,14 +160,14 @@ def replace(output: dict, part: str, index: int, sentence: int | None, new: str)
     of the sentence now there, or None if the passage is gone."""
     item, key = passage(output, part, index)
     new = new.strip()
+    start = 0 if sentence is None else span(item[key], sentence)[0]
     text = new if sentence is None else replaced(item[key], sentence, new)
     if not text and part == "bullet":
         raise Refused("A bullet needs a text. Untick it to leave it out")
     item[key] = text
     if not text and part == "paragraph":
         output["paragraphs"].pop(index)
-    count = len(split_sentences(text))
-    return min(sentence or 0, count - 1) if count else None
+    return sentence_at(text, start) if text else None
 
 
 def use_source(output: dict, part: str, index: int, sentence: int | None, source: SourceFact,
@@ -172,7 +182,15 @@ def use_source(output: dict, part: str, index: int, sentence: int | None, source
         if new.startswith("I ") and any(same_employer(name, source.employer)
                                         for name in employers_named(lead, facts)[1]):
             new = lead + new
+    if part != "summary":
+        cite(item, source.record_id)
     return replace(output, part, index, sentence, new)
+
+
+def cite(item: dict, record_id: int | None) -> None:
+    """Add the record a sentence now restates to those its passage is checked against."""
+    if record_id is not None and record_id not in item["evidence_ids"]:
+        item["evidence_ids"] = [*item["evidence_ids"], record_id]
 
 
 def add(output: dict, index: int, sentence: int | None, new: str) -> int:
@@ -187,9 +205,10 @@ def add(output: dict, index: int, sentence: int | None, new: str) -> int:
         return 0
     if is_reason(item):
         raise Refused("Edit your reason itself, or add a new paragraph")
+    end = span(item["text"], sentence)[1]
     item["text"] = inserted(item["text"], sentence, new)
     item[CHANGED] = True
-    return sentence + 1
+    return sentence_at(item["text"], end + 2)  # after a full stop, if one was added, and a space
 
 
 def under_employer(paragraph: dict, employer: str, facts: list[SourceFact]) -> int | None:
@@ -205,16 +224,26 @@ def under_employer(paragraph: dict, employer: str, facts: list[SourceFact]) -> i
     return last
 
 
-def place_lead(employer: str, facts: list[SourceFact]) -> str:
-    """The start of a paragraph about an employer, with the title held there if it is clear."""
+# Words that refer back to a sentence which a moved one leaves behind.
+LINK_RE = re.compile(r"(?:There|Here|Then|Also|Additionally|In addition|Moreover|Furthermore|"
+                     r"Later|Afterwards),? (?=I\b)")
+# First words that are no names, so they can follow "At Litware, ".
+PLAIN_START_RE = re.compile(
+    r"(?:My|Our|We|The|This|That|These|An?|There|For|In|On|As|To|With|While|When|During|After|"
+    r"Before|By|Through|Using|One|Another|Also|Additionally|Later|Then)\b")
+
+
+def placed(text: str, employer: str, facts: list[SourceFact]) -> str:
+    """The first sentence of a paragraph about an employer: named, with the title held there
+    if it is clear."""
+    text = LINK_RE.sub("", text, count=1)
+    if not re.match(r"I\b", text):
+        plain = PLAIN_START_RE.match(text)
+        return f"At {employer}, {text[0].lower() + text[1:] if plain else text}"
     titles = {fact.title for fact in facts if fact.employer and fact.title
               and same_employer(fact.employer, employer)}
     title = f" as {article(*titles)} {min(titles)}," if len(titles) == 1 else ""
-    return f"At {employer},{title} "
-
-
-def article(title: str) -> str:
-    return "an" if title[0].lower() in "aeio" else "a"
+    return f"At {employer},{title} {text}"
 
 
 def move(output: dict, index: int, sentence: int | None, checked: dict,
@@ -242,13 +271,10 @@ def move(output: dict, index: int, sentence: int | None, checked: dict,
         target["text"] = inserted(target["text"], last, text)
         number = last + 1
     else:
-        opens = re.match(r"I\b", text)
-        target = {"text": (place_lead(employer, facts) if opens else "") + text, "evidence_ids": []}
+        target = {"text": placed(text, employer, facts), "evidence_ids": []}
         paragraphs.insert(index + 1, target)
         number = 0
-    record_id = (checked["source"] or {}).get("record_id")
-    if record_id is not None and record_id not in target["evidence_ids"]:
-        target["evidence_ids"] = [*target["evidence_ids"], record_id]
+    cite(target, (checked["source"] or {}).get("record_id"))
     target[CHANGED] = True
     if not item["text"]:
         paragraphs.remove(item)
