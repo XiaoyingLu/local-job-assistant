@@ -388,8 +388,20 @@ def without_notes(evidence: list[dict]) -> list[dict]:
     return [{k: v for k, v in item.items() if k != "evidence_note"} for item in evidence]
 
 
+def with_labels(resume_text: str) -> str:
+    """The resume as the model gets it: study, volunteering and hobby work is called that on
+    each line, since a model overlooks the heading above."""
+    lines = resume_text.splitlines()
+    labels = {fact.text: fact.label for fact in source_facts(resume_text, [])
+              if not fact.is_header and fact.qualifiers - stated_qualifiers(fact.text)}
+    for text, _, last in services.resume_line_spans(resume_text):
+        if text in labels:
+            lines[last] = f"{lines[last].rstrip()} ({labels[text]})"
+    return "\n".join(lines)
+
+
 def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
                   confirmed: Confirmations | None = None) -> dict:
-    draft = services.tailor_resume(job_description, resume_text, without_notes(evidence),
+    draft = services.tailor_resume(job_description, with_labels(resume_text), without_notes(evidence),
                                    rules=services.RESTATE_RULES)
     return validate_draft(draft, job_description, resume_text, evidence, confirmed)

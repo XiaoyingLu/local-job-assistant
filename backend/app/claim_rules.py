@@ -52,15 +52,16 @@ def change_verbs(text: str) -> dict[str, str]:
     return {key: word for key, word in found.items() if key in CHANGES}
 
 
-def changed_things(text: str) -> dict[str, set[str]]:
-    """What each verb of change in a text is about: the specific words between it and the next
-    comma, "and" or "by"."""
-    things: dict[str, set[str]] = {}
+def changed_things(text: str) -> dict[str, list[set[str]]]:
+    """What each verb of change in a text is about: the specific words of each thing named
+    between it and the next comma, "by" or other verb, as in "improving speed and uptime"."""
+    things: dict[str, list[set[str]]] = {}
     for found in CHANGE_RE.finditer(text):
         key = action_key(found.group())
         if key in CHANGES:
-            thing = re.split(r"[,;.](?!\d)|\b(?:and|by)\b", text[found.end():])[0]
-            things.setdefault(key, set()).update(specific_keys(thing) - {key})
+            named = re.split(r"[,;.](?!\d)|\bby\b|\band (?=[a-z]+(?:ed|ing)\b)", text[found.end():])[0]
+            things.setdefault(key, []).extend(
+                specific_keys(thing) - {key} for thing in re.split(r"\band\b", named))
     return things
 
 
@@ -73,8 +74,13 @@ def added_results(sentence: str, sources: list[str], others: list[str] = ()) -> 
     stated = set().union(*map(change_verbs, sources))
     about = changed_things(sentence)
     elsewhere = [changed_things(source) for source in others]
-    found = [word for key, word in change_verbs(sentence).items() if key not in stated
-             and not any(about.get(key, set()) & things.get(key, set()) for things in elsewhere)]
+
+    def stated_elsewhere(key: str) -> bool:
+        known = set().union(*(thing for things in elsewhere for thing in things.get(key, [])))
+        return key in about and all(thing & known for thing in about[key])
+
+    found = [word for key, word in change_verbs(sentence).items()
+             if key not in stated and not stated_elsewhere(key)]
     # "Cut reprints from 40 to 5" where the source says that they "fell from 40 to 5".
     if any(len(numbers(m.group()) & numbers(source)) == 2
            for m in FROM_TO_RE.finditer(sentence) for source in sources):

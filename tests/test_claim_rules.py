@@ -232,3 +232,11 @@ def test_years_end_where_a_new_statement_starts(shop):
                               "now focused on indoor plants.") == {}
     assert "6 years" in letter_flags(
         shop, "I have 6 years of experience in garden centre retail and indoor plants.")
+
+
+def test_every_thing_that_a_result_is_claimed_for_needs_a_source(shop):
+    shop.client.post("/resume/upload", files={"file": ("r.txt", RESUME.replace(
+        "- Ran two", "- Improved till response times.\n- Ran two").encode(), "text/plain")})
+    assert "improving" in bullet_flags(
+        shop, "Shop assistant with experience improving till performance and punctuality, "
+              "running two stock counts with scanners.")

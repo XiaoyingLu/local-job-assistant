@@ -581,3 +581,20 @@ def test_a_wrong_employer_flag_gives_the_name_as_the_letter_does(api):
     letter = api.letter("At Fabrikam Software, I answered printer tickets from branch offices.")
     [flagged] = rule_flags(letter["paragraphs"][0]["sentences"][0])
     assert flagged["word"] == "Fabrikam Software"
+
+
+def test_the_resume_prompt_labels_each_line_of_a_side_project(api):
+    api.client.post("/resume/upload", files={"file": ("r.txt", SIDE_PROJECTS.encode(), "text/plain")})
+    prompts = []
+
+    def generate(prompt, json_mode=False, model=None):
+        prompts.append(prompt)
+        return json.dumps({"summary": "", "keywords_to_consider": [], "gaps": [], "suggested_bullets": [
+            {"proposed_bullet": "Wrote SQL queries to check inventory records.", "evidence_ids": []}]})
+    api.monkeypatch.setattr(services, "generate", generate)
+    draft = api.client.post(f"/jobs/{api.job()}/tailor").json()
+    [prompt] = prompts
+    assert "in Rust with a humidity sensor. (side project)\n" in prompt
+    assert "with vibration alerts. (side project)" in prompt
+    assert "after each nightly import.\n" in prompt  # paid work has no label
+    assert "side project" not in json.dumps(draft)
