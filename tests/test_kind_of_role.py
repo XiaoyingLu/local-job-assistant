@@ -130,9 +130,11 @@ def test_every_kind_flags_the_same_claims(client, prompts, kind):
     designed, built = [b["validation"] for b in draft["suggested_bullets"]]
     assert designed["unsupported_job_terms"] == ["designed"] and designed["needs_review"]
     assert not built["needs_review"]
-    assert client.post(f"/jobs/{job_id}/recheck", json={"draft": draft}).json()[
-        "validation_summary"] == {"bullets": 2, "bullets_needing_review": 1,
-                                  "bullets_with_evidence": 0}
+    summary = client.post(f"/jobs/{job_id}/recheck", json={"draft": draft}).json()[
+        "validation_summary"]
+    assert {key: summary[key] for key in ("bullets", "bullets_needing_review",
+                                          "bullets_with_evidence")} == {
+        "bullets": 2, "bullets_needing_review": 1, "bullets_with_evidence": 0}
 
     letter = client.post(f"/jobs/{job_id}/cover-letter/recheck", json={"letter": LETTER}).json()
     built, mentored = [p["validation"] for p in letter["paragraphs"]]
