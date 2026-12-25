@@ -230,8 +230,8 @@ For the same jobs, the panel of a resume draft has two more tabs.
 
 **Headline** shows your held title and suggested focus terms, such as "Software Engineer | REST APIs, SQL and partner integrations". Pick up to four and approve them for this job. Until you do, the export prints your profile headline.
 
-- The title is that of your first position, or the first one on your resume if no position is saved. It is not a choice.
-- The suggestions (`focus_terms` of a checked draft, at most eight) are the draft's `keywords_to_consider` that your sources support; no extra model call is made. All words of a term must stand together in one clause of your resume, or in one clause or skill of a verified record, and the word checks must not flag it. Words that claim a role, such as "management", must stand there as written. Job titles are left out, since they would read as titles you held. The judge is not asked.
+- The title is that of your first saved position and is not a choice. It is not guessed from the resume, so save your positions first.
+- The suggestions (`focus_terms` of a checked draft, at most eight) are the draft's `keywords_to_consider` that your sources support; no extra model call is made. All words of a term must stand together in one clause of your resume, or in one clause or skill of a verified record, and the word checks must not flag it. Sentences about something you did not do ("without using Kafka", "interested in …", "shadowed …") do not count, nor does "the data science team" for "data science". Words that claim a role, such as "management", must stand there as written. Job titles are left out, since they would read as titles you held. The judge is not asked.
 - A term that only study, volunteering or hobby work shows says so: "Tableau (coursework)".
 - `PUT /jobs/{id}/headline` with `{"terms": ["SQL"]}` approves; an empty list removes the approval. A term your sources do not support is refused with 400.
 - The approval lapses, and the profile headline is printed again, while your title or sources no longer support it, or if the job gets a kind of role without a focus.

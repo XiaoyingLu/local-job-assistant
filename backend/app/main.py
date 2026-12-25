@@ -371,16 +371,17 @@ def get_headline(job_id: int):
     require_focus(job)
     with connect() as conn:
         row = conn.execute("SELECT * FROM headline_focus WHERE job_id=?", (job_id,)).fetchone()
-    resume_text, evidence = load_all_sources(job)
-    title = held_title(load_positions(), resume_text)
+    title = held_title(load_positions())
     chosen = json.loads(row["terms"]) if row else []
-    applies = False
-    if row and title == row["title"]:
-        focus = FocusTerms(job["description"], resume_text, evidence)
-        applies = all(focus.supported(term) == term for term in chosen)
+    applies = bool(row) and title == row["title"] and not unsupported_focus(job, chosen)
     return {"title": title, "terms": chosen if applies else [],
             "headline": headline(title, chosen) if applies else None,
-            "lapsed": bool(row) and not applies, "profile_headline": load_profile()["headline"]}
+            "lapsed": bool(row) and not applies, "profile_headline": load_profile()["headline"],
+            "max_terms": MAX_APPROVED}
+
+def unsupported_focus(job: dict, chosen: list[str]) -> list[str]:
+    focus = FocusTerms(job["description"], *load_all_sources(job))
+    return [term for term in chosen if focus.as_printed(term) != term]
 
 @app.put("/jobs/{job_id}/headline")
 def approve_headline(job_id: int, request: HeadlineInput):
@@ -390,14 +391,11 @@ def approve_headline(job_id: int, request: HeadlineInput):
     chosen = list(dict.fromkeys(request.terms))
     if len(chosen) > MAX_APPROVED:
         raise HTTPException(status_code=400, detail=f"Choose at most {MAX_APPROVED} terms")
-    resume_text, evidence = load_all_sources(job)
-    title = held_title(load_positions(), resume_text)
+    title = held_title(load_positions())
     if chosen and not title:
         raise HTTPException(status_code=400, detail="No held title found; add your positions in "
                             "the Master resume tab first")
-    focus = FocusTerms(job["description"], resume_text, evidence)
-    refused = [term for term in chosen if focus.supported(term) != term]
-    if refused:
+    if refused := unsupported_focus(job, chosen):
         raise HTTPException(status_code=400, detail="Your sources do not support this as written: "
                             + "; ".join(refused))
     with connect() as conn:
@@ -507,15 +505,17 @@ def tailor(job_id: int):
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
     suggest_positions(draft, evidence, load_positions())
-    return with_judge(rules, with_panel(rules, job, draft), resume_text, evidence, confirmed)
+    return with_judge(rules, with_suggestions(rules, job, draft), resume_text, evidence, confirmed)
 
-def with_panel(rules: RuleSet, job: dict, draft: dict) -> dict:
-    """A checked draft with what the side panel shows beside its sentences."""
+def with_suggestions(rules: RuleSet, job: dict, draft: dict) -> dict:
+    """A checked draft with focus terms for its headline and the resume lines it leaves out,
+    if its rule set checks by sentence."""
     if rules.confirms_by_fact:
         resume_text, evidence = load_all_sources(job)
         draft["focus_terms"] = FocusTerms(job["description"], resume_text, evidence).suggest(
             draft.get("keywords_to_consider") or [])
-        draft["left_out"] = [line.as_dict() for line in left_out_lines(draft, resume_text)]
+        draft["left_out"] = [line.as_dict() for line in left_out_lines(
+            draft, resume_text, load_positions())]
     return draft
 
 @app.post("/jobs/{job_id}/recheck")
@@ -534,7 +534,8 @@ def check_draft(job: dict, draft: dict, confirmed, ask_judge: bool = False) -> d
     )
     rules = recheck_rules(job)
     draft = rules.validate_draft(draft, job["description"], resume_text, evidence, confirmed)
-    return with_judge(rules, with_panel(rules, job, draft), resume_text, evidence, confirmed, ask_judge)
+    return with_judge(rules, with_suggestions(rules, job, draft), resume_text, evidence, confirmed,
+                      ask_judge)
 
 @app.post("/jobs/{job_id}/judge")
 def judge_sentences(job_id: int, request: JudgeInput):
@@ -587,8 +588,9 @@ def change_sentence(job: dict, output: dict, request: ReviseInput) -> int | None
     if request.action == "add_line":
         if request.part != "bullet" or not request.source or "suggested_bullets" not in output:
             raise revisions.Refused("Send a draft and the resume line to add as a bullet")
-        return add_line(output, SourceFact(**request.source.model_dump()),
-                        load_all_sources(job)[0], load_positions())
+        add_line(output, SourceFact(**request.source.model_dump()), load_all_sources(job)[0],
+                 load_positions())
+        return 0
     if request.action != "source_wording" and request.part != "paragraph":
         raise revisions.Refused("Only a letter's sentences can be moved or added")
     if request.action == "add":

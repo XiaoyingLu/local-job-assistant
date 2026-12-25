@@ -587,6 +587,7 @@ def show_headline(draft):
     if not saved["title"]:
         st.caption("No held title found. Add your positions in the Master resume tab.")
         return
+    st.text(f"Title: {saved['title']}")
     suggested = draft.get("focus_terms", [])
     options = suggested + [term for term in saved["terms"] if term not in suggested]
     if options:
@@ -597,13 +598,14 @@ def show_headline(draft):
     else:
         chosen = []
         st.caption("None of this draft's keywords can be used as a focus.")
-    title = plain(saved["title"])
-    st.markdown(f"{title} | {plain(', '.join(chosen))}" if chosen else title)
+    if len(chosen) > saved["max_terms"]:
+        st.caption(f"Choose at most {saved['max_terms']}.")
     if saved["lapsed"]:
         st.warning("Your sources or title changed, so the headline you approved no longer applies.")
     with st.container(horizontal=True):
         st.button("Approve for this job", key="approve_headline", type="primary",
-                  disabled=not chosen or set(chosen) == set(saved["terms"]),
+                  disabled=not 0 < len(chosen) <= saved["max_terms"]
+                  or set(chosen) == set(saved["terms"]),
                   on_click=approve_headline, args=(chosen,))
         if saved["headline"] or saved["lapsed"]:
             st.button("Use my profile headline", key="remove_headline",

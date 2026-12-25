@@ -4,7 +4,7 @@ import io
 import pytest
 from docx import Document
 from tests.test_confirmations import upload
-from tests.test_sentence_flags import SENTENCE_KINDS, Api, api  # noqa: F401
+from tests.test_sentence_flags import SENTENCE_KINDS, api  # noqa: F401
 
 RESUME = """Robin Vale
 Software Engineer, Fabrikam (2021 - Present)
@@ -71,6 +71,23 @@ def test_a_term_that_claims_more_than_the_sources_is_not_suggested(app, term):
     assert suggested(app, term) == []
 
 
+@pytest.mark.parametrize("line, term", [
+    ("Reduced hosting costs without using Kafka.", "Kafka"),
+    ("Interested in learning Kubernetes and cloud security.", "Kubernetes"),
+    ("Supported the data science team with SQL exports.", "data science"),
+    ("Shadowed product discovery sessions.", "product discovery"),
+    ("Attended a workshop on Terraform.", "Terraform"),
+])
+def test_a_term_that_a_source_names_but_does_not_claim_is_not_suggested(app, line, term):
+    upload(app, RESUME.replace("- Supported partner teams with written guides.", f"- {line}"))
+    assert suggested(app, term, "Python") == ["Python"]
+
+
+def test_machine_learning_is_no_wish_to_learn(app):
+    upload(app, RESUME.replace("written guides", "machine learning models"))
+    assert suggested(app, "machine learning") == ["machine learning"]
+
+
 def test_a_term_known_only_from_coursework_says_so(app):
     assert suggested(app, "Tableau", "Python") == ["Tableau (coursework)", "Python"]
 
@@ -95,13 +112,12 @@ def test_suggestions_are_few_and_not_repeated(app):
 def test_the_headline_starts_from_the_held_title_and_none_is_approved(app):
     job_id = app.job("solutions_engineer")
     assert app.client.get(f"/jobs/{job_id}/headline").json() == {
-        "title": "Software Engineer", "terms": [], "headline": None, "lapsed": False,
+        "title": "Software Engineer", "terms": [], "headline": None, "lapsed": False, "max_terms": 4,
         "profile_headline": PROFILE["headline"]}
 
 
-def test_the_held_title_comes_from_the_resume_when_no_position_is_saved(api):  # noqa: F811
-    upload(api, RESUME)
-    assert api.client.get(f"/jobs/{api.job()}/headline").json()["title"] == "Software Engineer"
+def test_only_a_few_terms_can_be_approved(app):
+    approve(app, app.job(), "SQL", "Python", "Docker", "R", "REST APIs", status=400)
 
 
 def test_approved_terms_are_printed_in_the_export_of_that_job_only(app):
@@ -154,8 +170,8 @@ def test_an_approval_lapses_when_the_sources_or_title_change(app):
     assert exported(app, job_id)[1] == PROFILE["headline"]
 
 
-def test_a_headline_without_a_held_title_cannot_be_approved(api):  # noqa: F811
-    upload(api, "Robin Vale\nSKILLS\nPython, SQL")
+def test_no_title_is_guessed_when_no_position_is_saved(api):  # noqa: F811
+    upload(api, "Robin Vale\nOBJECTIVE\nSolutions Engineer role\nSKILLS\nPython, SQL")
     job_id = api.job()
     assert api.client.get(f"/jobs/{job_id}/headline").json()["title"] == ""
     approve(api, job_id, "SQL", status=400)

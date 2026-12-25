@@ -3,7 +3,7 @@ import io
 import pytest
 from docx import Document
 from tests.test_confirmations import upload
-from tests.test_sentence_flags import SENTENCE_KINDS, Api, api, flags  # noqa: F401
+from tests.test_sentence_flags import SENTENCE_KINDS, api  # noqa: F401
 
 QUERIES = "Wrote SQL queries to check inventory records after each nightly import."
 DOCKER = "Assisted with the migration of billing services to Docker."
@@ -67,6 +67,30 @@ Python, SQL, Docker""")
     assert left_out(draft) == ["Wrote SQL queries to check inventory records.", TICKETS]
 
 
+def test_a_long_line_with_a_date_range_and_no_title_word_is_a_position_line_too(api):
+    head = ("Head of Customer Support Operations, Contoso Retail Group Europe, Middle East and "
+            "Africa, London, United Kingdom, March 2019 – June 2022")
+    upload(api, f"Robin Vale\nWORK EXPERIENCE\n{head}\n- {TICKETS}")
+    assert left_out(api.resume_draft("Built Tableau reports.")) == [TICKETS]
+
+
+@pytest.mark.parametrize("line", [
+    "Technical lead for the 2020 warehouse migration of 12 sites to Azure cloud hosting.",
+    "New analyst onboarding guide in 2021, used by 14 teams.",
+    "Weekly reports for the finance director covering sales and stock since 2019.",
+])
+def test_a_line_of_work_that_names_a_title_and_a_year_is_listed(api, line):
+    upload(api, f"Robin Vale\nSupport Technician, Litware (2018 - 2021)\n- {TICKETS}\n- {line}")
+    assert left_out(api.resume_draft(TICKETS)) == [line]
+
+
+def test_a_similar_line_about_other_work_is_still_listed(api):
+    load, delete = ("Wrote Python scripts to load inventory records into Postgres.",
+                    "Wrote Python scripts to delete inventory records from Postgres.")
+    upload(api, f"Robin Vale\nSoftware Engineer, Fabrikam (2021 - Present)\n- {load}\n- {delete}")
+    assert left_out(api.resume_draft(load)) == [delete]
+
+
 def test_the_list_follows_an_edit(api):
     draft = api.resume_draft(QUERIES)
     edited = api.client.post(f"/jobs/{api.job()}/revise", json={
@@ -109,6 +133,22 @@ Support Technician, Fabrikam (2018 - 2021)
     draft = api.resume_draft("Wrote SQL queries to check inventory records.")
     added = add_line(api, draft, draft["left_out"][0])["draft"]["suggested_bullets"][1]
     assert added["suggested_position_id"] == technician
+
+
+@pytest.mark.parametrize("header, positions, expected", [
+    ("Analyst, Delta Dental (2018 - 2021)",
+     [("Analyst", "Delta"), ("Analyst", "Delta Dental")], 1),
+    ("Support Technician II, Fabrikam (2018 - 2021)",
+     [("Senior Software Engineer", "Fabrikam"), ("Support Technician", "Fabrikam")], 1),
+    ("Head of Support, Contoso (2018 - 2021)", [("Clerk", "Litware"), ("Head of Support", "Contoso")], 1),
+    ("Tech: Python, Docker\nClerk, Litware (2018 - 2021)", [("Clerk", "Litware")], 0),
+])
+def test_the_saved_positions_decide_where_a_line_belongs(api, header, positions, expected):
+    upload(api, f"Robin Vale\n{header}\n- {TICKETS}")
+    ids = [position(api, *saved, order) for order, saved in enumerate(positions)]
+    draft = api.resume_draft("Built Tableau reports.")
+    added = add_line(api, draft, draft["left_out"][0])["draft"]["suggested_bullets"][1]
+    assert added["suggested_position_id"] == ids[expected]
 
 
 def test_an_added_line_of_an_unlisted_employer_has_no_position(api):
