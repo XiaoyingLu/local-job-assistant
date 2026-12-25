@@ -391,3 +391,35 @@ def test_evals_write_a_short_letter_from_the_suggestion(letters):
                                      "gaps": ["Tableau"]}}
     result = run_eval.run_case(case, mock=True, task="letter", rules=RULE_SETS["sentence"])
     assert result["passed"] and body(result["letter"]) == [OPENING, MIDDLE[0], CLOSING]
+
+
+# --- Record ids ---------------------------------------------------------------------------
+
+def references(letter):
+    return [f["word"] for p in letter["paragraphs"] for s in p["sentences"] for f in s["flags"]
+            if f["kind"] == "invalid_reference"]
+
+
+def with_ids(letters, monkeypatch, ids, text=MIDDLE[0]):
+    """The model returns one middle paragraph that cites ids."""
+    def generate(prompt, json_mode=False, model=None):
+        letters.prompts.append(prompt)
+        return json.dumps({"paragraphs": [{"text": text, "evidence_ids": ids}]})
+    monkeypatch.setattr(services, "generate", generate)
+
+
+def test_ids_invented_for_resume_lines_are_not_flagged(letters, monkeypatch):
+    facts = named(letters.suggest()["facts"], "SQL queries", "webhooks that", "printer", "spare")
+    with_ids(letters, monkeypatch, [7, 8, 9], MIDDLE[0].replace("import.", "import (E9)."))
+    letter = letters.write(facts).json()
+    assert references(letter) == []
+    assert body(letter)[1:-1] == [MIDDLE[0]]
+    assert "evidence_ids must always be []" in letters.prompts[-1]
+
+
+def test_an_unknown_id_is_still_flagged_when_a_kept_fact_is_a_record(letters, monkeypatch):
+    facts = named(letters.suggest()["facts"], "SQL queries", "webhooks that", "printer", "returns")
+    known = next(f["record_id"] for f in facts if f["record_id"] is not None)
+    with_ids(letters, monkeypatch, [known, 99])
+    assert references(letters.write(facts).json()) == ["E99"]
+    assert f"The only valid evidence ids are: {known}." in letters.prompts[-1]
