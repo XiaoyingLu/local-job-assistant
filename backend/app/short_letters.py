@@ -301,6 +301,13 @@ def kept_facts_block(facts: list[LetterFact]) -> str:
     return "\n\n".join(blocks)
 
 
+def without_ids(paragraph) -> dict:
+    if not isinstance(paragraph, dict):
+        paragraph = {"text": str(paragraph)}
+    text, _ = services.split_inline_citations(str(paragraph.get("text", "")))
+    return {**paragraph, "text": text, "evidence_ids": []}
+
+
 def write_cover_letter(job_description: str, job_title: str, company: str, resume_text: str,
                        evidence: list[dict], confirmed: Confirmations | None = None,
                        facts: list[LetterFact] | None = None) -> dict:
@@ -310,6 +317,9 @@ def write_cover_letter(job_description: str, job_title: str, company: str, resum
     if facts is None:
         facts, gaps = choose_facts(job_description, resume_text, evidence,
                                    usable_facts(resume_text, evidence))
+    ids = sorted({f.source.record_id for f in facts} - {None})
+    id_rule = (f"The only valid evidence ids are: {', '.join(map(str, ids))}. Never cite any other id."
+               if ids else "No fact has an id, so evidence_ids must always be [].")
     prompt = f"""
 Write the middle paragraphs of a cover letter for the job below, in the first person.
 Use every fact listed under FACTS and nothing else. No greeting, sign-off, name or
@@ -323,7 +333,8 @@ Rules for every paragraph:
 
 Return JSON with:
 - paragraphs: array of objects with text and evidence_ids (array of the integer ids of
-  the facts marked with an id such as [E12] that the paragraph uses; empty if none)
+  the facts marked with an id such as [E12] that the paragraph uses; empty if none).
+  {id_rule}
 
 JOB DESCRIPTION:
 {job_description}
@@ -332,9 +343,12 @@ FACTS:
 {kept_facts_block(facts)}
 """
     raw = services.generate(prompt, json_mode=True, model=settings.model_for("tailor"))
+    middle = services.parse_letter(raw)["paragraphs"]
+    if not ids:  # the model numbers the facts itself, which refers to no record
+        middle = [without_ids(paragraph) for paragraph in middle]
     letter = {"paragraphs": [
         {"text": opening(job_title, company, resume_text), "evidence_ids": [], "part": "opening"},
-        *services.parse_letter(raw)["paragraphs"],
+        *middle,
         {"text": CLOSING, "evidence_ids": [], "part": "closing"}], "gaps": gaps}
     return validate_letter(letter, job_description, job_title, company, resume_text, evidence,
                            confirmed)
