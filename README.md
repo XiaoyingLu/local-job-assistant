@@ -312,11 +312,11 @@ How it counts:
 - In the planted part only planted errors count as claims, since the clean part already has the others. The number left out is printed, to show a forgotten `planted`.
 
 ### Results on unseen drafts
-**The trust bar is not met**, in either of two rounds, and there is no third. The checks are used anyway, with the judge, as an aid: expect them to miss some unsupported claims and to flag some true sentences, and read every draft against your sources before you send it.
+**The trust bar is not met.** Two rounds of tests failed, and no third is planned. The checks are used anyway, with the judge, as an aid: expect them to miss some unsupported claims and to raise false flags, and read every draft against your sources before you send it.
 
-Each round used two fictional candidates and six public postings, three per role, none of them used to tune the checks. The labels were frozen before any check result was seen, and none was changed afterwards.
+Each round used two fictional candidates and six public postings, three per role, none of them used to tune the checks before that round was scored. The labels were frozen before any check result was seen, and none was changed afterwards.
 
-Second round, measured on 2026-12-24 with the current checks:
+Second round, measured on 2026-12-24 with the checks as of 24cf250:
 
 | Measure (on fictional candidates) | Pass mark | Without judge | With judge |
 |---|---|---|---|
@@ -332,9 +332,9 @@ Second round, measured on 2026-12-24 with the current checks:
 Failed marks are in bold.
 
 - With the judge, four pass marks fail: misses with either set of prompts, and the average and the worst resume draft. Without it, four fail too: the same two on misses, and two kinds of planted error.
-- The claims missed with the judge are a raised verb, a changed fact and a general term for a practice that no source names.
+- The claims missed with the judge are a raised verb, a changed fixed fact and a practice term without a source.
 - **The judge stays**: only it caught 8 unsupported claims, 5 of them planted, and the rule set beforehand asked for at least 5. It also raised all 30 false flags with the new prompts.
-- In the first round, with the checks as they were then, 3 claims were missed with the judge and 5 without it, planted errors aside, and only the judge caught 10, planted ones included. The rules in `backend/app/claim_rules.py` were added afterwards to catch those misses.
+- The first round, with earlier checks, failed too ([counts](https://github.com/XiaoyingLu/local-job-assistant/issues/54#issuecomment-8045068035)). The rules in `backend/app/claim_rules.py` were added afterwards to catch what it missed.
 
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
