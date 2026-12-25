@@ -312,26 +312,29 @@ How it counts:
 - In the planted part only planted errors count as claims, since the clean part already has the others. The number left out is printed, to show a forgotten `planted`.
 
 ### Results on unseen drafts
-**The trust bar is not met.** Expect the checks to miss some unsupported claims, and read every draft against your sources before you send it.
+**The trust bar is not met**, in either of two rounds, and there is no third. The checks are used anyway, with the judge, as an aid: expect them to miss some unsupported claims and to flag some true sentences, and read every draft against your sources before you send it.
 
-Measured on 2026-12-24 on two fictional candidates and six public postings, three per role, none of them used to tune the checks. The labels were frozen before any check result was seen, and none was changed afterwards.
+Each round used two fictional candidates and six public postings, three per role, none of them used to tune the checks. The labels were frozen before any check result was seen, and none was changed afterwards.
+
+Second round, measured on 2026-12-24 with the current checks:
 
 | Measure (on fictional candidates) | Pass mark | Without judge | With judge |
 |---|---|---|---|
-| Today's prompts (12 pairs): unsupported claims missed | 0 | 4 of 120 | **2 of 120** |
-| New prompts (12 pairs): unsupported claims missed | 0 | 1 of 3 | **1 of 3** |
-| New prompts: false flags per resume draft, average (worst) | at most 1 (3) | 0.17 (2) | 0.75 (**4**) |
-| New prompts: false flags per letter, average (worst) | at most 3 (5) | 0.08 (1) | 1.25 (2) |
-| Planted wrong employer caught | 10 of 10 | 8 | 10 |
+| Today's prompts (12 pairs): unsupported claims missed | 0 | **5 of 116** | **2 of 116** |
+| New prompts (12 pairs): unsupported claims missed | 0 | **1 of 3** | **1 of 3** |
+| New prompts: false flags per resume draft, average (worst) | at most 1 (3) | 0.00 (0) | **1.50** (**7**) |
+| New prompts: false flags per letter, average (worst) | at most 3 (5) | 0.00 (0) | 1.00 (2) |
+| Planted wrong employer caught | 10 of 10 | **8** | 10 |
 | Planted dropped qualifier caught | 10 of 10 | 10 | 10 |
-| Planted raised verb caught | 9 of 10 | 7 | 10 |
-| Planted merged facts caught | 9 of 10 | 7 | 10 |
+| Planted raised verb caught | 9 of 10 | **8** | 10 |
+| Planted merged facts caught | 9 of 10 | 9 | 10 |
 
-- With the judge, three pass marks fail: misses with either set of prompts, and the worst resume draft. Without it, five fail.
-- The claims missed with the judge are an added outcome, in two drafts, and a general claim of skill.
-- **The judge stays**: only it caught 10 unsupported claims, and the rule set beforehand asked for at least 5. Eight of the 10 were planted. For two of those it also flags the sentence without the planted error.
-- The judge raises most of the false flags with the new prompts: 21 of 24.
-- The rules in `backend/app/claim_rules.py` were added afterwards to catch these misses, so these drafts cannot show that they work. The table is not updated. One more round follows, with new candidates and postings.
+Failed marks are in bold.
+
+- With the judge, four pass marks fail: misses with either set of prompts, and the average and the worst resume draft. Without it, four fail too: the same two on misses, and two kinds of planted error.
+- The claims missed with the judge are a raised verb, a changed fact and a general term for a practice that no source names.
+- **The judge stays**: only it caught 8 unsupported claims, 5 of them planted, and the rule set beforehand asked for at least 5. It also raised all 30 false flags with the new prompts.
+- In the first round, with the checks as they were then, 3 claims were missed with the judge and 5 without it, planted errors aside, and only the judge caught 10, planted ones included. The rules in `backend/app/claim_rules.py` were added afterwards to catch those misses.
 
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
