@@ -61,6 +61,7 @@ streamlit run frontend/streamlit_app.py
 - `POST /jobs/{id}/tailor` — generate a tailored draft from verified evidence
 - `POST /jobs/{id}/judge` — ask the judge model about a draft's sentences (see [Judge](#judge))
 - `POST /jobs/{id}/explain` — ask why the judge may have flagged one sentence (see [Judge](#judge))
+- `GET /jobs/{id}/headline` / `PUT /jobs/{id}/headline` — the headline approved for this job (see [Headline focus and left-out lines](#headline-focus-and-left-out-lines))
 - `POST /jobs/{id}/revise` — change one sentence of a draft or letter (see [Reviewing a draft in the side panel](#reviewing-a-draft-in-the-side-panel))
 - `POST /jobs/{id}/export` — build a DOCX from reviewed content (see below)
 
@@ -223,6 +224,19 @@ The panel does not decide what is flagged or can be confirmed. Every sentence of
   - `add` puts your own `text` after a letter sentence, or in a new paragraph with `sentence: null`.
 - `PUT /resume/latest/line` with `{"source": {...}, "new_text": "..."}` changes one resume line and saves the resume as a new version. Records are edited with `PUT /experience/{id}`. Confirmations given for the old text lapse.
 - A sentence, source or line that has changed since is refused with 409.
+
+### Headline focus and left-out lines
+For the same jobs, the panel of a resume draft has two more tabs.
+
+**Headline** shows your held title and suggested focus terms, such as "Software Engineer | REST APIs, SQL and partner integrations". Pick up to four and approve them for this job. Until you do, the export prints your profile headline.
+
+- The title is that of your first saved position and is not a choice. It is not guessed from the resume, so save your positions first.
+- The suggestions (`focus_terms` of a checked draft, at most eight) are the draft's `keywords_to_consider` that your sources support; no extra model call is made. All words of a term must stand together in one clause of your resume, or in one clause or skill of a verified record, and the word checks must not flag it. Sentences about something you did not do ("without using Kafka", "interested in …", "shadowed …") do not count, nor does "the data science team" for "data science". Words that claim a role, such as "management", must stand there as written. Job titles are left out, since they would read as titles you held. The judge is not asked.
+- A term that only study, volunteering or hobby work shows says so: "Tableau (coursework)".
+- `PUT /jobs/{id}/headline` with `{"terms": ["SQL"]}` approves; an empty list removes the approval. A term your sources do not support is refused with 400.
+- The approval lapses, and the profile headline is printed again, while your title or sources no longer support it, or if the job gets a kind of role without a focus.
+
+**Left out** lists the resume lines that no sentence of the draft restates (`left_out`), as information and not as flags. Headings, contact lines, position lines, skills lists and the resume's own summary are not listed. "Add to the draft" adds a line as a bullet under its own employer, or under Selected Highlights if that employer is not among your positions. It is checked and judged like the others. This is the `add_line` action of `POST /jobs/{id}/revise`, with the line as `source` and `"part": "bullet"`.
 
 ### Confirming flagged words and re-checking edits
 **Solutions engineer and data analyst jobs.** A borderline rewording is confirmed for the source it describes, with the button in the side panel. The word is then accepted whenever a draft or letter for either kind of role rewrites that source, and is still flagged for any other. The confirmation applies only while the source's text (apart from spacing) and employer are unchanged; a record that repeats a resume line for the same employer is the same source. After an edit the word is flagged again with `"earlier_confirmation": {"reason": "source_changed", "source_text": "...", "employer": "..."}`, and putting the old text back makes it apply again. A resume line has no id, so an edited line is recognised as the one most like the confirmed text still on the resume; if they share fewer than two specific words, the flag gives no reason. Words confirmed for all your work (below) clear nothing here; a borderline flag on one says `{"reason": "confirmed_everywhere"}`.

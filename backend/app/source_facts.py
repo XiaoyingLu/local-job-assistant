@@ -1,5 +1,6 @@
 """The facts a draft may restate: resume lines and evidence records, with their employer."""
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from backend.app.matching import GENERIC_KEYS, canonical
 from backend.app.services import (
@@ -132,9 +133,11 @@ def title_in(lines: list[str], employer: str) -> str:
     return ""
 
 
-def source_facts(resume_text: str, evidence: list[dict]) -> list[SourceFact]:
-    """Every resume line and evidence record, except headings and contact lines."""
-    known = [e["company"].strip() for e in evidence if (e["company"] or "").strip()]
+def source_facts(resume_text: str, evidence: list[dict],
+                 employers: Iterable[str] = ()) -> list[SourceFact]:
+    """Every resume line and evidence record, except headings and contact lines. employers
+    are names to recognise in the resume besides those of the records."""
+    known = [name.strip() for name in employers if name.strip()] + [e["company"].strip() for e in evidence if (e["company"] or "").strip()]
     bullets = {raw.strip(BULLET_MARKS) for raw in resume_text.splitlines()
                if BULLET_START_RE.match(raw)} - {""}
     lines = resume_lines(resume_text)

@@ -48,11 +48,12 @@ class LetterFact:
                 "suggested": suggested}
 
 
-def usable_facts(resume_text: str, evidence: list[dict]) -> list[LetterFact]:
+def usable_facts(resume_text: str, evidence: list[dict],
+                 employers: Iterable[str] = ()) -> list[LetterFact]:
     """Every fact that describes a piece of work or study, once: a record that repeats a
-    resume line is left out."""
+    resume line is left out. employers are as in source_facts."""
     introduction = title_and_years(resume_text)
-    sources = source_facts(resume_text, evidence)
+    sources = source_facts(resume_text, evidence, employers)
     found: list[LetterFact] = []
     for fact in sources:
         if fact.record_id is None and (

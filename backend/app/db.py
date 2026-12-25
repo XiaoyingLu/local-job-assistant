@@ -100,6 +100,11 @@ def init_db():
             reason TEXT NOT NULL,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS headline_focus (
+            job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,  -- the held title it was approved with
+            terms TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS judge_answers (
             sentence TEXT NOT NULL,
             source_hash TEXT NOT NULL,

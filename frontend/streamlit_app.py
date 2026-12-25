@@ -1128,6 +1128,7 @@ with draft_tab:
         if template != "highlights" and not draft_positions:
             st.caption("Add positions in the Master resume tab to include your work history.")
         if by_sentence:
+            side_panel.headline_notice()
             side_panel.export_warning("draft", draft, include_summary)
         if st.button("Build DOCX", disabled=not draft_job_id):
             payload = {
