@@ -16,6 +16,7 @@ from backend.app.services import best_resume_line
 
 CHECKING = "checking"
 FLAGGED = "flagged"
+CONFIRMED = "confirmed"  # flagged, but the user confirmed the sentence (main.with_judge)
 NOT_FLAGGED = "not_flagged"
 NOT_CHECKED = "not_checked"  # not fully checked: the judge could not answer
 
@@ -157,6 +158,42 @@ def yes_probability(sentence: str, source: str, num_ctx: int) -> float | None:
                     likely[word] = max(likely[word], math.exp(option["logprob"]))
             return likely["yes"] / (likely["yes"] + likely["no"])
     return None
+
+
+# --- Explaining a flag --------------------------------------------------------------
+
+EXPLAIN = """Another model checked one sentence of a job application against the SOURCE of its
+facts, and marked it as possibly not backed by that source. It gave no reason and can be wrong.
+
+SOURCE
+{source}
+
+SENTENCE
+{sentence}
+
+Compare what the sentence claims with the source. Look for a bigger role, an activity, tool or
+skill the source does not describe, an added result, praise, or study or volunteer work shown
+as ordinary work. Another tense, word order or a shorter wording of the same work is no problem.
+In at most two short sentences of plain text, say which words go beyond the source and what the
+source says instead. If none do, say that you found no problem. Do not rewrite the sentence."""
+
+
+def explain(sentence: dict, output: dict, resume_text: str, evidence: list[dict]) -> str:
+    """A guess by the general model at why the judge flagged a sentence of output, from the
+    source the judge read. Changes no flag. RuntimeError when there is no answer."""
+    everything = all_sources(resume_text, evidence)
+    source = next(source for found, source in sentences_to_judge(
+        output, resume_text, evidence, everything) if found is sentence)
+    reply = chat({
+        "model": settings.ollama_model,
+        "messages": [{"role": "user", "content": EXPLAIN.format(
+            source=source, sentence=sentence["text"])}],
+        "think": False,
+        "options": {"temperature": 0, "num_ctx": context_size(everything), "num_predict": 200}})
+    text = reply["message"]["content"].strip()
+    if not text:
+        raise RuntimeError(f"Ollama model '{settings.ollama_model}' gave no explanation")
+    return text
 
 
 # --- Stored answers ----------------------------------------------------------------

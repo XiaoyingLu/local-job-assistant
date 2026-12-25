@@ -129,7 +129,7 @@ def judge_in_background(name):
     once they arrive. Returns it. It keeps its version, so unsaved edits and choices stay."""
     output = st.session_state[name]
     version = st.session_state.get(f"{name}_version", 0)
-    waiting = sum(s.get("judge") == "checking" for s in all_sentences(output))
+    waiting = side_panel.count_judge(all_sentences(output), "checking")
     if waiting:
         judging = st.session_state.get("judging_" + name)
         if not judging or judging[0] != version:
@@ -148,7 +148,7 @@ def judge_in_background(name):
         else:
             side_panel.keep_result(name, judged)
             output = judged
-    unchecked = sum(s.get("judge") == "not_checked" for s in all_sentences(output))
+    unchecked = side_panel.count_judge(all_sentences(output), "not_checked")
     if unchecked:
         st.warning(f"Not fully checked: {unchecked} sentence(s) have no answer from the judge "
                    "model. It is turned off, not installed, or Ollama is not running. See "
@@ -909,6 +909,29 @@ with experience_tab:
                     st.rerun()
                 else:
                     show_error(response)
+    try:
+        confirmed_sentences = api_get("/sentence-confirmations")
+    except requests.RequestException:
+        confirmed_sentences = []
+    if confirmed_sentences:
+        st.caption("Sentences you confirmed although the judge model flagged them. Each is "
+                   "accepted while it and its source stay the same.")
+    for confirmation in confirmed_sentences:
+        source = confirmation["source"]
+        text_col, remove_col = st.columns([4, 1])
+        with text_col:
+            st.text(confirmation["sentence"] + ("" if confirmation["applies"] else (
+                "\nNo longer applies: its source was changed or removed.")))
+            st.caption(side_panel.plain("Source: " + (
+                source["text"] if source else "no clear match")))
+        with remove_col:
+            if st.button("Remove", key=f"remove_sentence_{confirmation['id']}"):
+                response = requests.delete(
+                    f"{API}/sentence-confirmations/{confirmation['id']}", timeout=20)
+                if response.status_code == 204:
+                    st.rerun()
+                else:
+                    show_error(response)
     st.caption(
         "Other jobs: words you confirmed for all your work. They are not flagged again in "
         "those jobs. Remove one to have it checked again."
@@ -1046,7 +1069,8 @@ with draft_tab:
         if draft_job_id != st.session_state.get("job_id"):
             st.info(f"This draft was generated for job #{draft_job_id}. Generate again for the selected job.")
         st.warning("Review every statement. The model can still make mistakes.")
-        draft = judge_in_background("draft")
+        with st.container():  # see side_panel.show_sentence
+            draft = judge_in_background("draft")
         retrieval_caption(draft.get("retrieval") or {})
         try:
             draft_positions = api_get("/positions")
@@ -1161,7 +1185,8 @@ with letter_tab:
         if letter_job_id != st.session_state.get("job_id"):
             st.info(f"This letter was written for job #{letter_job_id}. Generate again for the selected job.")
         st.warning("Review every statement. The model can still make mistakes.")
-        letter = judge_in_background("letter")
+        with st.container():  # see side_panel.show_sentence
+            letter = judge_in_background("letter")
         retrieval_caption(letter.get("retrieval") or {})
         stats = letter.get("validation_summary") or {}
         by_sentence = side_panel.by_sentence(letter)

@@ -91,14 +91,16 @@ class SourceFactInput(BaseModel):
     text: str
     employer: str = ""
 
-class WordConfirmationInput(BaseModel):
-    """A flagged word of one sentence, with the draft or letter it is in and the source
-    fact shown for it."""
+class SentenceInput(BaseModel):
+    """One sentence, with the draft or letter it is in and the source fact shown for it."""
     draft: dict | None = None
     letter: dict | None = None
     sentence: str = Field(min_length=1)
-    word: str = Field(min_length=1, max_length=200)
     source: SourceFactInput | None = None
+
+class WordConfirmationInput(SentenceInput):
+    """A flagged word of one sentence."""
+    word: str = Field(min_length=1, max_length=200)
 
 class ResumeLineInput(BaseModel):
     """A new text for a resume line, given as the source fact the API returned."""
