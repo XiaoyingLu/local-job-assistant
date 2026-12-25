@@ -1,10 +1,8 @@
 """Granite Guardian as a judge of the sentences the word checks have already checked.
 
 It gives every sentence a status of its own, "judge", and never touches the flags. It was
-kept after the first unseen test (README, Results on unseen drafts). If a later one drops
-it, this module goes, with what names it: the judge setting, the judge_answers table,
-RuleSet.judged, JudgeInput, POST /jobs/{id}/judge, with_judge and ask_judge in main.py, and
-the judge parts of the Streamlit app.
+kept after both unseen tests, for the claims that only it caught (README, Results on unseen
+drafts).
 """
 import hashlib
 import math
