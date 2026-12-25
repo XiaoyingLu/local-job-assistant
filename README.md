@@ -60,6 +60,7 @@ streamlit run frontend/streamlit_app.py
 - `POST /jobs/{id}/analyze` — extract requirements with Ollama
 - `POST /jobs/{id}/tailor` — generate a tailored draft from verified evidence
 - `POST /jobs/{id}/judge` — ask the judge model about a draft's sentences (see [Judge](#judge))
+- `POST /jobs/{id}/explain` — ask why the judge may have flagged one sentence (see [Judge](#judge))
 - `POST /jobs/{id}/revise` — change one sentence of a draft or letter (see [Reviewing a draft in the side panel](#reviewing-a-draft-in-the-side-panel))
 - `POST /jobs/{id}/export` — build a DOCX from reviewed content (see below)
 
@@ -189,7 +190,7 @@ For solutions engineer and data analyst jobs, every sentence of a bullet, the su
 `validation` on each bullet, paragraph and summary still holds all flags of the passage, for the evals.
 
 ### Judge
-For the same jobs, a local model, Granite Guardian 4.1 8B, then judges each sentence as a whole (`backend/app/judge.py`). It is a second opinion beside the checks above: it can flag a sentence they passed, and never removes or changes their flags. It can be wrong, and it gives no reason.
+For the same jobs, a local model, Granite Guardian 4.1 8B, then judges each sentence as a whole (`backend/app/judge.py`). It is a second opinion beside the checks above: it can flag a sentence they passed, and never removes or changes their flags. It can be wrong, and it gives no reason; you can ask another model for a possible one (below).
 
 Install it with `ollama pull granite4.1-guardian:8b-q4_K_M` (Ollama 0.12.11 or later). `OLLAMA_JUDGE_MODEL` names the model; the cut-off below was chosen for this one. Leave it empty to turn the judge off.
 
@@ -200,14 +201,16 @@ Drafting and re-checking do not wait for it. They return every sentence with `ju
 - The opening and closing that the app writes, and stock lines such as "I am writing to express my interest in the Data Analyst role", are `not_flagged` without asking, unless they go on to your own work.
 - Answers are stored by sentence, source text, model and question, so only sentences whose text or source changed are judged again.
 - `not_checked` means the judge could not answer: Ollama is not running, the model is not installed, or the judge is turned off. The rest of the draft works as usual. Re-check to try again.
+- `confirmed` means the judge flagged the sentence and you confirmed it as accurate. That clears only the judge's flag: flags on words stay. See [Confirming flagged words](#confirming-flagged-words-and-re-checking-edits).
+- **Explain** (`POST /jobs/{id}/explain` with `{"letter": ..., "sentence": "...", "source": {...}}`, or `"draft"`) sends one flagged sentence and the source the judge read to `OLLAMA_MODEL`, only when you ask. It returns `{"explanation": "..."}`, a guess that may be wrong: it never adds or removes a flag, and if the request fails (502) the flag stays as it was. With qwen3 on a 16 GB M3 it took 13–14 s right after judging, including loading the model, and 5–7 s when qwen3 was already loaded.
 - In a prototype on a 16 GB M3, judging took about 25 s for a resume draft and 60 s for a letter, plus loading the model. Why it stays: see [Results on unseen drafts](#results-on-unseen-drafts).
 
 ### Reviewing a draft in the side panel
-For the same jobs, the draft and letter tabs show the document on the left and the selected sentence in a panel on the right (`frontend/side_panel.py`). Each sentence has an icon: flagged, confirmed or no flags. Flagged words are highlighted, or the whole sentence when a flag names no word in it. A line above counts the sentences that need attention, and "Next flag" goes through them in the order of the document.
+For the same jobs, the draft and letter tabs show the document on the left and the selected sentence in a panel on the right (`frontend/side_panel.py`). Each sentence has an icon: flagged, still checking, not fully checked, confirmed or no flags. Flagged words are highlighted, or the whole sentence when a flag names no word in it. A line above counts the sentences that need attention and those the judge has not answered, and "Next flag" goes through them in the order of the document.
 
-In the panel you can edit the sentence, take its source's wording, edit the source, confirm a word where the checks allow it, move a letter sentence to its right employer, and add your own sentences to a letter. Every change is checked again at once, without calling the drafting model. Flagged bullets start unticked. A bullet that becomes flagged later is unticked, and one that was unticked because of its flags is ticked once they are gone; your own choice stays otherwise. Open flags do not block the export; a warning counts the flagged sentences that will be in it.
+In the panel you can edit the sentence, take its source's wording, edit the source, confirm a word where the checks allow it, move a letter sentence to its right employer, and add your own sentences to a letter. Every change is checked again at once, without calling the drafting model. Flagged bullets start unticked. A bullet that becomes flagged later is unticked, and one that was unticked because of its flags is ticked once they are gone; your own choice stays otherwise. Open flags do not block the export; warnings count the flagged sentences that will be in it, and those that were not fully checked.
 
-The panel does not decide what is flagged or can be confirmed. Every sentence of a checked draft carries `needs_attention` (it has a flag, or the judge flagged it), and `validation_summary` has `sentences` and `sentences_needing_attention`. The changes are made by the backend (`backend/app/revisions.py`):
+The panel does not decide what is flagged or can be confirmed. Every sentence of a checked draft carries `needs_attention` (it has a flag, or the judge flagged it and you have not confirmed it), and `validation_summary` has `sentences` and `sentences_needing_attention`. The changes are made by the backend (`backend/app/revisions.py`):
 
 - `POST /jobs/{id}/revise` changes one sentence and returns the checked draft or letter, with the sentence's new place in `selected`:
   ```json
@@ -225,6 +228,8 @@ The panel does not decide what is flagged or can be confirmed. Every sentence of
 **Solutions engineer and data analyst jobs.** A borderline rewording is confirmed for the source it describes, with the button in the side panel. The word is then accepted whenever a draft or letter for either kind of role rewrites that source, and is still flagged for any other. The confirmation applies only while the source's text (apart from spacing) and employer are unchanged; a record that repeats a resume line for the same employer is the same source. After an edit the word is flagged again with `"earlier_confirmation": {"reason": "source_changed", "source_text": "...", "employer": "..."}`, and putting the old text back makes it apply again. A resume line has no id, so an edited line is recognised as the one most like the confirmed text still on the resume; if they share fewer than two specific words, the flag gives no reason. Words confirmed for all your work (below) clear nothing here; a borderline flag on one says `{"reason": "confirmed_everywhere"}`.
 
 API: `GET /confirmations`, `DELETE /confirmations/{id}`, and `POST /jobs/{id}/confirmations` with `{"draft": ..., "sentence": "...", "word": "analyzed", "source": {...}}`, or `"letter"` instead of `"draft"`. `sentence` and `source` are given as the checks returned them. The draft is checked again on the server: a flag that is not confirmable is refused with 400, and a sentence or source that has changed with 409.
+
+A sentence that the judge flagged can be confirmed as a whole ("This sentence is accurate"). The confirmation holds for that exact sentence while its source's text and employer are unchanged, and clears only the judge's flag. A sentence without a source can be confirmed too, until a source matches it. After an edit of the source the sentence is flagged again, with `judge_earlier_confirmation` in the form of `earlier_confirmation` above. API: `POST /jobs/{id}/sentence-confirmations` with the same body without `word`, `GET /sentence-confirmations` and `DELETE /sentence-confirmations/{id}`. A sentence the judge did not flag is refused with 400.
 
 **Other jobs.** When a flagged word is accurate for your work (for example "designed" where your notes say "built"), select it under the bullet and choose "Confirm and re-check". Confirmed words are stored locally and not flagged again by the same check in any later draft; they are listed under "Confirmed wording" in the Experience library tab, where you can remove them. Only job-term and mixed-source flags can be confirmed: an unsupported number or an invalid evidence id needs a fix in the bullet or a new evidence record instead.
 

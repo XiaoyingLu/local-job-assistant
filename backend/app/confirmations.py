@@ -1,4 +1,4 @@
-"""Words the user confirmed, each for the one source fact it describes.
+"""Words the user confirmed, each for the one source fact it describes, and whole sentences.
 
 A confirmation applies while the fact is as it was when confirmed. After an edit it is
 kept, so that the flag can say why it is back."""
@@ -33,8 +33,30 @@ class WordConfirmation:
 
 
 @dataclass(frozen=True)
+class SentenceConfirmation:
+    """A sentence the judge flagged that the user says is accurate. It clears only that flag."""
+    sentence: str
+    source: SourceFact | None  # as it was when confirmed; None when no source matched
+
+    def covers(self, sentence: str, source: SourceFact | None) -> bool:
+        return self.is_for(sentence) and (
+            source is None if self.source is None
+            else source is not None and same_fact(self.source, source))
+
+    def is_for(self, sentence: str) -> bool:
+        return self.sentence.split() == sentence.split()
+
+
+def source_changed(source: SourceFact | None) -> dict:
+    """Why a confirmation no longer applies, with its source as it was."""
+    return {"reason": "source_changed", "source_text": source.text if source else "",
+            "employer": source.employer if source else ""}
+
+
+@dataclass(frozen=True)
 class Confirmations:
     words: tuple[WordConfirmation, ...] = ()  # oldest first
+    sentences: tuple[SentenceConfirmation, ...] = ()  # oldest first
     # Keys of the words confirmed for every source, which today's checks still accept.
     # Kept as history: they clear nothing here.
     everywhere: frozenset[str] = frozenset()
@@ -53,8 +75,19 @@ class Confirmations:
         if source is not None:
             for c in reversed(self.words):
                 if c.key == key and c.lapsed_for(source, facts):
-                    return {"reason": "source_changed", "source_text": c.source.text,
-                            "employer": c.source.employer}
+                    return source_changed(c.source)
         if confirmable and key in self.everywhere:
             return {"reason": "confirmed_everywhere"}
+        return None
+
+    def covers_sentence(self, sentence: str, source: SourceFact | None) -> bool:
+        return any(c.covers(sentence, source) for c in self.sentences)
+
+    def earlier_sentence(self, sentence: str, facts: list[SourceFact]) -> dict | None:
+        """Why a sentence the user confirmed before is flagged again: the source it had then
+        is gone, or it had none."""
+        for c in reversed(self.sentences):
+            if c.is_for(sentence) and (
+                    c.source is None or not any(same_fact(c.source, fact) for fact in facts)):
+                return source_changed(c.source)
         return None

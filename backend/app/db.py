@@ -87,6 +87,14 @@ def init_db():
             employer TEXT DEFAULT '',
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS sentence_confirmations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sentence TEXT NOT NULL,
+            record_id INTEGER,  -- as in word_confirmations
+            source_text TEXT,  -- NULL when no source matched the sentence
+            employer TEXT DEFAULT '',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS change_reasons (
             kind_of_role TEXT PRIMARY KEY,
             reason TEXT NOT NULL,
