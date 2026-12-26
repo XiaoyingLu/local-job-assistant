@@ -246,6 +246,7 @@ def test_only_the_kept_facts_reach_the_model(letters):
     [prompt] = letters.prompts
     for fact in facts:
         assert (fact["text"] in prompt) == (fact in kept), fact["text"]
+    assert "Keep the tense of each source fact" in prompt
     assert "6 years" not in prompt and "Python" not in prompt and "Ask Sam" not in prompt
     for rule in ("coursework", "Do not praise", "Its phrases describe", "120 to 180 words",
                  "in a previous role"):

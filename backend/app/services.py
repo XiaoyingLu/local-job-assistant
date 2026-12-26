@@ -89,12 +89,16 @@ WORDING_RULES = """\
    complex, robust, advanced, strong, proven, adept, skilled, expert or extensive.
 9. The job description tells you which source facts to choose. Its phrases describe the
    employer's work, not the applicant's. Never write one as something the applicant did,
-   knows or is able to do, unless a source fact describes that same activity."""
+   knows or is able to do, unless a source fact describes that same activity.
+10. Keep the tense of each source fact. If it is in the present tense, the applicant still
+   does that work: "Book deliveries" stays "Book deliveries", or "I book deliveries" in a
+   letter, never "Booked". If it is in the past tense, keep the past tense, also when
+   another fact of the same job is in the present tense."""
 
 # TAILOR_RULES plus rules against general claims, which held most of the unsupported
 # claims in drafts from TAILOR_RULES alone.
 RESTATE_RULES = TAILOR_RULES + "\n" + WORDING_RULES + """
-10. The summary has two or three short sentences. The first gives the held job title and
+11. The summary has two or three short sentences. The first gives the held job title and
    the years of experience exactly as the source states them. Each other sentence
    restates one or two particular pieces of work from the source that matter most for
    this job, for example "Built a booking page in Vue and wrote its unit tests". Do not

@@ -19,6 +19,7 @@ from backend.app.source_facts import (
     CLEAR_MATCH, LIKELY_MATCH, SourceFact, clear_matches, closest_fact, employers_at, employers_named,
     same_employer, same_project, source_facts, split_lead, stated_qualifiers, unsaid_labels,
 )
+from backend.app.tense import in_source_tense
 
 # --- Sentences ---------------------------------------------------------------------
 
@@ -415,8 +416,22 @@ def with_labels(resume_text: str) -> str:
     return "\n".join(lines)
 
 
+def keep_tense(text: str, facts: list[SourceFact]) -> str:
+    """A text the model wrote, with each sentence in the tense of the fact it restates."""
+    for sentence in split_sentences(text):
+        lead, claim = split_lead(sentence, facts)
+        found = {in_source_tense(claim, fact.text) for fact in clear_matches(claim, facts)}
+        if len(found) == 1:  # else it is not clear which fact is meant
+            text = text.replace(sentence, lead + found.pop(), 1)
+    return text
+
+
 def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
                   confirmed: Confirmations | None = None) -> dict:
     draft = services.tailor_resume(job_description, with_labels(resume_text), without_notes(evidence),
                                    rules=services.RESTATE_RULES)
+    facts = source_facts(resume_text, evidence)
+    draft["summary"] = keep_tense(draft["summary"], facts)
+    for bullet in draft["suggested_bullets"]:
+        bullet["proposed_bullet"] = keep_tense(bullet["proposed_bullet"], facts)
     return validate_draft(draft, job_description, resume_text, evidence, confirmed)
