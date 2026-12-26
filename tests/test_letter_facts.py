@@ -417,9 +417,12 @@ def test_ids_invented_for_resume_lines_are_not_flagged(letters, monkeypatch):
     assert "evidence_ids must always be []" in letters.prompts[-1]
 
 
-def test_an_unknown_id_is_still_flagged_when_a_kept_fact_is_a_record(letters, monkeypatch):
+def test_an_unknown_id_is_ignored_when_a_kept_fact_is_a_record(letters, monkeypatch):
     facts = named(letters.suggest()["facts"], "SQL queries", "webhooks that", "printer", "returns")
     known = next(f["record_id"] for f in facts if f["record_id"] is not None)
-    with_ids(letters, monkeypatch, [known, 99])
-    assert references(letters.write(facts).json()) == ["E99"]
+    with_ids(letters, monkeypatch, [known, 98], MIDDLE[0].replace("import.", "import (E99)."))
+    letter = letters.write(facts).json()
+    assert references(letter) == []
+    assert letter["paragraphs"][1]["evidence_ids"] == [known]
+    assert body(letter)[1:-1] == [MIDDLE[0]]
     assert f"The only valid evidence ids are: {known}." in letters.prompts[-1]
