@@ -80,7 +80,7 @@ def record_qualifiers(item: dict) -> frozenset[str]:
     found = frozenset().union(*map(stated_qualifiers, fields)) | {
         qualifier for qualifier, named in FIELD_QUALIFIERS.items() for field in fields[:2]
         if named.fullmatch(field)}
-    if EDUCATION_RE.fullmatch(fields[0]) and not TITLE_RE.search(fields[1]):
+    if EDUCATION_RE.fullmatch(fields[0]) and not is_title(fields[1]):
         found |= {"coursework"}
     return found
 
@@ -100,6 +100,29 @@ TITLE_RE = re.compile(
     r"architect|scientist|designer|administrator|specialist|technician|assistant|associate|"
     r"director|lead|representative|coordinator|tutor|teacher|programmer|officer|advisor|"
     r"tester|trainer|recruiter)\b", re.IGNORECASE)
+# More titles, which count only at the end of a part or before "of", as in "Head of Sales".
+# Many are names too: "Baker Hughes".
+OCCUPATION_RE = re.compile(
+    r"\b(?:\w+(?:therapist|ologist|ician|ographer|keeper|maker)|"
+    r"receptionist|pharmacist|dentist|hygienist|florist|stylist|machinist|artist|journalist|"
+    r"economist|chemist|physicist|archivist|nurse|midwife|doctor|surgeon|paramedic|counsell?or|veterinarian|practitioner|carer|caregiver|"
+    r"accountant|auditor|underwriter|adviser|cashier|teller|clerk|secretary|attendant|handler|"
+    r"barista|bartender|chef|cook|baker|butcher|waiter|waitress|hostess|cleaner|"
+    r"janitor|caretaker|concierge|porter|driver|courier|operator|operative|worker|labou?rer|"
+    r"plumber|carpenter|welder|roofer|bricklayer|mechanic|fitter|painter|foreman|farmer|"
+    r"gardener|hairdresser|groomer|seamstress|guard|lifeguard|firefighter|pilot|"
+    r"lawyer|solicitor|barrister|attorney|paralegal|"
+    r"librarian|curator|lecturer|professor|instructor|educator|headteacher|principal|"
+    r"coach|nanny|childminder|"
+    r"reporter|editor|copywriter|writer|illustrator|"
+    r"animator|musician|producer|translator|interpreter|"
+    r"generalist|buyer|planner|merchandiser|broker|realtor|agent|salesperson|marketer|"
+    r"actuary|researcher|"
+    r"surveyor|inspector|supervisor|leader|head|president|executive|founder)"
+    r"(?=$| of\b)", re.IGNORECASE)
+# First words of a title that otherwise read as a verb: "Registered Nurse", "Lead Engineer".
+TITLE_START_RE = re.compile(
+    r"(?:lead|registered|certified|chartered|licen[sc]ed|qualified)\b", re.IGNORECASE)
 # Parts of a job header that are neither a title nor an employer.
 DETAIL_RE = re.compile(
     r"\b(?:team|department|division|full[- ]time|part[- ]time|contract|remote|hybrid)\b",
@@ -108,6 +131,18 @@ PLACE_RE = re.compile(r"\b[A-Z][\w.' ]*, ?[A-Z]{2}\b(?:, ?[A-Z][A-Za-z ]+)?")
 DATE_RE = re.compile(
     r"(?:\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? )?\b(?:19|20)\d{2}\b|"
     r"\b(?:present|current|now)\b", re.IGNORECASE)
+
+
+def is_title(part: str) -> bool:
+    return bool(TITLE_RE.search(part) or OCCUPATION_RE.search(part))
+
+
+def starts_with_title(line: str) -> bool:
+    """Whether a line is a title that starts like a verb, alone or with the job's dates."""
+    part = re.split(r"[|,(•·\t]|\s[–—-]\s|\s{2,}|\sat\s", line)[0].strip()
+    ends = re.search(rf"(?:{TITLE_RE.pattern})$", part, re.IGNORECASE) or OCCUPATION_RE.search(part)
+    return bool(TITLE_START_RE.match(part) and ends and len(part.split()) <= 5
+                and (part == line.strip() or YEAR_RE.search(line)))
 
 
 def employer_in(lines: list[str], known: list[str]) -> str:
@@ -122,13 +157,16 @@ def employer_in(lines: list[str], known: list[str]) -> str:
     for name in sorted(known, key=len, reverse=True):
         if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.IGNORECASE):
             return name
-    if not TITLE_RE.search(text):
-        return ""
+    clear = TITLE_RE.search(text)
     text = DATE_RE.sub("|", PLACE_RE.sub("|", "\n".join(dated + lines)))
-    for part in re.split(r"[\n|,()•·\t]|\s[–—-]\s|\s{2,}|\sat\s", text):
-        part = part.strip(" -–—:")
+    parts = [part.strip(" -–—:")
+             for part in re.split(r"[\n|,()•·\t]|\s[–—-]\s|\s{2,}|\sat\s", text)]
+    if not clear and not any(map(is_title, parts)):
+        return ""
+    for part in parts:
+        # Beside a clear title, "Thomas Cook" is the employer.
         if (re.search(r"\w", part) and len(part.split()) <= 5
-                and not TITLE_RE.search(part) and not DETAIL_RE.search(part)):
+                and not (TITLE_RE.search if clear else is_title)(part) and not DETAIL_RE.search(part)):
             return part
     return ""
 
@@ -139,6 +177,7 @@ COMPANY_LINE_RE = re.compile(r"[^.]*\b(?:Inc|Ltd|Co|Corp)\.")
 
 def title_in(lines: list[str], employer: str) -> str:
     """The title held in a job's header lines, or "" when none is recognised."""
+    clear = TITLE_RE.search("\n".join(lines))
     for line in lines:
         for part in re.split(r"[|,()•·\t]|\s{2,}|\sat\s", DATE_RE.sub("|", line)):
             part = part.strip(" -–—:")
@@ -147,16 +186,61 @@ def title_in(lines: list[str], employer: str) -> str:
             others = [piece for piece in pieces if not (employer and same_employer(piece, employer))]
             if len(others) < len(pieces):
                 part = " - ".join(others)
-            if TITLE_RE.search(part):
+            if (TITLE_RE.search if clear else is_title)(part):
                 return part
     return ""
+
+
+def header_parts(lines: list[str]) -> list[str]:
+    """What a job's header lines name, without dates and details."""
+    parts = re.split(r"[\n|,()•·\t]|\s[–—-]\s|\s{2,}|\sat\s", DATE_RE.sub("|", "\n".join(lines)))
+    return [part for part in (part.strip(" -–—:") for part in parts)
+            if re.search(r"\w", part) and not DETAIL_RE.search(part)]
+
+
+class Layouts:
+    """Where the headers of a resume have the title and the employer. A header whose title is
+    not recognised is read like the others of its section with as many parts, if those agree."""
+
+    def __init__(self):
+        self.places: dict[tuple[str, int], set[tuple[int, int]]] = {}
+
+    def learn(self, section: str, lines: list[str], title: str, employer: str) -> None:
+        parts = header_parts(lines)
+        if title in parts and employer in parts:
+            self.places.setdefault((section, len(parts)), set()).add(
+                (parts.index(title), parts.index(employer)))
+
+    def read(self, section: str, lines: list[str], title: str, employer: str) -> tuple[str, str]:
+        """The title and employer, given those recognised."""
+        parts = header_parts(lines)
+        places = self.places.get((section, len(parts)), set())
+        if (title and employer) or len(places) != 1 or not any(map(YEAR_RE.search, lines)):
+            return title, employer
+        (title_at, employer_at), = places
+        if employer and not same_employer(employer, parts[employer_at]) or (
+                title and title != parts[title_at]):
+            return title, employer
+        return parts[title_at], employer or parts[employer_at]
 
 
 def source_facts(resume_text: str, evidence: list[dict],
                  employers: Iterable[str] = ()) -> list[SourceFact]:
     """Every resume line and evidence record, except headings and contact lines. employers
     are names to recognise in the resume besides those of the records."""
-    known = [name.strip() for name in employers if name.strip()] + [e["company"].strip() for e in evidence if (e["company"] or "").strip()]
+    known = [name.strip() for name in [*employers, *(e["company"] or "" for e in evidence)]
+             if name.strip()]
+    layouts = Layouts()
+    resume_facts(resume_text, known, layouts)  # a later header may tell how to read an earlier one
+    return resume_facts(resume_text, known, layouts) + [
+        SourceFact(e["content"], (e["company"] or "").strip(), e["id"],
+                   qualifiers=record_qualifiers(e), title=(e["role"] or "").strip(),
+                   project=" | ".join(filter(None, (e["project"], e["category"], e["role"]))))
+        for e in evidence]
+
+
+def resume_facts(resume_text: str, known: list[str], layouts: Layouts) -> list[SourceFact]:
+    """The facts of the resume alone. Adds the headers it can read to layouts."""
     bullets = {raw.strip(BULLET_MARKS) for raw in resume_text.splitlines()
                if BULLET_START_RE.match(raw)} - {""}
     lines = resume_lines(resume_text)
@@ -172,6 +256,9 @@ def source_facts(resume_text: str, evidence: list[dict],
             named = header[1:] if header[0] == lines[0] else header  # the user's name
             employer = employer_in(named, known) if names_employers else ""
             title = title_in(named, employer) if names_employers else ""
+            if names_employers:
+                layouts.learn(section, named, title, employer)
+                title, employer = layouts.read(section, named, title, employer)
             project = " | ".join(named)
             job_qualifiers = frozenset().union(*map(stated_qualifiers, header))
             facts.extend(SourceFact(line, employer, is_header=True, title=title, section=section)
@@ -190,7 +277,7 @@ def source_facts(resume_text: str, evidence: list[dict],
             close_header()
         elif (len(line.split()) <= 12
               and (not line.endswith(".") or COMPANY_LINE_RE.fullmatch(line))
-              and not action_verbs(line)
+              and (not action_verbs(line) or starts_with_title(line))
               and not any(line.startswith(b) for b in bullets)):
             header.append(line)
         else:
@@ -200,10 +287,7 @@ def source_facts(resume_text: str, evidence: list[dict],
                 qualifiers=section_qualifiers | job_qualifiers | stated_qualifiers(line),
                 title=title, section=section, project=project))
     close_header()
-    return facts + [SourceFact(e["content"], (e["company"] or "").strip(), e["id"],
-                               qualifiers=record_qualifiers(e), title=(e["role"] or "").strip(),
-                               project=" | ".join(filter(None, (e["project"], e["category"], e["role"]))))
-                    for e in evidence]
+    return facts
 
 
 # Shared specific words that make a fact the likely source of a sentence, and that make it
