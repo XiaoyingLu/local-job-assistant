@@ -300,9 +300,9 @@ BSc Computer Science, Fabrikam College (2012 - 2016)"""
 AUDITOR = "Night Auditor, Contoso Inn (2020 - 2023)"
 
 
-def judged_by(api, granite, bullet, original_context):
-    """What the judge reads for a bullet of a draft from the resume TWO_JOBS."""
-    api.client.post("/resume/upload", files={"file": ("r.txt", TWO_JOBS.encode(), "text/plain")})
+def judged_by(api, granite, bullet, original_context, resume=TWO_JOBS):
+    """What the judge reads for a bullet of a draft."""
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
     draft = api.resume_draft(bullet)
     draft["suggested_bullets"][0]["original_context"] = original_context
     judged(api, draft)
@@ -345,10 +345,37 @@ def test_a_bullet_about_a_degree_is_judged_by_the_line_of_the_degree(api, granit
 
 def test_a_skills_line_is_a_source_and_no_heading(api, granite):
     skills = "Skills: Python, SQL"
-    api.client.post("/resume/upload", files={
-        "file": ("r.txt", f"{TWO_JOBS}\n{skills}".encode(), "text/plain")})
-    bullet = "Sorted guest letters for the front desk."
-    draft = api.resume_draft(bullet)
-    draft["suggested_bullets"][0]["original_context"] = skills
-    judged(api, draft)
-    assert granite.document(bullet) == f"Resume line: {skills}"
+    assert judged_by(api, granite, "Sorted guest letters for the front desk.", skills,
+                     f"{TWO_JOBS}\n{skills}") == f"Resume line: {skills}"
+
+
+# Without a bullet mark, a period or a verb, a line of work looks like one of a job's heading.
+UNMARKED = f"""Robin Vale
+{AUDITOR}
+Nightly till reconciliation and guest billing
+"""
+
+
+@pytest.mark.parametrize("named", [AUDITOR, "Nightly till reconciliation and guest billing"])
+@pytest.mark.parametrize("rest", [
+    "Reconciliation of guest billing disputes with the nightly manager.\nGreeted guests.",
+    "Front desk cover on weekends\nSKILLS\nPython"])
+def test_a_line_of_work_that_looks_like_a_heading_is_still_read(api, granite, named, rest):
+    assert judged_by(api, granite, "Handled nightly till reconciliation and guest billing.", named,
+                     UNMARKED + rest) == "Resume line: Nightly till reconciliation and guest billing"
+
+
+def test_the_named_heading_may_have_no_lines(api, granite):
+    resume = f"""Robin Vale
+Clerk, Litware (2018 - 2020)
+- Balanced the till every night.
+{AUDITOR}
+EDUCATION
+BSc Computer Science, Fabrikam College (2012 - 2016)"""
+    assert judged_by(api, granite, "Balanced the till every night.", AUDITOR, resume) == (
+        "Resume line: Balanced the till every night.")
+
+
+def test_a_bullet_that_repeats_its_job_is_judged_by_its_line(api, granite):
+    assert judged_by(api, granite, "Balanced the till as Night Auditor at Contoso Inn.", AUDITOR) == (
+        "Resume line: Balanced the till every night.")

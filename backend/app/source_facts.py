@@ -290,23 +290,6 @@ def resume_facts(resume_text: str, known: list[str], layouts: Layouts) -> list[S
     return facts
 
 
-def lines_under(heading: str, facts: list[SourceFact]) -> list[SourceFact]:
-    """The lines of work under a job, project or section heading of the resume. Empty for any
-    other line, and for a heading without such lines, such as a degree."""
-    if any(fact.text == heading and not fact.is_header for fact in facts):
-        return []  # a source of its own: "Skills: Python, SQL"
-    found = [fact for fact in facts if fact.section == heading and not fact.is_header]
-    at = next((i for i, fact in enumerate(facts) if fact.is_header and fact.text == heading), None)
-    if found or at is None:
-        return found
-    for fact in facts[at + 1:]:
-        if fact.section != facts[at].section or fact.is_header and found:
-            break
-        if not fact.is_header:
-            found.append(fact)
-    return found
-
-
 # Shared specific words that make a fact the likely source of a sentence, and that make it
 # clear which fact the sentence restates.
 LIKELY_MATCH, CLEAR_MATCH = 2, 3
@@ -330,6 +313,19 @@ def closest_fact(text: str, facts: list[SourceFact], cited_ids: list[int]) -> So
         if best_rank is None or rank > best_rank:
             best, best_rank = fact, rank
     return best
+
+
+def line_for_heading(text: str, heading: str, facts: list[SourceFact]) -> str | None:
+    """The resume line that a text rewrites when only a heading is named as its origin, or None
+    when no line shares enough specific words. Ties go to a line that is surely work, then to one
+    under that heading. Other header lines count too, since one may be work without a bullet mark
+    or a degree; a job's dated heading does not, as a text may repeat its title and employer."""
+    wanted = specific_keys(text)
+    ranked = [((len(wanted & specific_keys(fact.text)), not fact.is_header, heading in fact.project),
+               fact.text) for fact in facts
+              if not (fact.is_header and (fact.title or fact.employer) and YEAR_RE.search(fact.text))]
+    (shared, *_), line = max(ranked, key=lambda entry: entry[0], default=((0,), None))
+    return line if shared >= LIKELY_MATCH else None
 
 
 def clear_matches(text: str, facts: list[SourceFact]) -> list[SourceFact]:
