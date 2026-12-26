@@ -7,7 +7,8 @@ Count and compare, with and without the saved judge answers (no model needed):
     python -m evals.trust_bar score evals/cases/private/my_set
 
 The folder holds eval cases (*.json) and labels.jsonl; the README describes both. The checks
-are those of solutions engineer and data analyst jobs.
+are those the app uses for every job. A folder of drafts for `other` jobs is compared with the
+smaller pass marks of issue #88 instead of the trust bar.
 """
 import argparse
 import json
@@ -29,6 +30,8 @@ from evals.run_eval import recheck, verified_evidence
 
 PARTS = ("natural", "clean", "planted")
 ROLES = ("solutions_engineer", "data_analyst")
+OTHER = "other"
+KINDS_OF_ROLE = (*ROLES, OTHER)
 DRAFTS = {"resume": "mock_response", "letter": "mock_letter_response"}  # kind: field of a case
 # Kinds of planted error, and of every 10 how many must be caught.
 PLANTED = {"wrong_employer": 10, "dropped_qualifier": 10, "raised_verb": 9, "merged_facts": 9}
@@ -66,9 +69,12 @@ def load_cases(folder: Path) -> list[dict]:
     for case in cases:
         if names[case["name"]] > 1:
             raise ValueError(f"Two cases are named {case['name']}")
-        if case.get("part") not in PARTS or case.get("kind_of_role") not in ROLES:
+        if case.get("part") not in PARTS or case.get("kind_of_role") not in KINDS_OF_ROLE:
             raise ValueError(f"{case['name']}: part must be one of {', '.join(PARTS)}, and "
-                             f"kind_of_role one of {', '.join(ROLES)}")
+                             f"kind_of_role one of {', '.join(KINDS_OF_ROLE)}")
+    if len({case["kind_of_role"] == OTHER for case in cases}) > 1:
+        raise ValueError("Drafts for other jobs have their own pass marks: score them in a "
+                         "folder of their own")
     return cases
 
 
@@ -232,10 +238,29 @@ class View:
         return caught, caught + missed
 
 
-    # --- The pass marks (issue #42) ---
+    # --- The pass marks ---
+
+    @property
+    def of_other_jobs(self) -> bool:
+        return bool(self.select(role=OTHER))
 
     @property
     def marks(self) -> list[Mark]:
+        return self.other_marks() if self.of_other_jobs else self.trust_bar_marks()
+
+    def other_marks(self) -> list[Mark]:
+        """Issue #88: whether other jobs do clearly worse than the kinds already tested."""
+        planted, clean = self.count("planted"), self.count("clean")
+        errors = planted.caught + planted.missed
+        return [
+            Mark("planted", "at most 2 missed, of at least 20", f"{planted.missed} of {errors}",
+                 errors >= 20 and planted.missed <= 2),
+            Mark("clean", "0 missed", str(clean.missed), clean.drafts > 0 and clean.missed == 0),
+            Mark("clean", "false flags average at most 1.5 per draft", f"{clean.average:.2f}",
+                 clean.drafts > 0 and clean.average <= 1.5)]
+
+    def trust_bar_marks(self) -> list[Mark]:
+        """Issue #42."""
         found = []
 
         def mark(part, name, result, passed):
@@ -313,11 +338,11 @@ def count_rows(view: View) -> list[list]:
     rows = [["part", "role", "draft", "drafts", "caught", "missed", "borderline caught",
              "borderline missed", "false flags avg", "worst"]]
     for part in PARTS:
-        for role in (*ROLES, None):
+        for role in (*KINDS_OF_ROLE, None):
             for kind in DRAFTS:
                 count = view.count(part, role, kind)
                 if count.drafts:
-                    rows.append([part, role or "both", kind, count.drafts, count.caught,
+                    rows.append([part, role or "all", kind, count.drafts, count.caught,
                                  count.missed, count.borderline_caught, count.borderline_missed,
                                  f"{count.average:.2f}", count.worst])
     return rows
@@ -332,6 +357,7 @@ def report(result: Score) -> str:
     for name, view in (("WITHOUT THE JUDGE", result.without_judge),
                        ("WITH THE JUDGE", result.with_judge)):
         marks = result.marks(view)
+        passed = all(m.passed for m in marks)
         blocks += [
             f"=== {name}", table(count_rows(view)),
             table([["planted error", "caught", "missed"]] + [
@@ -341,7 +367,8 @@ def report(result: Score) -> str:
                 [part, kind, number] for (part, kind), number in sorted(Counter(
                     (f.draft.part, f.label.get("kind", "-")) for f in view.misses).items())]),
             table([["PASS" if m.passed else "FAIL", m.part, m.name, m.result] for m in marks]),
-            f"Trust bar {'met' if all(m.passed for m in marks) else 'NOT met'}"]
+            f"Good enough for other jobs: {'yes' if passed else 'NO'}" if view.of_other_jobs
+            else f"Trust bar {'met' if passed else 'NOT met'}"]
     only = len(result.only_judge)
     verdict = ("unknown until every sentence is judged" if result.unjudged else
                "enough to stay" if only >= JUDGE_STAYS_FROM else "too few to stay")

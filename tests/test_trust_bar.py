@@ -182,6 +182,56 @@ def test_one_draft_over_a_limit_fails_that_mark(folder, change, failed):
     assert {name for (_, name), (_, passed) in found.items() if not passed} == failed
 
 
+# --- Jobs of kind "other" (issue #88) ---------------------------------------------------
+
+def other_set(folder, missed=2):
+    """Two pairs with 3 false flags each, and 20 planted errors."""
+    for i in range(2):
+        folder.case(f"c{i}", [UNSOURCED] * 2, letter=[UNSOURCED], part="clean", role="other")
+    folder.case("p", [UNSEEN] * missed + [UNSOURCED] * (20 - missed), part="planted", role="other")
+    kinds = ["wrong_employer", "dropped_qualifier", "raised_verb", "merged_facts"]
+    for i in range(20):
+        folder.label("p", f"R{i}", "calm" if i < missed else "Tableau", planted=True,
+                     kind=kinds[i % 4])
+
+
+def test_other_jobs_have_pass_marks_of_their_own(folder):
+    other_set(folder)
+    assert marks(folder.score().without_judge) == {
+        ("planted", "at most 2 missed, of at least 20"): ("2 of 20", True),
+        ("clean", "0 missed"): ("0", True),
+        ("clean", "false flags average at most 1.5 per draft"): ("1.50", True)}
+
+
+@pytest.mark.parametrize("missed, change, failed", [
+    (3, lambda f: None, "at most 2 missed, of at least 20"),
+    (2, lambda f: (f.case("x", [UNSEEN], part="clean", role="other"),
+                   f.label("x", "R0", "calm")), "0 missed"),
+    (2, lambda f: f.case("x", [UNSOURCED] * 2, part="clean", role="other"),
+     "false flags average at most 1.5 per draft"),
+])
+def test_other_jobs_over_one_limit_fail_that_mark(folder, missed, change, failed):
+    other_set(folder, missed)
+    change(folder)
+    found = marks(folder.score().without_judge)
+    assert [name for (_, name), (_, passed) in found.items() if not passed] == [failed]
+
+
+def test_other_jobs_are_not_scored_together_with_the_kinds_of_the_trust_bar(folder):
+    folder.case("a", [CLEAN], role="other")
+    folder.case("b", [CLEAN])
+    with pytest.raises(ValueError, match="folder of their own"):
+        folder.score()
+
+
+def test_the_report_on_other_jobs_does_not_speak_of_the_trust_bar(folder, capsys):
+    other_set(folder)
+    folder.score()
+    assert trust_bar.main(["score", str(folder.path)]) == 0
+    out = capsys.readouterr().out
+    assert "Trust bar" not in out and "Good enough for other jobs: yes" in out
+
+
 # --- The judge -------------------------------------------------------------------------
 
 @pytest.fixture

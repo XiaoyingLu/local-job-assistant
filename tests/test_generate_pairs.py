@@ -70,8 +70,8 @@ def candidate(tmp_path, monkeypatch):
 def run(tmp_path, candidate, ollama):
     folder = tmp_path / "unseen"
 
-    def run():
-        return generate_pairs.main([str(folder), "--database", str(candidate)])
+    def run(*options):
+        return generate_pairs.main([str(folder), "--database", str(candidate), *options])
     run.folder = folder
     return run
 
@@ -92,6 +92,17 @@ def test_each_posting_gives_a_pair_from_todays_prompts_and_one_from_the_new_ones
         assert first.startswith("I am applying for") == (case["part"] == "clean")
         assert "SQL queries" in case["resume"] and "Tableau" in case["job"]["description"]
         assert [item["project"] for item in case["evidence"]] == ["Returns screen"]
+
+
+def test_one_part_can_be_made_alone_for_jobs_of_another_kind(run, candidate, ollama, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "database_path", str(candidate))
+        TestClient(app).post("/jobs", json={"title": "Receptionist", "company": "Contoso",
+                                            "description": POSTING, "kind_of_role": "other"})
+    assert run("--part", "clean") == 0
+    cases = trust_bar.load_cases(run.folder)
+    assert sorted((c["kind_of_role"], c["part"]) for c in cases) == [
+        ("data_analyst", "clean"), ("other", "clean"), ("solutions_engineer", "clean")]
 
 
 def test_what_the_checks_find_is_neither_saved_nor_shown(run, capsys):

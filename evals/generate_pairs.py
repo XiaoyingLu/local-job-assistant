@@ -3,6 +3,8 @@ the app's first prompts and from the current ones, for scoring against the trust
 
     python -m evals.generate_pairs evals/cases/private/my_set --database robin.sqlite3
 
+"--part clean" makes only the drafts from the current prompts.
+
 The database holds one fictional candidate and the postings, saved with the app; never use
 your own. Each draft is saved at once: stop at any time and run it again to go on. It waits
 while another program uses Ollama. What the checks find is neither shown nor saved, so that
@@ -20,7 +22,7 @@ from backend.app.db import connect
 from backend.app.eval_capture import build_eval_case
 from backend.app.main import load_positions, load_profile, load_sources
 from evals.rule_sets import ORIGINAL, SENTENCE, RuleSet
-from evals.trust_bar import DRAFTS, ROLES, using_database, wait_for_others
+from evals.trust_bar import DRAFTS, KINDS_OF_ROLE, using_database, wait_for_others
 
 # Part of the trust bar's set: the prompts its drafts come from.
 PART_RULES = {"natural": ORIGINAL, "clean": SENTENCE}
@@ -93,7 +95,7 @@ def generate_case(path: Path, job: dict, part: str, report: Callable[[str], None
     return complete
 
 
-def generate_pairs(folder: Path, database: Path) -> bool:
+def generate_pairs(folder: Path, database: Path, parts: list[str]) -> bool:
     """Every pair for the candidate in a database. False if a draft failed."""
     if not database.is_file():
         raise ValueError(f"No database at {database}")
@@ -103,12 +105,12 @@ def generate_pairs(folder: Path, database: Path) -> bool:
     with using_database(database), waiting_for_others():
         with connect() as conn:
             jobs = [dict(row) for row in conn.execute("SELECT * FROM jobs ORDER BY id")]
-        jobs = [job for job in jobs if job["kind_of_role"] in ROLES]
+        jobs = [job for job in jobs if job["kind_of_role"] in KINDS_OF_ROLE]
         if not jobs:
-            raise ValueError(f"No jobs in {database} of kind {' or '.join(ROLES)}")
+            raise ValueError(f"No jobs in {database} of kind {' or '.join(KINDS_OF_ROLE)}")
         results = [generate_case(folder / f"{database.stem}-{job['id']}-{part}.json", job, part,
                                  lambda line: print(line, flush=True))
-                   for job in jobs for part in PART_RULES]
+                   for job in jobs for part in parts]
     print(f"{sum(results)} of {len(results)} pairs complete")
     return all(results)
 
@@ -118,9 +120,13 @@ def main(argv=None) -> int:
     parser.add_argument("folder", type=Path, help="where the cases go, in evals/cases/private/")
     parser.add_argument("--database", type=Path, required=True,
                         help="the fictional candidate's database")
+    parser.add_argument("--part", choices=PART_RULES,
+                        help="make only this part: natural is the first prompts, clean the "
+                             "current ones (default: both)")
     args = parser.parse_args(argv)
     try:
-        return 0 if generate_pairs(args.folder, args.database) else 1
+        return 0 if generate_pairs(
+            args.folder, args.database, [args.part] if args.part else list(PART_RULES)) else 1
     except (ValueError, OSError) as exc:
         print(exc, file=sys.stderr)
         return 1
