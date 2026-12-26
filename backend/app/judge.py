@@ -13,6 +13,7 @@ from backend.app.config import settings
 from backend.app.db import connect
 from backend.app.ollama_client import chat
 from backend.app.services import best_resume_line
+from backend.app.short_letters import EDUCATION_SECTION_RE
 from backend.app.source_facts import (
     SourceFact, line_for_heading, source_facts, stated_qualifiers, unsaid_labels,
 )
@@ -99,16 +100,21 @@ def line_text(line: str, labels: dict[str, str]) -> str:
 
 def closest_source(sentence: dict, facts: list[SourceFact], labels: dict[str, str],
                    evidence: list[dict]) -> str:
-    """The source fact of a checked summary or letter sentence, with its job, or "" when it
-    has none, or is study, volunteering or hobby work and the sentence does not say so: the
-    judge does not notice that when it reads only that source."""
+    """The source fact of a checked summary or letter sentence, or "" when it has none or the
+    sentence leaves out its label: the judge does not notice that when it reads only that
+    source. A resume line comes without its job, since a misread heading would back a wrong
+    employer."""
     source = sentence["source"]
     fact = source and next((f for f in facts if not f.is_header and f.as_dict() == source), None)
-    if not fact or fact.qualifiers - stated_qualifiers(sentence["text"]):
+    if not fact:
+        return ""
+    needed = fact.qualifiers or (
+        {"coursework"} if EDUCATION_SECTION_RE.search(fact.section) else set())
+    if needed - stated_qualifiers(sentence["text"]):
         return ""
     if fact.record_id is not None:
         return next(record_text(item) for item in evidence if item["id"] == fact.record_id)
-    return (f"Job: {fact.project}\n" if fact.project else "") + line_text(fact.text, labels)
+    return line_text(fact.text, labels)
 
 
 def sentences_to_judge(output: dict, resume_text: str, evidence: list[dict],
@@ -118,7 +124,7 @@ def sentences_to_judge(output: dict, resume_text: str, evidence: list[dict],
     has no sources to judge it by.
 
     Given all sources at once, the judge often flags a sentence that repeats one of them, so
-    its closest source alone is asked about too."""
+    after them its closest source alone is asked about too."""
     for bullet in output.get("suggested_bullets", []):
         source = bullet_source(bullet, resume_text, evidence) or everything
         yield from ((sentence, [source]) for sentence in bullet["sentences"])
@@ -167,22 +173,25 @@ def add_statuses(output: dict, resume_text: str, evidence: list[dict], ask: bool
 
 
 def ask_model(waiting: list[tuple[dict, list[str]]], num_ctx: int) -> None:
-    def answer(text, source):
-        with asking:
-            probability = stored_answer(text, source)
-            if probability is None:
-                probability = yes_probability(text, source, num_ctx)
-                if probability is not None:
-                    store_answer(text, source, probability)
-        return probability
-
     for sentence, _ in waiting:
         sentence["judge"] = NOT_CHECKED
     for sentence, sources in waiting:
         try:
-            sentence["judge"] = judge_sentence(sentence["text"], sources, answer) or NOT_CHECKED
+            sentence["judge"] = judge_sentence(
+                sentence["text"], sources, lambda *asked: answer(*asked, num_ctx)) or NOT_CHECKED
         except RuntimeError:
             return  # Ollama or the model is unavailable, so the rest would fail too
+
+
+def answer(text: str, source: str, num_ctx: int) -> float | None:
+    """The stored answer, or else the model's, which is then stored."""
+    with asking:
+        probability = stored_answer(text, source)
+        if probability is None:
+            probability = yes_probability(text, source, num_ctx)
+            if probability is not None:
+                store_answer(text, source, probability)
+    return probability
 
 
 def context_size(source: str) -> int:

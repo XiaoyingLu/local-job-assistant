@@ -306,8 +306,9 @@ def test_a_summary_or_letter_sentence_is_flagged_only_if_its_closest_source_does
     assert statuses(judged(api, api.resume_draft(summary=ALSO_CLEAN))) == {ALSO_CLEAN: status}
     everything, line = documents(granite, CLEAN)
     assert RESUME in everything and RECORD["content"] in everything
-    assert line == ("Job: Software Engineer, Fabrikam (2021 - Present)\nResume line: Wrote SQL "
-                    "queries to check inventory records after each nightly import.")
+    # Without its job: a misread heading would back a wrong employer.
+    assert line == ("Resume line: Wrote SQL queries to check inventory records after each "
+                    "nightly import.")
 
 
 # The judge does not notice that a label is missing when it reads only the labelled source.
@@ -318,6 +319,15 @@ def test_a_sentence_without_its_label_gets_no_second_look(api, granite, text, st
     granite.yes = {text: flagged_by_all()}
     assert statuses(judged(api, api.letter(text))) == {text: status}
     assert len(documents(granite, text)) == (1 if status == "flagged" else 2)
+
+
+def test_study_under_a_degree_gets_no_second_look(api, granite):
+    resume = f"{RESUME}\nEDUCATION\nBSc Computer Science, Fabrikam College\n2015 - 2018\n" \
+             "- Built a compiler for a small teaching language in Haskell with parser tests."
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    text = "I built a compiler for a small teaching language in Haskell."
+    granite.yes = {text: flagged_by_all()}
+    assert statuses(judged(api, api.letter(text))) == {text: "flagged"}
 
 
 # --- A bullet whose original_context is a heading ---------------------------------------

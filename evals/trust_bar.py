@@ -442,13 +442,9 @@ def judge_drafts(folder: Path) -> None:
                         waiting[sentence["text"], tuple(sources)] = True
 
         def answer(text, source):
-            probability = judge.stored_answer(text, source)
-            if probability is None:
+            if judge.stored_answer(text, source) is None:
                 wait_for_others()
-                probability = judge.yes_probability(text, source, num_ctx)
-                if probability is not None:
-                    judge.store_answer(text, source, probability)
-            return probability
+            return judge.answer(text, source, num_ctx)
 
         print(f"{len(waiting)} sentences to judge", flush=True)
         for number, (text, sources) in enumerate(waiting, 1):
