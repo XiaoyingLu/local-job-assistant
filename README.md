@@ -410,6 +410,7 @@ Software engineer and other jobs kept the app's first prompts and checks until a
 - The unchanged drafts repeat their sources almost word for word, and no unsupported claim or borderline rewording was found in them. So they say nothing about misses.
 - The planted errors are 5 each of wrong employer, dropped qualifier, raised verb and merged facts. Without the judge, one raised verb is missed.
 - 20 of the 23 false flags come only from the judge. The causes are in issues of their own, linked from [#88](https://github.com/XiaoyingLu/local-job-assistant/issues/88).
+- Since then, a bullet for which the model names a job heading as its origin is judged against the line it rewrites ([#89](https://github.com/XiaoyingLu/local-job-assistant/issues/89)). On these same drafts that removes 6 false flags (1.42 per draft with the judge) and misses no more errors. The drafts were known when the fix was made, so this is no new test result, and the table keeps the first count.
 - The labels were made by Claude, by rules written before the drafts were read, and frozen before any check ran. None was uncertain, so the user reviewed none. The session that labelled had not read the check code or word lists, but it had read the posted results of earlier rounds, and it wrote the candidates and the planted errors too. A wish or an opinion about fit gets no label, but the experience or ability it names is a claim.
 
 ### Choosing the tailor model

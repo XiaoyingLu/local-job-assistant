@@ -13,7 +13,7 @@ from backend.app.config import settings
 from backend.app.db import connect
 from backend.app.ollama_client import chat
 from backend.app.services import best_resume_line
-from backend.app.source_facts import unsaid_labels
+from backend.app.source_facts import line_for_heading, source_facts, unsaid_labels
 
 CHECKING = "checking"
 FLAGGED = "flagged"
@@ -69,11 +69,23 @@ def all_sources(resume_text: str, evidence: list[dict]) -> str:
         ["EVIDENCE RECORDS\n" + "\n".join(records)] if records else []))
 
 
+def bullet_line(bullet: dict, resume_text: str) -> str | None:
+    """The resume line a bullet rewrites: the one the draft names as its origin, or the closest
+    when it names none, or a heading, which does not say what the work was."""
+    text = bullet["proposed_bullet"]
+    named = best_resume_line(str(bullet.get("original_context") or ""), resume_text)
+    if named:
+        facts = source_facts(resume_text, [])
+        if any(fact.text == named and not fact.is_header for fact in facts):
+            return named
+        if line := line_for_heading(text, named, facts):
+            return line
+    return best_resume_line(text, resume_text)
+
+
 def bullet_source(bullet: dict, resume_text: str, evidence: list[dict]) -> str:
     """The resume line and cited records of a bullet, or "" when it has neither."""
-    text = bullet["proposed_bullet"]
-    line = (best_resume_line(str(bullet.get("original_context") or ""), resume_text)
-            or best_resume_line(text, resume_text))
+    line = bullet_line(bullet, resume_text)
     cited = [record_text(item) for item in evidence if item["id"] in bullet["evidence_ids"]]
     # The judge does not see the heading above the line.
     label = unsaid_labels(resume_text).get(line)

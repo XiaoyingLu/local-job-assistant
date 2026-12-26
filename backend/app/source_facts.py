@@ -315,6 +315,19 @@ def closest_fact(text: str, facts: list[SourceFact], cited_ids: list[int]) -> So
     return best
 
 
+def line_for_heading(text: str, heading: str, facts: list[SourceFact]) -> str | None:
+    """The resume line that a text rewrites when only a heading is named as its origin, or None
+    when no line shares enough specific words. Ties go to a line that is surely work, then to one
+    under that heading. Other header lines count too, since one may be work without a bullet mark
+    or a degree; a job's dated heading does not, as a text may repeat its title and employer."""
+    wanted = specific_keys(text)
+    ranked = [((len(wanted & specific_keys(fact.text)), not fact.is_header, heading in fact.project),
+               fact.text) for fact in facts
+              if not (fact.is_header and (fact.title or fact.employer) and YEAR_RE.search(fact.text))]
+    (shared, *_), line = max(ranked, key=lambda entry: entry[0], default=((0,), None))
+    return line if shared >= LIKELY_MATCH else None
+
+
 def clear_matches(text: str, facts: list[SourceFact]) -> list[SourceFact]:
     """The facts sharing the most specific words and numbers with a sentence: several on
     a tie, none when even they share too few to tell."""
