@@ -665,7 +665,7 @@ with experience_tab:
 
     st.markdown("#### Confirmed wording")
     st.caption(
-        "Solutions engineer and data analyst jobs: words you confirmed for one source. "
+        "Words you confirmed for one source. "
         "Each is accepted whenever a draft rewrites that source, until its text changes."
     )
     try:

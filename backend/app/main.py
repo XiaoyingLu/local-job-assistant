@@ -596,7 +596,7 @@ def load_confirmations() -> Confirmations:
     return Confirmations(
         words=tuple(WordConfirmation(row["term_key"], confirmed_source(row)) for row in rows),
         sentences=tuple(sentence_confirmation(row) for row in sentences),
-        everywhere=load_accepted_keys(),
+        everywhere=words_confirmed_everywhere(),
         records=load_verified_records())
 
 def sentence_confirmation(row) -> SentenceConfirmation:
@@ -752,7 +752,7 @@ def delete_sentence_confirmation(confirmation_id: int):
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Confirmation not found")
 
-def load_accepted_keys() -> frozenset[str]:
+def words_confirmed_everywhere() -> frozenset[str]:
     with connect() as conn:
         return frozenset(row["term_key"] for row in conn.execute("SELECT term_key FROM accepted_terms"))
 

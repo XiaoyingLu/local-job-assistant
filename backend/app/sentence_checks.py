@@ -212,6 +212,12 @@ def wrong_employer(sentence: str, matches: list[SourceFact], named: set[str]) ->
              "source_employer": matches[0].employer}]
 
 
+# Where a letter paragraph turns to paid work without naming an employer.
+PAID_RE = re.compile(
+    r"\b(?:at work|professionally|paid|paying|employed|clients?|(?:my|day|full-time) job)\b",
+    re.IGNORECASE)
+
+
 class Sources:
     """The sources and posting that the sentences of one draft are checked against."""
 
@@ -291,6 +297,11 @@ class Sources:
                 "flags": [f for f in flags.values() if f not in cleared] + rules,
                 "confirmed_words": [f["word"] for f in cleared]}
 
+    def turns_to_paid_work(self, sentence: str, claim: str) -> bool:
+        matches = clear_matches(claim, self.facts)
+        return bool(PAID_RE.search(sentence)) or (
+            bool(matches) and not any(fact.qualifiers for fact in matches))
+
     def labelled_in(self, sentence: str, claim: str) -> list[SourceFact]:
         """The facts that a sentence calls study, volunteering or a hobby: those it restates,
         and those of a project it names."""
@@ -314,8 +325,8 @@ class Sources:
                 mentioned, placed = employers_named(sentence, self.facts)
                 current = placed or current
                 named = current | mentioned
-                if placed:  # so does a label
-                    labelled = []
+                if placed or self.turns_to_paid_work(sentence, claim_of(sentence)):
+                    labelled = []  # a label holds until then too
             checked = self.check_sentence(sentence, claim_of(sentence), cited_ids, named,
                                           labelled, **options)
             if check_employers:

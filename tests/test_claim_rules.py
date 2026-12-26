@@ -216,6 +216,8 @@ def test_finishing_work_that_the_source_finishes_in_passing_is_not_flagged(shop)
         shop, "Ran two stock counts with handheld scanners and eliminated shelf gaps.")
     assert "eliminated" in bullet_flags(
         shop, "Eliminated broken scanners in the repair sheet of the supplier.")
+    # The source finishes something else.
+    assert "eliminated" in bullet_flags(shop, "Eliminated two stock counts with handheld scanners.")
 
 
 def test_years_end_where_a_new_statement_starts(shop):
@@ -223,6 +225,11 @@ def test_years_end_where_a_new_statement_starts(shop):
                               "now focused on indoor plants.") == {}
     assert "6 years" in letter_flags(
         shop, "I have 6 years of experience in garden centre retail and indoor plants.")
+
+
+def test_years_go_on_where_the_new_statement_applies_them_too(shop):
+    assert "6 years" in letter_flags(shop, "I have 6 years of experience in garden centre retail, "
+                                           "and I have the same in indoor plants.")
 
 
 def test_every_thing_that_a_result_is_claimed_for_needs_a_source(shop):

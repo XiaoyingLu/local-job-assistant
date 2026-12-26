@@ -67,9 +67,11 @@ def stated_qualifiers(text: str) -> frozenset[str]:
 
 def unsaid_labels(resume_text: str) -> dict[str, str]:
     """The label of each resume line that is study, volunteering or hobby work by its heading
-    or job lines, but does not say so itself."""
-    return {fact.text: fact.label for fact in source_facts(resume_text, [])
-            if not fact.is_header and fact.qualifiers - stated_qualifiers(fact.text)}
+    or job lines, but does not say so itself. A line that also stands under a job has none."""
+    facts = [fact for fact in source_facts(resume_text, []) if not fact.is_header]
+    paid = {fact.text for fact in facts if not fact.qualifiers}
+    return {fact.text: fact.label for fact in facts
+            if fact.text not in paid and fact.qualifiers - stated_qualifiers(fact.text)}
 
 
 def record_qualifiers(item: dict) -> frozenset[str]:

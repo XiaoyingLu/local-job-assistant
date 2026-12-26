@@ -558,8 +558,7 @@ def show_cited(item, evidence_index):
 
 
 def job_headline():
-    """The held title and approved headline of the draft's job, or None if there is no answer,
-    e.g. because the job's kind of role was changed since."""
+    """The held title and approved headline of the draft's job, or None if there is no answer."""
     try:
         response = requests.get(
             f"{API}/jobs/{st.session_state['draft_job_id']}/headline", timeout=20)

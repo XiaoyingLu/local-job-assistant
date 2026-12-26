@@ -92,7 +92,7 @@ WORDING_RULES = """\
    knows or is able to do, unless a source fact describes that same activity."""
 
 # TAILOR_RULES plus rules against general claims, which held most of the unsupported
-# claims in drafts for solutions engineer and data analyst jobs.
+# claims in drafts from TAILOR_RULES alone.
 RESTATE_RULES = TAILOR_RULES + "\n" + WORDING_RULES + """
 10. The summary has two or three short sentences. The first gives the held job title and
    the years of experience exactly as the source states them. Each other sentence

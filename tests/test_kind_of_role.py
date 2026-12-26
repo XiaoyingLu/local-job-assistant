@@ -119,7 +119,7 @@ def test_drafting_without_a_kind_asks_for_one_and_does_not_guess(client, prompts
 
 def test_every_kind_gets_the_same_letter(letters):  # noqa: F811
     first, *others = [
-        {k: v for k, v in letters.write(ticked(letters.suggest(job_id)), job_id).json().items()}
+        letters.write(ticked(letters.suggest(job_id)), job_id).json()
         for job_id in map(letters.job, KINDS)]
     assert first["paragraphs"][1]["sentences"] and others == [first] * 3
 

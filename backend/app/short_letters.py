@@ -1,4 +1,4 @@
-"""Short letters from facts the user chose, for solutions engineer and data analyst jobs.
+"""Short letters from facts the user chose.
 
 The model first suggests source facts (suggest_facts). The user adjusts the choice, and the
 model writes the middle paragraphs from the kept facts alone (write_cover_letter). The app

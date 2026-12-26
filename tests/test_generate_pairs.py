@@ -122,7 +122,7 @@ def test_a_stopped_run_goes_on_with_the_drafts_left(run, ollama):
         case["mock_response"] and case["mock_letter_response"] for case in after.values())
     for name, case in before.items():
         assert case.items() <= after[name].items()
-    # Two requests for a pair from today's prompts, three for one from the new prompts, which
+    # Two requests for a pair from the first prompts, three for one from the current ones, which
     # choose facts first. Only the stopped request was sent twice.
     assert len(ollama.prompts) == 2 * (2 + 3) + 1
     run()

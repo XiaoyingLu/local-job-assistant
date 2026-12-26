@@ -1,8 +1,8 @@
 """Confirming a borderline rewording for one source fact, through the HTTP API with Ollama faked."""
 import pytest
-from backend.app.db import connect
-from backend.app.matching import canonical
-from tests.test_sentence_flags import RECORD, RESUME, SENTENCE_KINDS, Api, api, flags  # noqa: F401
+from tests.test_sentence_flags import (  # noqa: F401
+    RECORD, RESUME, SENTENCE_KINDS, Api, api, confirmed_before, flags,
+)
 
 ANALYZED = "Analyzed inventory records with SQL queries."
 OTHER_FACT = "Analyzed printer tickets from 30 branch offices."
@@ -96,14 +96,6 @@ def test_a_changed_source_is_mentioned_when_the_word_can_no_longer_be_confirmed(
 
 
 # --- Words confirmed for every source ---------------------------------------------------
-
-def confirmed_before(*words):
-    """Words confirmed for all work, as an earlier version of the app saved them."""
-    with connect() as conn:
-        conn.executemany("INSERT INTO accepted_terms (term_key, kind, word, note) "
-                         "VALUES (?, ?, ?, '')",
-                         [(canonical(word), kind, word) for word, kind in words])
-
 
 def test_earlier_confirmed_words_are_listed_and_removed_but_not_added(api):
     confirmed_before(("designed", "unsupported_job_terms"))

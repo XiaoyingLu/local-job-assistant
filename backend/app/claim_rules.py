@@ -1,5 +1,4 @@
-"""Rules for unsupported claims made of words that the sources do use, for solutions engineer
-and data analyst jobs. The word checks in services.py cannot see these. Each rule returns the
+"""Rules for unsupported claims made of words that the sources do use. The word checks in services.py cannot see these. Each rule returns the
 words to flag; sentence_checks.py makes the flags."""
 import re
 from typing import NamedTuple
@@ -52,13 +51,13 @@ def change_verbs(text: str) -> dict[str, str]:
     return {key: word for key, word in found.items() if key in CHANGES}
 
 
-def changed_things(text: str) -> dict[str, list[set[str]]]:
-    """What each verb of change in a text is about: the specific words of each thing named
+def changed_things(text: str, verbs: frozenset[str] = CHANGES) -> dict[str, list[set[str]]]:
+    """What each of these verbs in a text is about, by the verb's key: the specific words of each thing named
     between it and the next comma, "by" or other verb, as in "improving speed and uptime"."""
     things: dict[str, list[set[str]]] = {}
     for found in CHANGE_RE.finditer(text):
         key = action_key(found.group())
-        if key in CHANGES:
+        if key in verbs:
             named = re.split(r"[,;.](?!\d)|\bby\b|\band (?=[a-z]+(?:ed|ing)\b)", text[found.end():])[0]
             things.setdefault(key, []).extend(
                 specific_keys(thing) - {key} for thing in re.split(r"\band\b", named))
@@ -158,14 +157,18 @@ def raised_verbs(sentence: str, sources: list[str]) -> list[str]:
     if not sources:
         return []
     own, others = set(), set()
+    about = changed_things(sentence, FINISHES)
     for source in sources:
         others |= {action_key(verb) for verb in OTHERS_RE.findall(source)}
         own |= source_actions(OTHERS_RE.sub(" ", source))
         first = re.match(r"\W*([A-Za-z]+)", source)  # "Fix broken scanners"
         if first:
             own.add(action_key(first.group(1)))
-        # "..., eliminating resource contention"
-        own |= {action_key(m.group(1)) for m in re.finditer(r", ([a-z]+ing)\b", source)} & FINISHES
+        # "..., eliminating resource contention" supports that alone, not "eliminated the queue".
+        for passing in re.finditer(r", (?=[a-z]+ing\b)", source):
+            for key, things in changed_things(source[passing.end():], FINISHES).items():
+                if all(thing & known for thing in about.get(key, []) for known in things):
+                    own.add(key)
     found = []
     for verb in action_verbs(OTHERS_RE.sub(" ", sentence)):
         key = action_key(verb)
@@ -182,7 +185,7 @@ NUMBER_WORDS = {word: str(i) for i, word in enumerate(
 YEARS_RE = re.compile(rf"\b(\d+|{'|'.join(NUMBER_WORDS)})\+? years?\b", re.IGNORECASE)
 # Where a sentence turns from the work of those years to something else.
 YEARS_END_RE = re.compile(
-    r"[;.](?=\s|$)|, and I\b|,? \b(?:after|following|before|since|previously|formerly|where|who|having)\b|"
+    r"[;.](?=\s|$)|, and I\b(?! (?:also )?have\b)|,? \b(?:after|following|before|since|previously|formerly|where|who|having)\b|"
     r", (?:with|skilled|proficient|adept|known|including|[a-z]+ed (?:by|with))\b", re.IGNORECASE)
 YEARS_FILLER = frozenset(canonical(w) for w in (
     "experience experienced background professional hands-on career total combined overall "

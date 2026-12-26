@@ -1,4 +1,4 @@
-"""Letters for solutions engineer and data analyst jobs are written from facts the user
+"""Letters are written from facts the user
 chose, through the HTTP API with only Ollama faked."""
 import io
 import json

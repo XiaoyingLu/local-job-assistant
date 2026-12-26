@@ -3,7 +3,10 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 from backend.app import config, services
+from backend.app.db import connect
 from backend.app.main import app
+from backend.app.matching import canonical
+from backend.app.source_facts import unsaid_labels
 
 SENTENCE_KINDS = ["solutions_engineer", "data_analyst", "software_engineer", "other"]
 RESUME = """Robin Vale
@@ -67,6 +70,14 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(config.settings, "ollama_embed_model", "")
     with TestClient(app) as client:
         yield Api(client, monkeypatch)
+
+
+def confirmed_before(*words):
+    """Words confirmed for all work, as an earlier version of the app saved them."""
+    with connect() as conn:
+        conn.executemany("INSERT INTO accepted_terms (term_key, kind, word, note) "
+                         "VALUES (?, ?, ?, '')",
+                         [(canonical(word), kind, word) for word, kind in words])
 
 
 def flags(sentence):
@@ -403,6 +414,23 @@ def test_a_label_holds_for_the_same_project_in_a_letter_paragraph(api):
                            f"offices. {READINGS}") == [[False, False, True]]
 
 
+@pytest.mark.parametrize("paid", [
+    "Professionally, I maintained billing exports. {}", "At work, {}", "For paying clients, {}",
+    "I was employed to do more: {}", "I wrote SQL queries to check inventory records after each import. {}"])
+def test_a_label_ends_where_the_paragraph_turns_to_paid_work(api, paid):
+    api.client.post("/resume/upload", files={"file": ("r.txt", SIDE_PROJECTS.encode(), "text/plain")})
+    assert dropped_in(api, f"As a side project, {THERMOSTAT} {paid.format(READINGS)}")[0][-1]
+    # A sentence about nothing in particular does not end it.
+    assert dropped_in(api, f"As a side project, {THERMOSTAT} It was fun. {READINGS}") == [[False] * 3]
+
+
+def test_a_line_that_also_stands_under_a_job_gets_no_label(api):
+    line = "- Programmed a greenhouse thermostat in Rust with a humidity sensor."
+    assert len(unsaid_labels(SIDE_PROJECTS)) == 3
+    both = SIDE_PROJECTS.replace("- Answered printer", f"{line}\n- Answered printer")
+    assert line[2:] not in unsaid_labels(both) and len(unsaid_labels(both)) == 2
+
+
 def test_a_label_does_not_hold_between_bullets_of_an_unnamed_list(api):
     resume = RESUME + """
 COURSEWORK
@@ -483,8 +511,7 @@ def test_the_employer_rule_is_for_letters_only(api):
 
 def test_confirmed_words_do_not_clear_the_rules(api):
     api.client.post("/experience", json=COURSEWORK)
-    for word in ("coursework", "Litware"):
-        api.client.post("/accepted-terms", json={"words": [word], "kind": "unsupported_job_terms"})
+    confirmed_before(("coursework", "unsupported_job_terms"), ("Litware", "unsupported_job_terms"))
     letter = api.letter("I counted bike trips per station in PySpark.",
                         "At Litware, I wrote SQL queries to check inventory records.")
     assert [f["kind"] for p in letter["paragraphs"] for f in rule_flags(p["sentences"][0])] == [
