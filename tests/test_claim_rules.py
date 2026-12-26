@@ -198,15 +198,6 @@ def test_a_plain_rewording_of_telling_or_asking_is_not_flagged(shop, text):
                                description=description))
 
 
-@pytest.mark.parametrize("kind", ["software_engineer", "other"])
-def test_other_jobs_do_not_get_these_rules(shop, kind):
-    draft = shop.resume_draft(
-        "Fixed broken scanners and sent them to the supplier.",
-        "Gave a talk about pond plants to local teachers, which increased school visits.",
-        kind=kind, description=POSTING)
-    assert not any(b["validation"]["needs_review"] for b in draft["suggested_bullets"])
-
-
 # --- The same result or years in other words ------------------------------------------------
 
 def test_a_result_that_a_source_states_about_the_same_thing_is_not_flagged(shop):

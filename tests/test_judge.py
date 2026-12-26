@@ -263,12 +263,11 @@ def test_the_judge_leaves_the_word_flags_as_they_are(api, granite, probability):
     assert after["summary_sentences"][0]["flags"] == draft["summary_sentences"][0]["flags"] != []
 
 
-@pytest.mark.parametrize("kind", ["software_engineer", "other"])
-def test_other_kinds_of_role_are_not_judged(api, granite, kind):
+@pytest.mark.parametrize("kind", SENTENCE_KINDS)
+def test_every_kind_of_role_is_judged(api, granite, kind):
     draft = api.resume_draft(CLEAN, kind=kind)
-    assert "judge" not in str(draft)
-    response = api.client.post(f"/jobs/{api.job(kind)}/judge", json={"draft": draft})
-    assert response.status_code == 400 and granite.requests == []
+    judged(api, draft, api.job(kind))
+    assert CLEAN in granite.asked
 
 
 def test_a_judge_request_needs_one_draft_or_letter(api, granite):

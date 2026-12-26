@@ -139,12 +139,6 @@ def test_a_sentence_or_source_that_changed_since_is_refused(api, granite):
     assert ask(api, draft, CLEAN).status_code == 409
 
 
-def test_sentences_are_not_confirmed_for_software_engineering_jobs(api, granite):
-    granite.yes = {CLEAN: 0.9}
-    draft = judged(api, api.resume_draft(CLEAN))
-    assert ask(api, draft, CLEAN, job_id=api.job("software_engineer")).status_code == 400
-
-
 # --- The list ----------------------------------------------------------------------------------
 
 def test_confirmed_sentences_are_listed_and_removed(api, granite):

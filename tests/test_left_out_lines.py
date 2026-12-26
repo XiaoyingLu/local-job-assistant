@@ -99,10 +99,6 @@ def test_the_list_follows_an_edit(api):
     assert left_out(edited) == [QUERIES, DOCKER, INVOICES]
 
 
-def test_software_engineering_drafts_have_no_such_list(api):
-    assert "left_out" not in api.resume_draft(QUERIES, kind="software_engineer")
-
-
 # --- Adding one ------------------------------------------------------------------------------
 
 def test_an_added_line_becomes_a_checked_bullet_under_its_own_employer(api):
@@ -188,12 +184,6 @@ def test_a_line_that_changed_or_is_already_used_is_refused(api):
     add_line(api, draft, {**line, "text": "Answered phones."}, status=409)
     added = add_line(api, draft, line)["draft"]
     add_line(api, added, line, status=409)
-
-
-def test_software_engineering_drafts_take_no_lines(api):
-    line = api.resume_draft(QUERIES)["left_out"][0]
-    draft = api.resume_draft(QUERIES, kind="software_engineer")
-    add_line(api, draft, line, status=400, kind="software_engineer")
 
 
 def test_the_export_lists_every_position_whatever_was_left_out(api):

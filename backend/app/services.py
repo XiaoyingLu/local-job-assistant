@@ -102,7 +102,6 @@ RESTATE_RULES = TAILOR_RULES + "\n" + WORDING_RULES + """
    "background in ..." or "ability to ...". Do not mention the target job."""
 
 def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
-                  accepted: dict[str, set[str]] | None = None,
                   rules: str = TAILOR_RULES) -> dict:
     """Generate a tailored draft from the resume and verified evidence records.
 
@@ -151,7 +150,7 @@ EXPERIENCE EVIDENCE:
             raise ValueError("suggested_bullets must be an array")
     except (json.JSONDecodeError, ValueError, TypeError) as exc:
         raise RuntimeError(f"Invalid tailoring JSON: {raw}") from exc
-    return validate_draft(data, job_description, resume_text, evidence, accepted)
+    return validate_draft(data, job_description, resume_text, evidence)
 
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 
@@ -553,34 +552,8 @@ def check_claim(text: str, cited_ids: list[int], job_description: str, resume_te
     result["needs_review"] = any(result.values())
     return result
 
-# Flags the user may confirm as accurate. Unsupported numbers and invalid evidence
-# ids are not acceptable: they need a fix in the sources or the bullet.
-ACCEPTABLE_KINDS = ("unsupported_job_terms", "mixed_source_terms", "unsupported_outcomes",
-                    "unsupported_actions")
-FLAG_KINDS = ("invalid_evidence_ids", "unsupported_numbers") + ACCEPTABLE_KINDS
-
-def apply_accepted(validation: dict, accepted: dict[str, set[str]] | None) -> dict:
-    """Move flagged words the user has confirmed into accepted_terms and recompute
-    needs_review. accepted maps a flag kind to canonical keys of confirmed words."""
-    validation["accepted_terms"] = []
-    for kind in ACCEPTABLE_KINDS:
-        keys = (accepted or {}).get(kind, set())
-        kept = []
-        for word in validation.get(kind, []):
-            if canonical(str(word)) in keys:
-                validation["accepted_terms"].append(str(word))
-            else:
-                kept.append(word)
-        validation[kind] = kept
-    validation["accepted_terms"] = sorted(set(validation["accepted_terms"]))
-    # Keep only the outcome clauses that still contain an unconfirmed word.
-    remaining = {w.lower() for w in validation.get("unsupported_outcomes", [])}
-    validation["outcome_clauses"] = [
-        clause for clause in validation.get("outcome_clauses", [])
-        if remaining & {w.lower() for w in terms(clause)}
-    ]
-    validation["needs_review"] = any(validation.get(kind) for kind in FLAG_KINDS)
-    return validation
+FLAG_KINDS = ("invalid_evidence_ids", "unsupported_numbers", "unsupported_job_terms",
+              "mixed_source_terms", "unsupported_outcomes", "unsupported_actions")
 
 def evidence_index(evidence: list[dict]) -> dict[str, str]:
     """Short labels for the supplied records, keyed by id, for display and recheck."""
@@ -592,35 +565,33 @@ def evidence_index(evidence: list[dict]) -> dict[str, str]:
     }
 
 def validate_draft(draft: dict, job_description: str, resume_text: str,
-                   evidence: list[dict], accepted: dict[str, set[str]] | None = None) -> dict:
-    """Normalize evidence references and attach validation results to the draft.
-
-    accepted holds words the user confirmed as accurate (see apply_accepted).
-    """
+                   evidence: list[dict]) -> dict:
+    """Normalize evidence references and attach the word checks' results to the draft.
+    sentence_checks.validate_draft replaces those by results for each sentence."""
     evidence_by_id = {item["id"]: item for item in evidence}
     bullets = []
     for item in draft.get("suggested_bullets", []):
         if not isinstance(item, dict):
             item = {"proposed_bullet": str(item)}
-        # Left by the sentence checks if the job's kind of role was changed since.
+        # Left by an earlier check.
         item.pop("sentences", None)
         item["proposed_bullet"], inline_ids = split_inline_citations(
             str(item.get("proposed_bullet", "")))
         item["evidence_ids"] = parse_evidence_ids(
             parse_evidence_ids(item.get("evidence_ids")) + inline_ids)
-        item["validation"] = apply_accepted(check_claim(
+        item["validation"] = check_claim(
             item["proposed_bullet"], item["evidence_ids"],
             job_description, resume_text, evidence_by_id
-        ), accepted)
+        )
         bullets.append(item)
     draft["suggested_bullets"] = bullets
     draft.pop("summary_sentences", None)
     # The summary may draw on any supplied record, so check it against all of them.
     draft["summary"] = split_inline_citations(str(draft.get("summary", "")))[0]
-    draft["summary_validation"] = apply_accepted(check_claim(
+    draft["summary_validation"] = check_claim(
         str(draft.get("summary", "")), sorted(evidence_by_id), job_description, resume_text,
         evidence_by_id, check_mixing=False
-    ), accepted)
+    )
     draft["evidence_index"] = evidence_index(evidence)
     draft["validation_summary"] = {
         "bullets": len(bullets),
@@ -718,37 +689,6 @@ def without_employer_phrases(text: str, company: str = "") -> str:
                       " ", text, flags=re.IGNORECASE)
     return text
 
-LETTER_RULES = """\
-1. Keep the strength of each source verb. If the source says contributed to, helped,
-   supported, participated in, assisted or reviewed, keep that meaning. Write led,
-   owned, managed, mentored, designed, architected, spearheaded or directed only if the
-   source uses that word for the same work. Reviewing code is not mentoring.
-2. Use only numbers that appear in the source, unchanged. Do not add percentages,
-   counts, team sizes, durations or years of experience that the source does not state.
-3. Describe each achievement as it happened in its own job or record; do not merge
-   facts from different work into one achievement.
-4. Do not claim a job requirement the source does not show, even as familiarity or
-   eagerness to use it. List it in gaps instead.
-5. Rewording is fine (choose the job's terms where they mean the same thing), but it
-   must not add skills, tools, scope or seniority.
-6. Do not add outcomes, benefits or abilities the source does not state, such as
-   "ensuring reliability", "improving efficiency" or "demonstrating my ability to ...".
-   State what was done and the result the source gives, and stop there."""
-
-# The length the letter prompt asks for, in words, and the length below which a
-# letter is expanded once from source facts it does not use yet.
-LETTER_MIN_WORDS, LETTER_MAX_WORDS = 250, 350
-LETTER_EXPAND_BELOW = 200
-
-def letter_sources(evidence: list[dict]) -> tuple[str, str]:
-    """The evidence block and the evidence-id rule for a letter prompt."""
-    if evidence:
-        valid_ids = ", ".join(str(item["id"]) for item in evidence)
-        return ("\n".join(format_evidence(item) for item in evidence),
-                f"The only valid evidence ids are: {valid_ids}. Never cite any other id.")
-    return ("(No separate evidence records)",
-            "There are no evidence records, so evidence_ids must always be [].")
-
 def parse_letter(raw: str) -> dict:
     try:
         data = json.loads(raw)
@@ -761,138 +701,10 @@ def parse_letter(raw: str) -> dict:
             paragraph.pop("part", None)  # only the app says which paragraphs are not the model's
     return {"paragraphs": data["paragraphs"], "gaps": data.get("gaps") or []}
 
-def write_cover_letter(job_description: str, job_title: str, company: str,
-                       resume_text: str, evidence: list[dict],
-                       accepted: dict[str, set[str]] | None = None,
-                       expand: bool | None = None) -> dict:
-    """Draft a cover letter body from the resume and verified evidence records.
-
-    Returns paragraphs (each with evidence_ids and a validation) and gaps. The
-    greeting, closing and contact details are added at export. Models often write
-    much less than asked; a letter under LETTER_EXPAND_BELOW words is expanded once
-    from unused source facts (see expand_cover_letter) unless expand is False
-    (default: settings.letter_expand).
-    """
-    evidence_block, id_rule = letter_sources(evidence)
-    target = " at ".join(part for part in (job_title.strip(), company.strip()) if part)
-    prompt = f"""
-Write the body of a cover letter for the role{f" of {target}" if target else ""}.
-Use only facts explicitly present in the source resume or evidence. Say what the
-company does only as the job description states it; do not invent reasons, products
-or values. Each evidence record starts with an id such as [E12]. {id_rule}
-
-Write 3 or 4 short paragraphs, {LETTER_MIN_WORDS} to {LETTER_MAX_WORDS} words in total, in the first person:
-an opening that names the role, one or two paragraphs that connect specific source
-facts to the job's main requirements, and a short closing. No greeting, sign-off,
-name or contact details: they are added later.
-
-Rules for every paragraph:
-{LETTER_RULES}
-
-Return JSON with:
-- paragraphs: array of objects with text and evidence_ids (array of the integer ids
-  of the evidence records the paragraph relies on; empty if only the resume)
-- gaps: array of job requirements the sources do not show
-
-JOB DESCRIPTION:
-{job_description}
-
-SOURCE RESUME:
-{resume_text}
-
-EXPERIENCE EVIDENCE:
-{evidence_block}
-"""
-    raw = generate(prompt, json_mode=True, model=settings.model_for("tailor"))
-    letter = validate_letter(parse_letter(raw), job_description, job_title, company,
-                             resume_text, evidence, accepted)
-    if (settings.letter_expand if expand is None else expand) and \
-            letter["length"]["words"] < LETTER_EXPAND_BELOW:
-        letter = expand_cover_letter(letter, job_description, job_title, company,
-                                     resume_text, evidence, accepted)
-    return letter
-
 def letter_words(letter: dict) -> int:
     return sum(len(str(p.get("text", "")).split()) for p in letter.get("paragraphs", []))
 
 YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
-
-def is_position_line(line: str) -> bool:
-    """A job title, employer and dates ("Backend Engineer, Northwind (2019 - Present)"):
-    context for the facts below it, not a fact to build a sentence on."""
-    return bool(YEAR_RE.search(line)) and len(line.split()) <= 8 and not action_verbs(line)
-
-def unused_source_facts(letter: dict, resume_text: str, evidence: list[dict]) -> list[str]:
-    """Resume lines and evidence records the letter does not draw on yet: those
-    sharing fewer than two specific words with it. Headings, contact lines and
-    lines under five words are left out, and so are cited records."""
-    used = specific_keys(" ".join(str(p.get("text", "")) for p in letter.get("paragraphs", [])))
-    cited = {i for p in letter.get("paragraphs", []) for i in parse_evidence_ids(p.get("evidence_ids"))}
-    facts = []
-    for line in resume_lines(resume_text):
-        if (is_heading(line) or len(line.split()) < 5 or "@" in line
-                or is_position_line(line) or len(specific_keys(line) & used) >= 2):
-            continue
-        facts.append(f"[resume] {line}")
-    for item in evidence:
-        # Only the details count: the company or role named in the letter is no fact used.
-        if item["id"] not in cited and len(specific_keys(item["content"]) & used) < 2:
-            facts.append(format_evidence(item))
-    return facts
-
-def expand_cover_letter(letter: dict, job_description: str, job_title: str, company: str,
-                        resume_text: str, evidence: list[dict],
-                        accepted: dict[str, set[str]] | None = None) -> dict:
-    """Lengthen a short letter with one more request that adds source facts the
-    letter does not use yet, under the same rules. The result is checked like any
-    letter. If the request fails, there are no unused facts, or the result is not
-    longer, the original letter is returned. letter["length"] records the outcome."""
-    before = letter_words(letter)
-    facts = unused_source_facts(letter, resume_text, evidence)
-    if not facts:
-        letter["length"]["expand_note"] = "No unused source facts to add."
-        return letter
-    current = json.dumps({
-        "paragraphs": [{"text": p.get("text", ""), "evidence_ids": p.get("evidence_ids", [])}
-                       for p in letter.get("paragraphs", [])],
-        "gaps": letter.get("gaps", []),
-    }, indent=1)
-    _, id_rule = letter_sources(evidence)
-    prompt = f"""
-This cover letter body has {before} words; it should have {LETTER_MIN_WORDS} to
-{LETTER_MAX_WORDS}. Lengthen it by adding one or two paragraphs, or sentences to the
-middle paragraphs, built only from the UNUSED SOURCE FACTS below: pick those most
-relevant to the job. Keep the existing paragraphs, their facts and their order; do not
-make an existing claim bigger. Do not repeat a fact the letter already states. Do not
-pad with general statements about yourself or the company. {id_rule}
-
-Rules for every paragraph:
-{LETTER_RULES}
-
-Return the whole letter as JSON with paragraphs (array of objects with text and
-evidence_ids) and gaps, in the same form as the current letter.
-
-CURRENT LETTER:
-{current}
-
-JOB DESCRIPTION:
-{job_description}
-
-UNUSED SOURCE FACTS:
-{chr(10).join(facts)}
-"""
-    try:
-        raw = generate(prompt, json_mode=True, model=settings.model_for("tailor"))
-        longer = validate_letter(parse_letter(raw), job_description, job_title, company,
-                                 resume_text, evidence, accepted)
-    except RuntimeError as exc:
-        letter["length"]["expand_note"] = f"Could not lengthen the letter: {str(exc)[:200]}"
-        return letter
-    if longer["length"]["words"] <= before:
-        letter["length"]["expand_note"] = "The lengthened letter was not longer; kept the original."
-        return letter
-    longer["length"]["expanded_from"] = before
-    return longer
 
 def checked_letter_text(text: str, job_title: str, company: str) -> str:
     """The part of a letter that may claim something about the user: without phrases about
@@ -904,8 +716,7 @@ def checked_letter_text(text: str, job_title: str, company: str) -> str:
     return checked
 
 def validate_letter(letter: dict, job_description: str, job_title: str, company: str,
-                    resume_text: str, evidence: list[dict],
-                    accepted: dict[str, set[str]] | None = None) -> dict:
+                    resume_text: str, evidence: list[dict]) -> dict:
     """Attach validation to each paragraph of a cover letter.
 
     Paragraphs naturally combine several facts, so the mixed-source check is off;
@@ -922,22 +733,15 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
         item["evidence_ids"] = parse_evidence_ids(
             parse_evidence_ids(item.get("evidence_ids")) + inline_ids)
         checked = checked_letter_text(item["text"], job_title, company)
-        item["validation"] = apply_accepted(check_claim(
+        item["validation"] = check_claim(
             checked, item["evidence_ids"], job_description, resume_text, evidence_by_id,
             check_mixing=False, ignore_keys=LETTER_KEYS, always_check=PRAISE_KEYS,
-        ), accepted)
+        )
         paragraphs.append(item)
     letter["paragraphs"] = paragraphs
     letter["evidence_index"] = evidence_index(evidence)
     letter["validation_summary"] = {
         "paragraphs": len(paragraphs),
         "paragraphs_needing_review": sum(p["validation"]["needs_review"] for p in paragraphs),
-    }
-    words = letter_words(letter)
-    letter["length"] = {
-        **{k: v for k, v in (letter.get("length") or {}).items()
-           if k in ("expanded_from", "expand_note")},
-        "words": words, "min": LETTER_MIN_WORDS, "max": LETTER_MAX_WORDS,
-        "short": words < LETTER_MIN_WORDS, "long": words > LETTER_MAX_WORDS,
     }
     return letter

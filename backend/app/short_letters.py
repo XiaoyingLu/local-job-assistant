@@ -372,6 +372,5 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
     words = services.letter_words({"paragraphs": [
         p for p in letter["paragraphs"] if not p.get("part")]})
     letter["length"] = {"words": words, "min": MIN_WORDS, "max": MAX_WORDS,
-                        "short": words < MIN_WORDS, "long": words > MAX_WORDS,
-                        "can_lengthen": False}
+                        "short": words < MIN_WORDS, "long": words > MAX_WORDS}
     return letter

@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from backend.app import config, services
 from backend.app.main import app
 
-SENTENCE_KINDS = ["solutions_engineer", "data_analyst"]
+SENTENCE_KINDS = ["solutions_engineer", "data_analyst", "software_engineer", "other"]
 RESUME = """Robin Vale
 Software Engineer, Fabrikam (2021 - Present)
 - Wrote SQL queries to check inventory records after each nightly import.
@@ -65,7 +65,6 @@ class Api:
 def api(tmp_path, monkeypatch):
     monkeypatch.setattr(config.settings, "database_path", str(tmp_path / "t.sqlite3"))
     monkeypatch.setattr(config.settings, "ollama_embed_model", "")
-    monkeypatch.setattr(config.settings, "letter_expand", False)
     with TestClient(app) as client:
         yield Api(client, monkeypatch)
 
@@ -219,22 +218,6 @@ def test_only_an_ordinary_verb_for_the_same_activity_is_confirmable(
 def test_an_unknown_record_reference_is_not_confirmable(api):
     sentence = api.sentence("Wrote SQL queries to check inventory records.", ids=[999])
     assert flags(sentence) == {"E999": ("invalid_reference", False)}
-
-
-@pytest.mark.parametrize("kind", ["software_engineer", "other"])
-def test_other_jobs_keep_todays_checks(api, kind):
-    draft = api.resume_draft("Wrote complex SQL queries at Fabrikam. Built Tableau reports.",
-                             summary="Wrote SQL queries.", kind=kind)
-    [bullet] = draft["suggested_bullets"]
-    assert "sentences" not in bullet and "summary_sentences" not in draft
-    assert bullet["validation"]["unsupported_job_terms"] == ["at", "tableau"]
-
-
-def test_changing_a_job_to_software_engineer_drops_the_sentence_flags(api):
-    draft = api.resume_draft("Built Tableau reports.", summary="Wrote SQL queries.")
-    job_id = api.job("software_engineer")
-    draft = api.client.post(f"/jobs/{job_id}/recheck", json={"draft": draft}).json()
-    assert "sentences" not in draft["suggested_bullets"][0] and "summary_sentences" not in draft
 
 
 @pytest.mark.parametrize("verb", ["Documented", "Verified", "Queried", "Identified", "Discussed"])

@@ -177,15 +177,11 @@ def test_no_title_is_guessed_when_no_position_is_saved(api):  # noqa: F811
     approve(api, job_id, "SQL", status=400)
 
 
-def test_other_kinds_of_role_have_no_focus(app):
-    assert suggested(app, "SQL", kind="software_engineer") is None
-    job_id = app.job("software_engineer")
-    assert app.client.get(f"/jobs/{job_id}/headline").status_code == 400
-    approve(app, job_id, "SQL", status=400)
-    changed = app.job()
-    approve(app, changed, "SQL")
-    app.client.patch(f"/jobs/{changed}", json={"kind_of_role": "other"})
-    assert exported(app, changed)[1] == PROFILE["headline"]
+def test_changing_the_kind_of_role_keeps_the_approved_headline(app):
+    job_id = app.job()
+    approve(app, job_id, "SQL")
+    app.client.patch(f"/jobs/{job_id}", json={"kind_of_role": "other"})
+    assert exported(app, job_id)[1] != PROFILE["headline"]
 
 
 def test_a_deleted_job_takes_its_headline_along(app):

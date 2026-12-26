@@ -24,74 +24,13 @@ KIND_LABELS = {
     "other": "Other",
 }
 
-def validation_messages(validation):
-    """Turn a claim validation result from the API into readable warnings."""
-    if not validation:
-        return []
-    messages = []
-    if validation.get("invalid_evidence_ids"):
-        ids = ", ".join(f"E{i}" for i in validation["invalid_evidence_ids"])
-        messages.append(f"Cites evidence that was not supplied (unverified or unknown): {ids}")
-    if validation.get("unsupported_numbers"):
-        messages.append(
-            "Numbers not found in your resume or cited evidence: "
-            + ", ".join(validation["unsupported_numbers"])
-        )
-    if validation.get("mixed_source_terms"):
-        messages.append(
-            "Possibly mixes in facts from other work (not in the cited records): "
-            + ", ".join(validation["mixed_source_terms"])
-        )
-    if validation.get("unsupported_outcomes"):
-        clauses = validation.get("outcome_clauses") or []
-        messages.append(
-            "Adds an outcome your sources do not state: "
-            + "; ".join(f"“{clause}”" for clause in clauses)
-            + (f" (not in your sources: {', '.join(validation['unsupported_outcomes'])})"
-               if clauses else ", ".join(validation["unsupported_outcomes"]))
-        )
-    if validation.get("unsupported_actions"):
-        messages.append(
-            "Claims a bigger part than its source states (the source does not use this verb): "
-            + ", ".join(validation["unsupported_actions"])
-        )
-    if validation.get("unsupported_job_terms"):
-        messages.append(
-            "Job-description terms or self-praise not found in any of your sources: "
-            + ", ".join(validation["unsupported_job_terms"])
-        )
-    return messages
-
+# Kinds of the words that were once confirmed for all work.
 FLAG_LABELS = {
     "unsupported_job_terms": "job term",
     "mixed_source_terms": "from another source",
     "unsupported_outcomes": "outcome",
     "unsupported_actions": "action",
 }
-
-
-def confirm_words(validation, key, on_confirm):
-    """Let the user confirm flagged words as accurate, save them, then re-check."""
-    acceptable = [(word, kind) for kind in FLAG_LABELS for word in validation.get(kind, [])]
-    if acceptable:
-        chosen = st.multiselect(
-            "Confirm words that are accurate for your work",
-            list(range(len(acceptable))),
-            format_func=lambda i, a=acceptable: f"{a[i][0]} ({FLAG_LABELS[a[i][1]]})",
-            key=f"accept_{key}",
-            help="Confirmed words are not flagged again in any draft or letter for a "
-                 "software engineer or other job. "
-                 "Manage them in the Experience library tab.",
-        )
-        if st.button("Confirm and re-check", key=f"accept_btn_{key}", disabled=not chosen):
-            for kind in FLAG_LABELS:
-                words = [acceptable[i][0] for i in chosen if acceptable[i][1] == kind]
-                if words:
-                    requests.post(f"{API}/accepted-terms",
-                                  json={"words": words, "kind": kind}, timeout=20)
-            on_confirm()
-    if validation.get("accepted_terms"):
-        st.caption("Confirmed by you: " + ", ".join(validation["accepted_terms"]))
 
 
 @st.cache_resource
@@ -222,69 +161,6 @@ def retrieval_caption(retrieval):
         st.caption(retrieval["note"])
 
 
-def letter_with_edits(letter, version):
-    paragraphs = [
-        {**item, "text": st.session_state.get(f"letter_p_{version}_{index}", item.get("text", ""))}
-        for index, item in enumerate(letter.get("paragraphs", []))
-    ]
-    return {**letter, "paragraphs": paragraphs}
-
-
-def review_paragraphs(letter, letter_job_id, version):
-    """Review a letter that is not checked by sentence."""
-    evidence_index = letter.get("evidence_index", {})
-    for index, item in enumerate(letter.get("paragraphs", [])):
-        messages = validation_messages(item.get("validation"))
-        part = {"opening": " (opening)", "closing": " (closing)",
-                "reason": " (your reason for changing role)"}.get(item.get("part"), "")
-        st.text_area(
-            ("⚠️ " if messages else "") + f"Paragraph {index + 1}{part}", item.get("text", ""),
-            height=140, key=f"letter_p_{version}_{index}",
-        )
-        if item.get("part") == "reason":
-            st.caption("Your own words, not checked. An edit here changes this letter only.")
-            continue
-        for message in messages:
-            st.warning(message)
-        confirm_words(
-            item.get("validation") or {}, f"letter_{version}_{index}",
-            lambda: recheck_letter(letter_job_id, letter, version),
-        )
-        cited = item.get("evidence_ids", [])
-        st.caption("Cited records: " + (", ".join(
-            f"E{i} ({evidence_index.get(str(i), 'not supplied')})" for i in cited
-        ) or "none (resume only)"))
-
-
-def recheck_letter(job_id, letter, version, action="recheck"):
-    """Re-run the checks on the edited letter (action "recheck"), or lengthen it with
-    unused source facts (action "expand", one model call), and show the result."""
-    try:
-        if action == "expand":
-            with st.spinner("Lengthening with your local Ollama model..."):
-                response = requests.post(
-                    f"{API}/jobs/{job_id}/cover-letter/expand",
-                    json={"letter": letter_with_edits(letter, version)}, timeout=LLM_TIMEOUT,
-                )
-        else:
-            response = requests.post(
-                f"{API}/jobs/{job_id}/cover-letter/recheck",
-                json={"letter": letter_with_edits(letter, version)}, timeout=30,
-            )
-    except requests.RequestException as exc:
-        st.error(str(exc))
-        return
-    if not response.ok:
-        show_error(response)
-        return
-    side_panel.show_new("letter", response.json())
-    st.rerun()
-
-
-# Kinds of role whose letters are written from facts the user chooses.
-CHOSEN_FACT_KINDS = ("solutions_engineer", "data_analyst")
-
-
 def reason_box(job):
     """The user's reason for changing role in the next letter for this job, or None when the
     saved one cannot be loaded. The box starts as the one saved for the job's kind of role,
@@ -318,9 +194,9 @@ def reason_box(job):
     return reason
 
 
-def write_letter(job_id, reason, facts=None, gaps=()):
-    """Ask for a letter with the user's reason for changing role, from these facts if given,
-    and keep it in the session."""
+def write_letter(job_id, reason, facts, gaps):
+    """Ask for a letter from these facts with the user's reason for changing role, and keep it
+    in the session."""
     try:
         with st.spinner("Writing with your local Ollama model..."):
             response = requests.post(
@@ -395,101 +271,6 @@ def choose_letter_facts(job_id, reason):
         write_letter(job_id, reason, [
             {key: fact[key] for key in ("record_id", "text", "employer")} for fact in kept
         ], suggestion["gaps"])
-
-
-def draft_with_edits(draft, version):
-    """The draft with the user's current edits to summary, bullets and placement."""
-    edited = {**draft, "summary": st.session_state.get(f"summary_{version}", draft.get("summary", ""))}
-    edited["suggested_bullets"] = []
-    for index, item in enumerate(draft.get("suggested_bullets", [])):
-        edited["suggested_bullets"].append({
-            **item,
-            "proposed_bullet": st.session_state.get(
-                f"bullet_{version}_{index}", item.get("proposed_bullet", "")),
-            "suggested_position_id": st.session_state.get(
-                f"position_{version}_{index}", item.get("suggested_position_id")),
-        })
-    return edited
-
-
-def recheck_draft(job_id, draft, version):
-    """Re-run the evidence checks on the edited draft and show the result."""
-    try:
-        response = requests.post(
-            f"{API}/jobs/{job_id}/recheck", json={"draft": draft_with_edits(draft, version)},
-            timeout=30,
-        )
-    except requests.RequestException as exc:
-        st.error(str(exc))
-        return
-    if not response.ok:
-        show_error(response)
-        return
-    side_panel.show_new("draft", response.json())
-    st.rerun()
-
-
-def review_bullets(draft, draft_job_id, version, position_labels):
-    """Review a draft that is not checked by sentence. Returns whether to export the summary,
-    its text and the bullets to export."""
-    stats = draft.get("validation_summary")
-    if stats and stats.get("bullets_needing_review"):
-        st.error(
-            f"{stats['bullets_needing_review']} of {stats['bullets']} bullet(s) contain claims "
-            "the checks could not trace to your sources. They are unticked below."
-        )
-    evidence_index = draft.get("evidence_index", {})
-    st.markdown("### Proposed summary")
-    include_summary = st.checkbox("Include summary in export", value=True, key=f"inc_summary_{version}")
-    for message in validation_messages(draft.get("summary_validation")):
-        st.warning(message)
-    summary = st.text_area(
-        "Summary (edit before exporting)", draft.get("summary", ""),
-        height=120, key=f"summary_{version}"
-    )
-
-    st.markdown("### Suggested bullets")
-    st.caption("Tick the bullets you want to keep and edit their wording before exporting.")
-    accepted_bullets = []
-    for index, item in enumerate(draft.get("suggested_bullets", [])):
-        bullet = item.get("proposed_bullet", "")
-        messages = validation_messages(item.get("validation"))
-        flagged = bool(messages)
-        keep = st.checkbox(
-            ("⚠️ " if flagged else "") + bullet[:140] + ("…" if len(bullet) > 140 else ""),
-            value=not flagged, key=f"keep_{version}_{index}"
-        )
-        with st.expander("Review and edit", expanded=flagged):
-            for message in messages:
-                st.warning(message)
-            confirm_words(
-                item.get("validation") or {}, f"{version}_{index}",
-                lambda: recheck_draft(draft_job_id, draft, version),
-            )
-            st.write("**Original context:**", item.get("original_context", ""))
-            st.write("**Evidence used:**", item.get("evidence_used", ""))
-            cited = item.get("evidence_ids", [])
-            st.write(
-                "**Cited records:**",
-                ", ".join(
-                    f"E{i} ({evidence_index.get(str(i), 'not supplied')})" for i in cited
-                ) or "none (resume only)"
-            )
-            edited = st.text_area(
-                "Bullet text", bullet, height=90, key=f"bullet_{version}_{index}"
-            )
-            st.code(edited, language=None)
-            suggested = item.get("suggested_position_id")
-            options = list(position_labels)
-            placed = st.selectbox(
-                "Place under", options,
-                index=options.index(suggested) if suggested in options else 0,
-                format_func=position_labels.get, key=f"position_{version}_{index}",
-                help="Used by the Classic and Compact templates."
-            )
-        if keep and edited.strip():
-            accepted_bullets.append({"text": edited.strip(), "position_id": placed})
-    return include_summary, summary, accepted_bullets
 
 
 def save_kind(job_id, key, current):
@@ -933,8 +714,8 @@ with experience_tab:
                 else:
                     show_error(response)
     st.caption(
-        "Other jobs: words you confirmed for all your work. They are not flagged again in "
-        "those jobs. Remove one to have it checked again."
+        "Words you confirmed for all your work in an earlier version. They are history only and "
+        "clear no flags; a flag on one says that you confirmed it before."
     )
     try:
         accepted_terms = api_get("/accepted-terms")
@@ -1064,7 +845,6 @@ with draft_tab:
             st.error(str(exc))
     draft = st.session_state.get("draft")
     if draft:
-        version = st.session_state.get("draft_version", 0)
         draft_job_id = st.session_state.get("draft_job_id")
         if draft_job_id != st.session_state.get("job_id"):
             st.info(f"This draft was generated for job #{draft_job_id}. Generate again for the selected job.")
@@ -1078,13 +858,8 @@ with draft_tab:
             draft_positions = []
         position_labels = {None: "Selected highlights"}
         position_labels.update({p["id"]: f"{p['title']}, {p['company']}" for p in draft_positions})
-        by_sentence = side_panel.by_sentence(draft)
-        if by_sentence:
-            include_summary = side_panel.review("draft", position_labels)
-            summary, accepted_bullets = draft["summary"], side_panel.chosen_bullets(draft)
-        else:
-            include_summary, summary, accepted_bullets = review_bullets(
-                draft, draft_job_id, version, position_labels)
+        include_summary = side_panel.review("draft", position_labels)
+        summary, accepted_bullets = draft["summary"], side_panel.chosen_bullets(draft)
 
         gaps = draft.get("gaps", [])
         if gaps:
@@ -1099,18 +874,12 @@ with draft_tab:
             selected_keywords = st.multiselect(
                 "Keywords to list under Skills in the export",
                 keywords, default=keywords,
-                key=f"keywords_{st.session_state['draft_number']}" if by_sentence
-                else f"keywords_{version}"
+                key=f"keywords_{st.session_state['draft_number']}"
             )
 
-        if by_sentence:
-            st.button("Re-check the draft", on_click=side_panel.recheck, args=("draft",),
-                      help="Runs the evidence checks again, e.g. after changing your resume or "
-                           "records elsewhere. Does not call the drafting model.")
-        elif st.button("Re-check edited text",
-                     help="Runs the evidence checks again on your edited summary and bullets. "
-                          "Does not call the model."):
-            recheck_draft(draft_job_id, draft, version)
+        st.button("Re-check the draft", on_click=side_panel.recheck, args=("draft",),
+                  help="Runs the evidence checks again, e.g. after changing your resume or "
+                       "records elsewhere. Does not call the drafting model.")
 
         st.markdown("### Export")
         total = len(draft.get("suggested_bullets", []))
@@ -1127,9 +896,8 @@ with draft_tab:
             include_contact = st.checkbox("Include contact details", value=True)
         if template != "highlights" and not draft_positions:
             st.caption("Add positions in the Master resume tab to include your work history.")
-        if by_sentence:
-            side_panel.headline_notice()
-            side_panel.export_warning("draft", draft, include_summary)
+        side_panel.headline_notice()
+        side_panel.export_warning("draft", draft, include_summary)
         if st.button("Build DOCX", disabled=not draft_job_id):
             payload = {
                 "summary": summary if include_summary else "",
@@ -1161,88 +929,44 @@ with draft_tab:
                 type="primary",
             )
 
-        eval_case_form(
-            draft_job_id,
-            f"eval_case_{st.session_state['draft_number'] if by_sentence else version}",
-            draft=side_panel.draft_with_choices(draft) if by_sentence else draft)
+        eval_case_form(draft_job_id, f"eval_case_{st.session_state['draft_number']}",
+                       draft=side_panel.draft_with_choices(draft))
 
 with letter_tab:
     st.subheader("Draft a cover letter")
     st.caption(
-        "Written from your resume and verified evidence for the selected job, with the same "
+        "Written from facts you choose from your resume and verified evidence, with the same "
         "checks as resume drafts. The greeting, closing and contact details are added at export."
     )
     can_write = ready_to_draft(selected_job, "letter")
     reason = reason_box(selected_job) if can_write else None
-    can_write = reason is not None
-    if can_write and selected_job["kind_of_role"] in CHOSEN_FACT_KINDS:
+    if reason is not None:
         choose_letter_facts(selected_job["id"], reason)
-    elif st.button("Generate cover letter", type="primary", disabled=not can_write):
-        write_letter(st.session_state["job_id"], reason)
     letter = st.session_state.get("letter")
     if letter:
-        version = st.session_state.get("letter_version", 0)
         letter_job_id = st.session_state.get("letter_job_id")
         if letter_job_id != st.session_state.get("job_id"):
             st.info(f"This letter was written for job #{letter_job_id}. Generate again for the selected job.")
         st.warning("Review every statement. The model can still make mistakes.")
         with st.container():  # see side_panel.show_sentence
             letter = judge_in_background("letter")
-        retrieval_caption(letter.get("retrieval") or {})
-        stats = letter.get("validation_summary") or {}
-        by_sentence = side_panel.by_sentence(letter)
-        if stats.get("paragraphs_needing_review") and not by_sentence:
-            st.error(
-                f"{stats['paragraphs_needing_review']} of {stats['paragraphs']} paragraph(s) "
-                "contain claims the checks could not trace to your sources."
-            )
-        length = letter.get("length") or {}
-        if length:
-            target = f"{length.get('min')}–{length.get('max')} words"
-            if length.get("expanded_from"):
-                st.caption(f"Lengthened from {length['expanded_from']} to {length['words']} "
-                           "words with source facts the first draft did not use. Check the "
-                           "added sentences like the rest.")
-            if length.get("can_lengthen") is False:
-                st.caption(f"{length['words']} words without the opening, the closing and your "
-                           f"reason for changing role; the target is {target}.")
-            elif length.get("short"):
-                st.info(f"This letter has {length['words']} words; the target is {target}. "
-                        "Use \"Lengthen letter\" below to add unused facts from your sources, "
-                        "or add your own.")
-            elif length.get("long"):
-                st.info(f"This letter has {length['words']} words; the target is {target}.")
-            if length.get("expand_note"):
-                st.caption(length["expand_note"])
-        if by_sentence:
-            side_panel.review("letter")
-        else:
-            review_paragraphs(letter, letter_job_id, version)
+        length = letter["length"]
+        words = (f"{length['words']} words without the opening, the closing and your reason for "
+                 f"changing role; the target is {length['min']}–{length['max']} words.")
+        st.info(words) if length["long"] else st.caption(words)
+        side_panel.review("letter")
 
         if letter.get("gaps"):
             st.markdown("### Gaps to investigate")
             for gap in letter["gaps"]:
                 st.warning(gap)
 
-        if by_sentence:
-            st.button("Re-check the letter", on_click=side_panel.recheck, args=("letter",),
-                      help="Runs the evidence checks again, e.g. after changing your resume or "
-                           "records elsewhere. Does not call the drafting model.")
-        elif st.button("Re-check edited letter",
-                     help="Runs the evidence checks again on your edited paragraphs. "
-                          "Does not call the model."):
-            recheck_letter(letter_job_id, letter, version)
-        # Lengthening is drafting too, so it needs the kind of role of the letter's job.
-        letter_job = next((j for j in jobs if j["id"] == letter_job_id), None)
-        if length.get("short") and length.get("can_lengthen", True) and st.button(
-                "Lengthen letter", disabled=not (letter_job or {}).get("kind_of_role"),
-                help="Asks the model to add facts from your resume and evidence that the "
-                     "letter does not use yet, keeping your edits. The result is checked again."):
-            recheck_letter(letter_job_id, letter, version, action="expand")
+        st.button("Re-check the letter", on_click=side_panel.recheck, args=("letter",),
+                  help="Runs the evidence checks again, e.g. after changing your resume or "
+                       "records elsewhere. Does not call the drafting model.")
 
-        eval_case_form(letter_job_id,
-                       f"eval_letter_{st.session_state['letter_number'] if by_sentence else version}",
-                       letter=letter_with_edits(letter, version))
+        eval_case_form(letter_job_id, f"eval_letter_{st.session_state['letter_number']}",
+                       letter=letter)
 
         st.markdown("### Export")
         g_col, c_col, i_col = st.columns([2, 2, 1])
@@ -1253,14 +977,12 @@ with letter_tab:
         with i_col:
             letter_contact = st.checkbox("Include contact details", value=True,
                                          key="letter_contact")
-        edited = letter_with_edits(letter, version)["paragraphs"]
-        if by_sentence:
-            side_panel.export_warning("letter", letter)
+        side_panel.export_warning("letter", letter)
         if st.button("Build cover letter DOCX", disabled=not letter_job_id):
             try:
                 response = requests.post(
                     f"{API}/jobs/{letter_job_id}/cover-letter/export",
-                    json={"paragraphs": [p["text"] for p in edited], "greeting": greeting,
+                    json={"paragraphs": [p["text"] for p in letter["paragraphs"]], "greeting": greeting,
                           "closing": closing, "include_contact": letter_contact},
                     timeout=60,
                 )

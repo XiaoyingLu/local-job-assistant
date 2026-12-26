@@ -56,14 +56,6 @@ def passages(output):
             yield "paragraph", index, item, item["sentences"]
 
 
-def by_sentence(output):
-    """Whether the checks gave this draft or letter sentences to select."""
-    # The user's reason has no sentences to check, whatever the kind of role.
-    return "summary_sentences" in output or any(
-        "sentences" in item for item in output.get("paragraphs", [])
-        if not is_reason(item))
-
-
 def count_judge(sentences, *statuses):
     return sum(s.get("judge") in statuses for s in sentences)
 
@@ -79,7 +71,7 @@ def show_new(name, output):
     # Unlike the version, this stays while the user edits.
     st.session_state[f"{name}_number"] = st.session_state.get(f"{name}_number", 0) + 1
     st.session_state.pop(f"{name}_selected", None)
-    if name == "draft" and by_sentence(output):
+    if name == "draft":
         start_choices(output)
 
 
@@ -147,16 +139,14 @@ def recheck(name):
     path = "recheck" if name == "draft" else "cover-letter/recheck"
     checked = call(name, "POST", f"/jobs/{st.session_state[f'{name}_job_id']}/{path}",
                    json={name: st.session_state[name]})
-    if checked and by_sentence(checked):
+    if checked:
         store(name, checked)
-    elif checked:  # the job's kind of role was changed since
-        show_new(name, checked)
 
 
 def recheck_open():
     """Check whatever is open again, after a change that both a draft and a letter may show."""
     for name in ("draft", "letter"):
-        if name in st.session_state and by_sentence(st.session_state[name]):
+        if name in st.session_state:
             recheck(name)
 
 

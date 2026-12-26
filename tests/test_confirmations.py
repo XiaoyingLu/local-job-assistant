@@ -1,5 +1,7 @@
 """Confirming a borderline rewording for one source fact, through the HTTP API with Ollama faked."""
 import pytest
+from backend.app.db import connect
+from backend.app.matching import canonical
 from tests.test_sentence_flags import RECORD, RESUME, SENTENCE_KINDS, Api, api, flags  # noqa: F401
 
 ANALYZED = "Analyzed inventory records with SQL queries."
@@ -95,11 +97,30 @@ def test_a_changed_source_is_mentioned_when_the_word_can_no_longer_be_confirmed(
 
 # --- Words confirmed for every source ---------------------------------------------------
 
-def test_words_confirmed_everywhere_clear_nothing_but_are_mentioned(api):
-    for word in ("analyzed", "led"):
-        for check in ("unsupported_job_terms", "unsupported_actions"):
-            api.client.post("/accepted-terms", json={"words": [word], "kind": check})
-    sentence = api.sentence(ANALYZED)
+def confirmed_before(*words):
+    """Words confirmed for all work, as an earlier version of the app saved them."""
+    with connect() as conn:
+        conn.executemany("INSERT INTO accepted_terms (term_key, kind, word, note) "
+                         "VALUES (?, ?, ?, '')",
+                         [(canonical(word), kind, word) for word, kind in words])
+
+
+def test_earlier_confirmed_words_are_listed_and_removed_but_not_added(api):
+    confirmed_before(("designed", "unsupported_job_terms"))
+    [term] = api.client.get("/accepted-terms").json()
+    assert term["word"] == "designed"
+    added = api.client.post("/accepted-terms", json={"words": ["led"], "kind": term["kind"]})
+    assert added.status_code == 405
+    assert api.client.delete(f"/accepted-terms/{term['id']}").status_code == 204
+    assert api.client.get("/accepted-terms").json() == []
+    assert api.client.delete(f"/accepted-terms/{term['id']}").status_code == 404
+
+
+@pytest.mark.parametrize("kind", SENTENCE_KINDS)
+def test_words_confirmed_everywhere_clear_nothing_but_are_mentioned(api, kind):
+    confirmed_before(*((word, check) for word in ("analyzed", "led")
+                       for check in ("unsupported_job_terms", "unsupported_actions")))
+    sentence = api.sentence(ANALYZED, kind=kind)
     assert flags(sentence) == BORDERLINE and sentence["confirmed_words"] == []
     assert earlier(sentence) == {"reason": "confirmed_everywhere"}
     [led] = [f for f in api.sentence("Led the nightly import of inventory records.")["flags"]
@@ -109,16 +130,6 @@ def test_words_confirmed_everywhere_clear_nothing_but_are_mentioned(api):
     confirm_analyzed(api)
     assert api.sentence(ANALYZED)["flags"] == []
     assert len(api.client.get("/accepted-terms").json()) == 4
-
-
-def test_software_engineering_jobs_use_only_words_confirmed_everywhere(api):
-    def flagged():
-        [bullet] = api.resume_draft(ANALYZED, kind="software_engineer")["suggested_bullets"]
-        return bullet["validation"]["needs_review"]
-    confirm_analyzed(api)
-    assert flagged()
-    api.client.post("/accepted-terms", json={"words": ["analyzed"], "kind": "unsupported_job_terms"})
-    assert not flagged()
 
 
 # --- Refusals ---------------------------------------------------------------------------
@@ -150,13 +161,6 @@ def test_a_source_that_changed_since_the_draft_was_shown_is_refused(api):
     draft = api.resume_draft(ANALYZED)
     upload(api, RESUME.replace("each nightly import", "each weekly import"))
     assert confirm(api, draft, ANALYZED, "analyzed").status_code == 409
-
-
-def test_words_are_not_confirmed_by_fact_for_software_engineering_jobs(api):
-    draft = api.resume_draft(ANALYZED)
-    job_id = api.job("software_engineer")
-    assert confirm(api, draft, ANALYZED, "analyzed", job_id).status_code == 400
-    assert confirm(api, draft, ANALYZED, "analyzed", 999).status_code == 404
 
 
 def test_a_request_needs_one_draft_or_letter(api):

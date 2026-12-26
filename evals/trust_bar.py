@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 from backend.app import judge
 from backend.app.config import settings
 from backend.app.db import init_db
-from backend.app.rule_sets import SENTENCE
+from evals.rule_sets import SENTENCE
 from evals.run_eval import recheck, verified_evidence
 
 PARTS = ("natural", "clean", "planted")

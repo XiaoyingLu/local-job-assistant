@@ -19,7 +19,7 @@ from backend.app.config import settings
 from backend.app.db import connect
 from backend.app.eval_capture import build_eval_case
 from backend.app.main import load_positions, load_profile, load_sources
-from backend.app.rule_sets import ORIGINAL, SENTENCE, RuleSet
+from evals.rule_sets import ORIGINAL, SENTENCE, RuleSet
 from evals.trust_bar import DRAFTS, ROLES, using_database, wait_for_others
 
 # Part of the trust bar's set: the prompts its drafts come from.

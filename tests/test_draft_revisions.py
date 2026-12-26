@@ -78,11 +78,6 @@ def test_a_sentence_that_is_not_there_is_refused(api):
     revise(api, draft, "replace", sentence=3, text="Text.", status=409)
 
 
-def test_software_engineering_drafts_are_not_revised_by_sentence(api):
-    draft = api.resume_draft(QUERIES, kind="software_engineer")
-    revise(api, draft, "replace", text="Text.", status=400, kind="software_engineer")
-
-
 # --- Counting ----------------------------------------------------------------------------
 
 def test_the_checks_count_the_sentences_that_need_attention(api):

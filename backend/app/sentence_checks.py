@@ -1,4 +1,4 @@
-"""Evidence checks by sentence, for solutions engineer and data analyst jobs.
+"""Evidence checks by sentence.
 
 Every sentence of a bullet, summary or letter paragraph gets its closest source fact
 and its own flags. The checks are those in services.py, without a few words that claim

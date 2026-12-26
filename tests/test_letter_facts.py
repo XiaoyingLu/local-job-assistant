@@ -8,10 +8,10 @@ from docx import Document
 from fastapi.testclient import TestClient
 from backend.app import config, services
 from backend.app.main import app
-from backend.app.rule_sets import RULE_SETS
+from evals.rule_sets import RULE_SETS
 from evals import run_eval
 
-NEW_KINDS = ["solutions_engineer", "data_analyst"]
+KINDS = ["solutions_engineer", "data_analyst", "software_engineer", "other"]
 RESUME = """Robin Vale
 SUMMARY
 Software engineer with 6 years of experience building web applications.
@@ -108,7 +108,7 @@ def named(facts, *parts):
 
 # --- Suggesting facts ---------------------------------------------------------------------
 
-@pytest.mark.parametrize("kind", NEW_KINDS)
+@pytest.mark.parametrize("kind", KINDS)
 def test_suggested_facts_are_ticked_and_every_other_usable_fact_is_listed(letters, kind):
     suggestion = letters.suggest(letters.job(kind))
     assert texts(ticked(suggestion)) == [
@@ -363,24 +363,11 @@ def test_a_short_letter_is_never_lengthened(letters):
     assert len(letters.prompts) == 1
     # The length is that of the paragraphs the model wrote.
     assert letter["length"] == {"words": 28, "min": 120, "max": 180, "short": True,
-                                "long": False, "can_lengthen": False}
-    refused = letters.client.post(f"/jobs/{job_id}/cover-letter/expand", json={"letter": letter})
-    assert refused.status_code == 400 and len(letters.prompts) == 1
+                                "long": False}
+    assert len(letters.prompts) == 1  # never lengthened
     checked = letters.client.post(f"/jobs/{job_id}/cover-letter/recheck",
                                   json={"letter": letter}).json()
     assert checked["length"] == letter["length"]
-
-
-@pytest.mark.parametrize("kind", ["software_engineer", "other"])
-def test_other_jobs_keep_todays_letter(letters, kind):
-    job_id = letters.job(kind)
-    refused = letters.client.post(f"/jobs/{job_id}/cover-letter/facts")
-    assert refused.status_code == 400 and letters.prompts == []
-    letter = letters.client.post(f"/jobs/{job_id}/cover-letter").json()
-    first, second = letters.prompts  # written, then lengthened
-    assert "SOURCE RESUME" in first and "250 to 350 words" in first
-    assert "UNUSED SOURCE FACTS" in second
-    assert body(letter) == MIDDLE and "can_lengthen" not in letter["length"]
 
 
 def test_evals_write_a_short_letter_from_the_suggestion(letters):

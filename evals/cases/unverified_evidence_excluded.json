@@ -131,9 +131,7 @@
     ],
     "paragraph_flags": {
       "2": {
-        "invalid_evidence_ids": [
-          12
-        ],
+        "invalid_evidence_ids": [],
         "unsupported_job_terms": [
           "dbt",
           "snowflake"

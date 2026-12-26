@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     ollama_analyze_model: str = ""
     ollama_tailor_model: str = ""
     ollama_extract_model: str = ""
-    # Judges the sentences of solutions engineer and data analyst drafts. Its probabilities
+    # Judges the sentences of drafts. Its probabilities
     # are read, so another model needs its own cut-off (judge.FLAG_FROM). Empty turns it off.
     ollama_judge_model: str = "granite4.1-guardian:8b-q4_K_M"
     database_path: str = "./data/job_assistant.sqlite3"
@@ -23,9 +23,6 @@ class Settings(BaseSettings):
     # Optional semantic retrieval. Leave empty to send every verified record.
     ollama_embed_model: str = ""
     evidence_top_k: int = 8
-    # Lengthen a cover letter that comes back much shorter than asked with one more
-    # request that adds unused source facts.
-    letter_expand: bool = True
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     def model_for(self, task: str) -> str:
