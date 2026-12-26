@@ -301,11 +301,14 @@ def kept_facts_block(facts: list[LetterFact]) -> str:
     return "\n\n".join(blocks)
 
 
-def without_ids(paragraph) -> dict:
+def with_known_ids(paragraph, known: list[int]) -> dict:
+    """The model sometimes numbers the facts itself. Such a number refers to no record and says
+    nothing about the text, which is checked against every source, so it is dropped."""
     if not isinstance(paragraph, dict):
         paragraph = {"text": str(paragraph)}
-    text, _ = services.split_inline_citations(str(paragraph.get("text", "")))
-    return {**paragraph, "text": text, "evidence_ids": []}
+    text, inline = services.split_inline_citations(str(paragraph.get("text", "")))
+    cited = parse_evidence_ids(parse_evidence_ids(paragraph.get("evidence_ids")) + inline)
+    return {**paragraph, "text": text, "evidence_ids": [i for i in cited if i in known]}
 
 
 def write_cover_letter(job_description: str, job_title: str, company: str, resume_text: str,
@@ -343,9 +346,7 @@ FACTS:
 {kept_facts_block(facts)}
 """
     raw = services.generate(prompt, json_mode=True, model=settings.model_for("tailor"))
-    middle = services.parse_letter(raw)["paragraphs"]
-    if not ids:  # the model numbers the facts itself, which refers to no record
-        middle = [without_ids(paragraph) for paragraph in middle]
+    middle = [with_known_ids(p, ids) for p in services.parse_letter(raw)["paragraphs"]]
     letter = {"paragraphs": [
         {"text": opening(job_title, company, resume_text), "evidence_ids": [], "part": "opening"},
         *middle,
