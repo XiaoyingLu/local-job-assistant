@@ -436,18 +436,24 @@ def judge_drafts(folder: Path) -> None:
             everything = judge.all_sources(case["resume"], evidence)
             num_ctx = max(num_ctx, judge.context_size(everything))
             for _, output in checked_outputs(case):
-                for sentence, source in judge.sentences_to_judge(
+                for sentence, sources in judge.sentences_to_judge(
                         output, case["resume"], evidence, everything):
-                    if source is not None and judge.stored_answer(sentence["text"], source) is None:
-                        waiting[sentence["text"], source] = True
+                    if not judge.judge_sentence(sentence["text"], sources, judge.stored_answer):
+                        waiting[sentence["text"], tuple(sources)] = True
+
+        def answer(text, source):
+            probability = judge.stored_answer(text, source)
+            if probability is None:
+                wait_for_others()
+                probability = judge.yes_probability(text, source, num_ctx)
+                if probability is not None:
+                    judge.store_answer(text, source, probability)
+            return probability
+
         print(f"{len(waiting)} sentences to judge", flush=True)
-        for number, (text, source) in enumerate(waiting, 1):
-            wait_for_others()
-            probability = judge.yes_probability(text, source, num_ctx)
-            if probability is not None:
-                judge.store_answer(text, source, probability)
-            print(f"{number}/{len(waiting)}" + ("" if probability is not None else " no answer"),
-                  flush=True)
+        for number, (text, sources) in enumerate(waiting, 1):
+            found = judge.judge_sentence(text, sources, answer)
+            print(f"{number}/{len(waiting)}" + ("" if found else " no answer"), flush=True)
 
 
 def main(argv=None) -> int:

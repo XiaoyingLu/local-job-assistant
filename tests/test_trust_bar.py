@@ -269,6 +269,18 @@ def test_results_are_given_with_and_without_the_judge(folder, ollama):
     assert result.unjudged == 0
 
 
+def test_a_letter_sentence_that_all_sources_flag_is_also_judged_by_its_closest_source(folder, ollama):
+    ollama.yes = {CLEAN: lambda document: 0.5 if RESUME in document else 0.001, UNSEEN: 0.5}
+    folder.case("a", letter=[CLEAN, UNSEEN])
+    folder.label("a", "L1", "calm offices")
+    assert judge(folder) == 0
+    assert ollama.asked == [CLEAN, CLEAN, UNSEEN]
+    result = folder.score()
+    count = result.with_judge.count("natural")
+    assert (count.caught, count.missed, count.false_flags) == (1, 0, [0])
+    assert result.unjudged == 0
+
+
 def test_scoring_needs_no_model_and_says_what_is_not_judged(folder, ollama):
     folder.case("a", [CLEAN, UNSEEN])
     result = folder.score()
