@@ -4,6 +4,7 @@ Every sentence of a bullet, summary or letter paragraph gets its closest source 
 and its own flags. The checks are those in services.py, without a few words that claim
 nothing and with a list of inflating words, plus rules for errors that no word shows: a dropped
 qualifier, a wrong employer and those in claim_rules.py. The backend decides whether a flag can be confirmed.
+What the model wrote is first put back in the tense of its sources (keep_tense).
 """
 import re
 from collections.abc import Iterator
@@ -19,7 +20,7 @@ from backend.app.source_facts import (
     CLEAR_MATCH, LIKELY_MATCH, SourceFact, clear_matches, closest_fact, employers_at, employers_named,
     same_employer, same_project, source_facts, split_lead, stated_qualifiers, unsaid_labels,
 )
-from backend.app.tense import in_source_tense
+from backend.app.tense import in_fact_tense
 
 # --- Sentences ---------------------------------------------------------------------
 
@@ -358,6 +359,30 @@ class Sources:
         validation["needs_review"] = bool(flags)
         return sentences, validation
 
+    def keep_tense(self, text: str, cited_ids: list[int], **options) -> str:
+        """A passage the model wrote, with each sentence in the tense of the fact it restates.
+        options are those of check_passage. A change that would clear a flag is not made: the
+        flagged verb may be made up from a noun of the source."""
+        def flagged(passage: str) -> set[tuple[str, str]]:
+            return {(f["kind"], f["word"])
+                    for s in self.check_passage(passage, cited_ids, **options)[0] for f in s["flags"]}
+
+        current: set[str] = set()
+        for sentence in split_sentences(text):
+            lead, claim = split_lead(sentence, self.facts)
+            current = employers_named(sentence, self.facts)[1] or current
+            matches = clear_matches(claim, self.facts)
+            found = {in_fact_tense(claim, fact.text) for fact in matches}
+            elsewhere = current and any(
+                fact.employer and not any(same_employer(fact.employer, name) for name in current)
+                for fact in matches)
+            if len(found) != 1 or elsewhere:
+                continue  # it is not clear which fact is meant
+            changed = text.replace(sentence, lead + found.pop(), 1)
+            if changed != text and flagged(text) <= flagged(changed):
+                text = changed
+        return text
+
 
 # --- Drafts ------------------------------------------------------------------------
 
@@ -377,6 +402,14 @@ def validate_draft(draft: dict, job_description: str, resume_text: str, evidence
     return draft
 
 
+def letter_options(job_title: str, company: str,
+                   no_claims: frozenset[str] | set[str] = frozenset()) -> dict:
+    """The options of Sources.check_passage for a letter paragraph."""
+    return {"claim_of": lambda s: (
+                "" if s in no_claims else checked_letter_text(s, job_title, company)),
+            "check_employers": True, "check_mixing": False, "ignore_keys": LETTER_KEYS}
+
+
 def validate_letter(letter: dict, job_description: str, job_title: str, company: str,
                     resume_text: str, evidence: list[dict],
                     confirmed: Confirmations | None = None,
@@ -389,9 +422,7 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
     for paragraph in letter["paragraphs"]:
         paragraph["sentences"], paragraph["validation"] = sources.check_passage(
             paragraph["text"], paragraph["evidence_ids"],
-            claim_of=lambda s: (
-                "" if s in no_claims else checked_letter_text(s, job_title, company)),
-            check_employers=True, check_mixing=False, ignore_keys=LETTER_KEYS)
+            **letter_options(job_title, company, no_claims))
     letter["validation_summary"]["paragraphs_needing_review"] = sum(
         p["validation"]["needs_review"] for p in letter["paragraphs"])
     return letter
@@ -416,22 +447,13 @@ def with_labels(resume_text: str) -> str:
     return "\n".join(lines)
 
 
-def keep_tense(text: str, facts: list[SourceFact]) -> str:
-    """A text the model wrote, with each sentence in the tense of the fact it restates."""
-    for sentence in split_sentences(text):
-        lead, claim = split_lead(sentence, facts)
-        found = {in_source_tense(claim, fact.text) for fact in clear_matches(claim, facts)}
-        if len(found) == 1:  # else it is not clear which fact is meant
-            text = text.replace(sentence, lead + found.pop(), 1)
-    return text
-
-
 def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
                   confirmed: Confirmations | None = None) -> dict:
     draft = services.tailor_resume(job_description, with_labels(resume_text), without_notes(evidence),
                                    rules=services.RESTATE_RULES)
-    facts = source_facts(resume_text, evidence)
-    draft["summary"] = keep_tense(draft["summary"], facts)
+    sources = Sources(job_description, resume_text, evidence, confirmed)
+    draft["summary"] = sources.keep_tense(draft["summary"], sorted(sources.by_id), check_mixing=False)
     for bullet in draft["suggested_bullets"]:
-        bullet["proposed_bullet"] = keep_tense(bullet["proposed_bullet"], facts)
+        bullet["proposed_bullet"] = sources.keep_tense(
+            bullet["proposed_bullet"], bullet["evidence_ids"])
     return validate_draft(draft, job_description, resume_text, evidence, confirmed)

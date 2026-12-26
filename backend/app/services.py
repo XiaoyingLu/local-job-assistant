@@ -350,6 +350,10 @@ def unsupported_outcomes(text: str, source_keys: set[str],
 IRREGULAR_PAST = frozenset(
     "led built ran wrote drove made took oversaw grew won began taught brought held "
     "kept sold found rebuilt rewrote set spun".split())
+# Past forms that the checks do not read as verbs.
+MORE_PAST = frozenset(
+    "sat gave told met sent cut chose put read spoke went saw bought paid drew laid stood "
+    "came became did left lent spent got dealt fed".split())
 # Present-tense verbs that claim scope: "I lead", "Own the pipeline".
 PRESENT_ACTIONS = frozenset(
     "lead own manage architect design drive oversee spearhead mentor coordinate "

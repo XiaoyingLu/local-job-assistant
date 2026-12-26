@@ -349,9 +349,10 @@ FACTS:
 """
     raw = services.generate(prompt, json_mode=True, model=settings.model_for("tailor"))
     middle = [with_known_ids(p, ids) for p in services.parse_letter(raw)["paragraphs"]]
-    sources = [fact.source for fact in facts]
+    sources = sentence_checks.Sources(job_description, resume_text, evidence, confirmed)
     for paragraph in middle:
-        paragraph["text"] = sentence_checks.keep_tense(paragraph["text"], sources)
+        paragraph["text"] = sources.keep_tense(paragraph["text"], paragraph["evidence_ids"],
+                                               **sentence_checks.letter_options(job_title, company))
     letter = {"paragraphs": [
         {"text": opening(job_title, company, resume_text), "evidence_ids": [], "part": "opening"},
         *middle,

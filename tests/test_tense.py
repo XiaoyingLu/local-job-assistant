@@ -23,7 +23,9 @@ def draft_of(tmp_path, monkeypatch):
     monkeypatch.setattr(config.settings, "database_path", str(tmp_path / "t.sqlite3"))
     monkeypatch.setattr(config.settings, "ollama_embed_model", "")
     with TestClient(app) as client:
-        client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})
+        def upload(resume):
+            client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+        upload(RESUME)
         job = client.post("/jobs", json={"title": "Planner", "company": "Contoso",
                                          "description": "Plan deliveries and keep records.",
                                          "kind_of_role": "other"}).json()
@@ -33,6 +35,7 @@ def draft_of(tmp_path, monkeypatch):
             response = client.post(f"/jobs/{job['id']}/{path}", **body)
             assert response.status_code == 200, response.text
             return response.json()
+        ask.upload = upload
         yield ask
 
 
@@ -111,3 +114,39 @@ def test_what_the_user_writes_is_not_changed(draft_of):
     draft["suggested_bullets"][0]["proposed_bullet"] = edited
     checked = draft_of("recheck", {}, json={"draft": draft})
     assert checked["suggested_bullets"][0]["proposed_bullet"] == edited
+
+
+OTHER_LINES = """Robin Vale
+EXPERIENCE
+Office Clerk, Fabrikam (2021 - Present)
+- Head office reception, post and visitor records for the depot.
+- Answer customer calls and coach bookings by phone for three regions.
+- Plan weekly van routes for drivers in Excel.
+- Check sales reports and process customer refunds in SAP.
+Stock Assistant, Litware (2018 - 2021)
+- Counted garden tools in two warehouses every month."""
+
+
+@pytest.mark.parametrize("written, flagged", [
+    # The source has the word as a noun, so the draft's verb is made up.
+    ("Headed office reception, post and visitor records for the depot.", "headed"),
+    ("Answered customer calls and coached bookings by phone for three regions.", "coached"),
+    # Over, by the sentence's own words.
+    ("Planned weekly van routes for drivers in Excel last year.", None),
+    ("Planned weekly van routes for drivers in Excel from 2018 to 2021.", None),
+    # Not what the user did, or not only.
+    ("Planned by a colleague, weekly van routes for drivers in Excel.", None),
+    ("Planned weekly van routes for drivers in Excel, then put prices online.", None),
+    ("Checked processed customer refunds and sales reports in SAP.", None),
+])
+def test_a_rewrite_never_hides_a_flag_or_changes_what_is_said(draft_of, written, flagged):
+    draft_of.upload(OTHER_LINES)
+    [bullet] = resume_draft(draft_of, written)["suggested_bullets"]
+    assert bullet["proposed_bullet"] == written
+    if flagged:
+        assert flagged in [flag["word"] for flag in bullet["sentences"][0]["flags"]]
+
+
+def test_work_placed_at_another_employer_keeps_its_tense(draft_of):
+    written = "At Litware, I booked and checked deliveries for a shop with 900 customers."
+    assert letter_text(draft_of, written) == written
