@@ -953,7 +953,7 @@ with letter_tab:
         length = letter["length"]
         words = (f"{length['words']} words without the opening, the closing and your reason for "
                  f"changing role; the target is {length['min']}–{length['max']} words.")
-        st.info(words) if length["long"] else st.caption(words)
+        (st.info if length["long"] else st.caption)(words)
         side_panel.review("letter")
 
         if letter.get("gaps"):
