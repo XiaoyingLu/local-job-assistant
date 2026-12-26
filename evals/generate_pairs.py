@@ -1,5 +1,5 @@
 """Generate a resume draft and a letter for every posting in a candidate's own database, from
-today's prompts and from the new ones, for scoring against the trust bar (evals/trust_bar.py).
+the app's first prompts and from the current ones, for scoring against the trust bar (evals/trust_bar.py).
 
     python -m evals.generate_pairs evals/cases/private/my_set --database robin.sqlite3
 
