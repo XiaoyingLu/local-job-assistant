@@ -22,7 +22,8 @@ from backend.app.db import connect
 from backend.app.eval_capture import build_eval_case
 from backend.app.main import load_positions, load_profile, load_sources
 from evals.rule_sets import ORIGINAL, SENTENCE, RuleSet
-from evals.trust_bar import DRAFTS, KINDS_OF_ROLE, using_database, wait_for_others
+from evals.trust_bar import (DRAFTS, SCORED_ROLES, refuse_mixed_roles, using_database,
+                             wait_for_others)
 
 # Part of the trust bar's set: the prompts its drafts come from.
 PART_RULES = {"natural": ORIGINAL, "clean": SENTENCE}
@@ -105,9 +106,10 @@ def generate_pairs(folder: Path, database: Path, parts: list[str]) -> bool:
     with using_database(database), waiting_for_others():
         with connect() as conn:
             jobs = [dict(row) for row in conn.execute("SELECT * FROM jobs ORDER BY id")]
-        jobs = [job for job in jobs if job["kind_of_role"] in KINDS_OF_ROLE]
+        jobs = [job for job in jobs if job["kind_of_role"] in SCORED_ROLES]
         if not jobs:
-            raise ValueError(f"No jobs in {database} of kind {' or '.join(KINDS_OF_ROLE)}")
+            raise ValueError(f"No jobs in {database} of kind {' or '.join(SCORED_ROLES)}")
+        refuse_mixed_roles(job["kind_of_role"] for job in jobs)
         results = [generate_case(folder / f"{database.stem}-{job['id']}-{part}.json", job, part,
                                  lambda line: print(line, flush=True))
                    for job in jobs for part in parts]

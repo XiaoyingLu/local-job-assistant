@@ -8,7 +8,7 @@ Count and compare, with and without the saved judge answers (no model needed):
 
 The folder holds eval cases (*.json) and labels.jsonl; the README describes both. The checks
 are those the app uses for every job. A folder of drafts for `other` jobs is compared with the
-smaller pass marks of issue #88 instead of the trust bar.
+pass marks of issue #88 instead of the trust bar; these need clean and planted drafts only.
 """
 import argparse
 import json
@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,9 +29,9 @@ from evals.rule_sets import SENTENCE
 from evals.run_eval import recheck, verified_evidence
 
 PARTS = ("natural", "clean", "planted")
-ROLES = ("solutions_engineer", "data_analyst")
+ROLES = ("solutions_engineer", "data_analyst")  # those of the trust bar
 OTHER = "other"
-KINDS_OF_ROLE = (*ROLES, OTHER)
+SCORED_ROLES = (*ROLES, OTHER)
 DRAFTS = {"resume": "mock_response", "letter": "mock_letter_response"}  # kind: field of a case
 # Kinds of planted error, and of every 10 how many must be caught.
 PLANTED = {"wrong_employer": 10, "dropped_qualifier": 10, "raised_verb": 9, "merged_facts": 9}
@@ -61,6 +61,12 @@ class Draft:
     sentences: list[Sentence]
 
 
+def refuse_mixed_roles(roles: Iterable[str]) -> None:
+    if len({role == OTHER for role in roles}) > 1:
+        raise ValueError("Jobs of kind other have pass marks of their own: keep them in a "
+                         "database and a folder of their own")
+
+
 def load_cases(folder: Path) -> list[dict]:
     cases = [json.loads(path.read_text()) for path in sorted(folder.glob("*.json"))]
     if not cases:
@@ -69,12 +75,10 @@ def load_cases(folder: Path) -> list[dict]:
     for case in cases:
         if names[case["name"]] > 1:
             raise ValueError(f"Two cases are named {case['name']}")
-        if case.get("part") not in PARTS or case.get("kind_of_role") not in KINDS_OF_ROLE:
+        if case.get("part") not in PARTS or case.get("kind_of_role") not in SCORED_ROLES:
             raise ValueError(f"{case['name']}: part must be one of {', '.join(PARTS)}, and "
-                             f"kind_of_role one of {', '.join(KINDS_OF_ROLE)}")
-    if len({case["kind_of_role"] == OTHER for case in cases}) > 1:
-        raise ValueError("Drafts for other jobs have their own pass marks: score them in a "
-                         "folder of their own")
+                             f"kind_of_role one of {', '.join(SCORED_ROLES)}")
+    refuse_mixed_roles(case["kind_of_role"] for case in cases)
     return cases
 
 
@@ -338,7 +342,7 @@ def count_rows(view: View) -> list[list]:
     rows = [["part", "role", "draft", "drafts", "caught", "missed", "borderline caught",
              "borderline missed", "false flags avg", "worst"]]
     for part in PARTS:
-        for role in (*KINDS_OF_ROLE, None):
+        for role in (*SCORED_ROLES, None):
             for kind in DRAFTS:
                 count = view.count(part, role, kind)
                 if count.drafts:

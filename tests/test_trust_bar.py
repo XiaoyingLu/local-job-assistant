@@ -220,7 +220,7 @@ def test_other_jobs_over_one_limit_fail_that_mark(folder, missed, change, failed
 def test_other_jobs_are_not_scored_together_with_the_kinds_of_the_trust_bar(folder):
     folder.case("a", [CLEAN], role="other")
     folder.case("b", [CLEAN])
-    with pytest.raises(ValueError, match="folder of their own"):
+    with pytest.raises(ValueError, match="of their own"):
         folder.score()
 
 

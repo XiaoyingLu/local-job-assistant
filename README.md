@@ -319,7 +319,7 @@ python -m evals.trust_bar score evals/cases/private/my_set   # count and compare
 `score` prints the counts and every pass mark twice, without and with the judge, then the claims only the judge caught. With the judge, the bar cannot be met until every sentence is judged. The lines after "KEEP LOCAL" quote the drafts: do not publish them.
 
 A set is a folder inside `evals/cases/private/`, which git ignores. The other eval commands and `pytest` do not read such folders. It holds:
-- **Cases** (`*.json`), in the form that capturing writes, with either draft or both, a unique `name`, and two more fields: `kind_of_role` (`solutions_engineer` or `data_analyst`) and `part`. The part is `natural` for drafts from the app's first prompts, `clean` for drafts from the current ones, or `planted` for copies of the clean drafts with planted errors.
+- **Cases** (`*.json`), in the form that capturing writes, with either draft or both, a unique `name`, and two more fields: `kind_of_role` (`solutions_engineer` or `data_analyst`, or `other` in a folder of its own) and `part`. The part is `natural` for drafts from the app's first prompts, `clean` for drafts from the current ones, or `planted` for copies of the clean drafts with planted errors.
 - **Labels** (`labels.jsonl`), one per line:
 ```json
 {"case": "robin-1", "unit": "R2", "cls": "U", "claim": "led the migration"}
@@ -336,7 +336,7 @@ python -m evals.generate_pairs evals/cases/private/my_set --database path/to/rob
 ```
 It writes two cases per posting, each with a resume draft and a letter: `robin-1-natural` from the app's first prompts and `robin-1-clean` from the current ones, whose letters use the suggested facts as they are. Every draft is saved at once, so the command can be stopped and run again to go on, and it waits while another program is connected to Ollama. The checks run as part of drafting, but what they find is neither shown nor saved, so these stay test drafts. A letter whose lengthening request fails is made again by the next run. Do not change the prompts between runs of one set: only a change of sources, posting or model is noticed. Run it once per candidate, with the same folder. `--part clean` makes only the drafts from the current prompts.
 
-Drafts for jobs of kind `other` go in a folder of their own, since they are compared with smaller pass marks: see [Other jobs](#other-jobs).
+Drafts for jobs of kind `other` go in a folder of their own, made from a database of their own, since they have pass marks of their own: see [Other jobs](#other-jobs).
 
 Freeze the labels before any check runs on the drafts. `evals/unseen_labels.sha256` and `evals/unseen_2_labels.sha256` hold the checksums of the drafts and labels of the first and second unseen sets, and `evals/unseen_other_labels.sha256` those of the set for `other` jobs. The sets stay local, so a later change can be seen and reported. From the repo root:
 ```bash
@@ -410,7 +410,7 @@ Software engineer and other jobs kept the app's first prompts and checks until a
 - The unchanged drafts repeat their sources almost word for word, and no unsupported claim or borderline rewording was found in them. So they say nothing about misses.
 - The planted errors are 5 each of wrong employer, dropped qualifier, raised verb and merged facts. Without the judge, one raised verb is missed.
 - 20 of the 23 false flags come only from the judge. The causes are in issues of their own, linked from [#88](https://github.com/XiaoyingLu/local-job-assistant/issues/88).
-- The labels were made by Claude, by rules written before the drafts were read, and frozen before any check ran. None was uncertain, so the user reviewed none. A wish or an opinion about fit gets no label, but the experience or ability it names is a claim.
+- The labels were made by Claude, by rules written before the drafts were read, and frozen before any check ran. None was uncertain, so the user reviewed none. The session that labelled had not read the check code or word lists, but it had read the posted results of earlier rounds, and it wrote the candidates and the planted errors too. A wish or an opinion about fit gets no label, but the experience or ability it names is a claim.
 
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:

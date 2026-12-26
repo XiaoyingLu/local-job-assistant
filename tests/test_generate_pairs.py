@@ -1,5 +1,6 @@
 """Generating resume-and-letter pairs for the unseen test, with only Ollama faked."""
 import json
+import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 from backend.app import ollama_client
@@ -94,14 +95,28 @@ def test_each_posting_gives_a_pair_from_todays_prompts_and_one_from_the_new_ones
         assert [item["project"] for item in case["evidence"]] == ["Returns screen"]
 
 
-def test_one_part_can_be_made_alone_for_jobs_of_another_kind(run, candidate, ollama, monkeypatch):
+def add_job(database, monkeypatch, kind):
     with monkeypatch.context() as patch:
-        patch.setattr(settings, "database_path", str(candidate))
+        patch.setattr(settings, "database_path", str(database))
         TestClient(app).post("/jobs", json={"title": "Receptionist", "company": "Contoso",
-                                            "description": POSTING, "kind_of_role": "other"})
+                                            "description": POSTING, "kind_of_role": kind})
+
+
+def test_one_part_can_be_made_alone_for_other_jobs(run, candidate, ollama, monkeypatch):
+    with sqlite3.connect(candidate) as conn:
+        conn.execute("DELETE FROM jobs")
+    add_job(candidate, monkeypatch, "other")
     assert run("--part", "clean") == 0
-    assert sorted((c["kind_of_role"], c["part"]) for c in saved(run.folder).values()) == [
-        ("data_analyst", "clean"), ("other", "clean"), ("solutions_engineer", "clean")]
+    [case] = trust_bar.load_cases(run.folder)
+    assert (case["kind_of_role"], case["part"]) == ("other", "clean")
+
+
+def test_other_jobs_are_not_drafted_together_with_the_kinds_of_the_trust_bar(
+        run, candidate, ollama, monkeypatch, capsys):
+    add_job(candidate, monkeypatch, "other")
+    assert run() == 1
+    assert "of their own" in capsys.readouterr().err
+    assert ollama.prompts == []
 
 
 def test_what_the_checks_find_is_neither_saved_nor_shown(run, capsys):
