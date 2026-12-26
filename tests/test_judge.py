@@ -49,6 +49,8 @@ class Granite:
         if self.failure:
             return self.failure
         p = self.yes.get(json["messages"][-1]["content"], 0.001)
+        if callable(p):  # it depends on the source
+            p = p(json["messages"][1]["content"])
         top = sorted(({"token": f" {word}", "logprob": math.log(q)}
                       for word, q in (("yes", p), ("no", 1 - p))), key=lambda t: -t["logprob"])
         said = top[0]
@@ -282,6 +284,50 @@ def test_the_judge_sees_the_label_that_stands_in_the_heading(api, granite):
     judged(api, api.resume_draft(labelled, CLEAN))
     assert granite.document(labelled).endswith("in Rust with a humidity sensor. (side project)")
     assert granite.document(CLEAN).endswith("after each nightly import.")
+
+
+# --- A second look at the closest source ------------------------------------------------
+
+def flagged_by_all(closest=0.001):
+    """Flagged by all sources together, and with this probability by the closest one alone."""
+    return lambda document: 0.9 if RESUME in document else closest
+
+
+def documents(granite, sentence):
+    return [r["messages"][1]["content"] for r in granite.requests
+            if r["messages"][-1]["content"] == sentence]
+
+
+@pytest.mark.parametrize("closest, status", [(0.0199, "not_flagged"), (0.0201, "flagged")])
+def test_a_summary_or_letter_sentence_is_flagged_only_if_its_closest_source_does_not_back_it(
+        api, granite, closest, status):
+    granite.yes = dict.fromkeys((CLEAN, ALSO_CLEAN), flagged_by_all(closest))
+    assert statuses(judged(api, api.letter(CLEAN))) == {CLEAN: status}
+    assert statuses(judged(api, api.resume_draft(summary=ALSO_CLEAN))) == {ALSO_CLEAN: status}
+    everything, line = documents(granite, CLEAN)
+    assert RESUME in everything and RECORD["content"] in everything
+    # Without its job: a misread heading would back a wrong employer.
+    assert line == ("Resume line: Wrote SQL queries to check inventory records after each "
+                    "nightly import.")
+
+
+# The judge does not notice that a label is missing when it reads only the labelled source.
+@pytest.mark.parametrize("text, status", [
+    ("I showed warehouse supervisors the returns screen.", "flagged"),
+    ("As a volunteer, I showed warehouse supervisors the returns screen.", "not_flagged")])
+def test_a_sentence_without_its_label_gets_no_second_look(api, granite, text, status):
+    granite.yes = {text: flagged_by_all()}
+    assert statuses(judged(api, api.letter(text))) == {text: status}
+    assert len(documents(granite, text)) == (1 if status == "flagged" else 2)
+
+
+def test_study_under_a_degree_gets_no_second_look(api, granite):
+    resume = f"{RESUME}\nEDUCATION\nBSc Computer Science, Fabrikam College\n2015 - 2018\n" \
+             "- Built a compiler for a small teaching language in Haskell with parser tests."
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    text = "I built a compiler for a small teaching language in Haskell."
+    granite.yes = {text: flagged_by_all()}
+    assert statuses(judged(api, api.letter(text))) == {text: "flagged"}
 
 
 # --- A bullet whose original_context is a heading ---------------------------------------

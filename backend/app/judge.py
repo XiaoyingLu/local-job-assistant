@@ -8,12 +8,15 @@ import hashlib
 import math
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from backend.app.config import settings
 from backend.app.db import connect
 from backend.app.ollama_client import chat
 from backend.app.services import best_resume_line
-from backend.app.source_facts import line_for_heading, source_facts, unsaid_labels
+from backend.app.short_letters import EDUCATION_SECTION_RE
+from backend.app.source_facts import (
+    SourceFact, line_for_heading, source_facts, stated_qualifiers, unsaid_labels,
+)
 
 CHECKING = "checking"
 FLAGGED = "flagged"
@@ -87,28 +90,68 @@ def bullet_source(bullet: dict, resume_text: str, evidence: list[dict]) -> str:
     """The resume line and cited records of a bullet, or "" when it has neither."""
     line = bullet_line(bullet, resume_text)
     cited = [record_text(item) for item in evidence if item["id"] in bullet["evidence_ids"]]
-    # The judge does not see the heading above the line.
-    label = unsaid_labels(resume_text).get(line)
-    return "\n".join(([f"Resume line: {line}" + (f" ({label})" if label else "")] if line else [])
-                     + cited)
+    return "\n".join(([line_text(line, unsaid_labels(resume_text))] if line else []) + cited)
+
+
+def line_text(line: str, labels: dict[str, str]) -> str:
+    """A resume line as the judge reads it, with its label, since the heading above is not shown."""
+    return f"Resume line: {line}" + (f" ({labels[line]})" if line in labels else "")
+
+
+def closest_source(sentence: dict, facts: list[SourceFact], labels: dict[str, str],
+                   evidence: list[dict]) -> str:
+    """The source fact of a checked summary or letter sentence, or "" when it has none or the
+    sentence leaves out its label: the judge does not notice that when it reads only that
+    source. A resume line comes without its job, since a misread heading would back a wrong
+    employer."""
+    source = sentence["source"]
+    fact = source and next((f for f in facts if not f.is_header and f.as_dict() == source), None)
+    if not fact:
+        return ""
+    needed = fact.qualifiers or (
+        {"coursework"} if EDUCATION_SECTION_RE.search(fact.section) else set())
+    if needed - stated_qualifiers(sentence["text"]):
+        return ""
+    if fact.record_id is not None:
+        return next(record_text(item) for item in evidence if item["id"] == fact.record_id)
+    return line_text(fact.text, labels)
 
 
 def sentences_to_judge(output: dict, resume_text: str, evidence: list[dict],
-                       everything: str) -> Iterator[tuple[dict, str | None]]:
-    """Every sentence of a checked draft or letter with the source to judge it by, which is
-    None for a stock line or one the app wrote."""
+                       everything: str) -> Iterator[tuple[dict, list[str]]]:
+    """Every sentence of a checked draft or letter with the sources to judge it by, one after
+    the other: it is flagged only if each of them flags it. A stock line or one the app wrote
+    has no sources to judge it by.
+
+    Given all sources at once, the judge often flags a sentence that repeats one of them, so
+    after them its closest source alone is asked about too."""
     for bullet in output.get("suggested_bullets", []):
         source = bullet_source(bullet, resume_text, evidence) or everything
-        yield from ((sentence, source) for sentence in bullet["sentences"])
-    yield from ((sentence, everything) for sentence in output.get("summary_sentences", []))
+        yield from ((sentence, [source]) for sentence in bullet["sentences"])
+    facts, labels = source_facts(resume_text, evidence), unsaid_labels(resume_text)
+
+    def sources(sentence):
+        closest = closest_source(sentence, facts, labels, evidence)
+        return [everything, closest] if closest else [everything]
+
+    yield from ((sentence, sources(sentence)) for sentence in output.get("summary_sentences", []))
     for paragraph in output.get("paragraphs", []):
         for sentence in paragraph["sentences"]:
             stock = sentence.get("app_written") or STOCK_RE.fullmatch(sentence["text"])
-            yield sentence, None if stock else everything
+            yield sentence, [] if stock else sources(sentence)
 
 
-def status(probability: float) -> str:
-    return FLAGGED if probability >= FLAG_FROM else NOT_FLAGGED
+def judge_sentence(text: str, sources: list[str], answer: Callable[[str, str], float | None]
+                   ) -> str | None:
+    """The status of a sentence, or None when answer(text, source) gives no probability. Stops
+    at the first source that does not flag it."""
+    for source in sources:
+        probability = answer(text, source)
+        if probability is None:
+            return None
+        if probability < FLAG_FROM:
+            return NOT_FLAGGED
+    return FLAGGED if sources else NOT_FLAGGED
 
 
 def add_statuses(output: dict, resume_text: str, evidence: list[dict], ask: bool = False) -> dict:
@@ -116,36 +159,39 @@ def add_statuses(output: dict, resume_text: str, evidence: list[dict], ask: bool
     first. The other sentences are marked as still checking, or with ask, sent to the model."""
     everything = all_sources(resume_text, evidence)
     waiting = []
-    for sentence, source in sentences_to_judge(output, resume_text, evidence, everything):
-        if source is None:
-            sentence["judge"] = NOT_FLAGGED
-        elif not settings.ollama_judge_model:
+    for sentence, sources in sentences_to_judge(output, resume_text, evidence, everything):
+        if sources and not settings.ollama_judge_model:
             sentence["judge"] = NOT_CHECKED
-        elif (probability := stored_answer(sentence["text"], source)) is not None:
-            sentence["judge"] = status(probability)
+        elif found := judge_sentence(sentence["text"], sources, stored_answer):
+            sentence["judge"] = found
         else:
             sentence["judge"] = CHECKING
-            waiting.append((sentence, source))
+            waiting.append((sentence, sources))
     if ask:
         ask_model(waiting, context_size(everything))
     return output
 
 
-def ask_model(waiting: list[tuple[dict, str]], num_ctx: int) -> None:
+def ask_model(waiting: list[tuple[dict, list[str]]], num_ctx: int) -> None:
     for sentence, _ in waiting:
         sentence["judge"] = NOT_CHECKED
-    for sentence, source in waiting:
-        with asking:
-            probability = stored_answer(sentence["text"], source)
-            if probability is None:
-                try:
-                    probability = yes_probability(sentence["text"], source, num_ctx)
-                except RuntimeError:
-                    return  # Ollama or the model is unavailable, so the rest would fail too
-                if probability is None:
-                    continue
-                store_answer(sentence["text"], source, probability)
-        sentence["judge"] = status(probability)
+    for sentence, sources in waiting:
+        try:
+            sentence["judge"] = judge_sentence(
+                sentence["text"], sources, lambda *asked: answer(*asked, num_ctx)) or NOT_CHECKED
+        except RuntimeError:
+            return  # Ollama or the model is unavailable, so the rest would fail too
+
+
+def answer(text: str, source: str, num_ctx: int) -> float | None:
+    """The stored answer, or else the model's, which is then stored."""
+    with asking:
+        probability = stored_answer(text, source)
+        if probability is None:
+            probability = yes_probability(text, source, num_ctx)
+            if probability is not None:
+                store_answer(text, source, probability)
+    return probability
 
 
 def context_size(source: str) -> int:
@@ -196,9 +242,9 @@ source says instead. If none do, say that you found no problem. Do not rewrite t
 
 def explain(sentence: dict, output: dict, resume_text: str, evidence: list[dict]) -> str:
     """A guess by the general model at why the judge flagged a sentence of output, from the
-    source the judge read. Changes no flag. RuntimeError when there is no answer."""
+    first source the judge read. Changes no flag. RuntimeError when there is no answer."""
     everything = all_sources(resume_text, evidence)
-    source = next(source for found, source in sentences_to_judge(
+    source = next(sources[0] for found, sources in sentences_to_judge(
         output, resume_text, evidence, everything) if found is sentence)
     reply = chat({
         "model": settings.ollama_model,
