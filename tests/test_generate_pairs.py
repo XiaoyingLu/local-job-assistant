@@ -100,8 +100,7 @@ def test_one_part_can_be_made_alone_for_jobs_of_another_kind(run, candidate, oll
         TestClient(app).post("/jobs", json={"title": "Receptionist", "company": "Contoso",
                                             "description": POSTING, "kind_of_role": "other"})
     assert run("--part", "clean") == 0
-    cases = trust_bar.load_cases(run.folder)
-    assert sorted((c["kind_of_role"], c["part"]) for c in cases) == [
+    assert sorted((c["kind_of_role"], c["part"]) for c in saved(run.folder).values()) == [
         ("data_analyst", "clean"), ("other", "clean"), ("solutions_engineer", "clean")]
 
 

@@ -334,12 +334,15 @@ To make the `natural` and `clean` drafts, save a fictional candidate and the pos
 ```bash
 python -m evals.generate_pairs evals/cases/private/my_set --database path/to/robin.sqlite3
 ```
-It writes two cases per posting, each with a resume draft and a letter: `robin-1-natural` from the app's first prompts and `robin-1-clean` from the current ones, whose letters use the suggested facts as they are. Every draft is saved at once, so the command can be stopped and run again to go on, and it waits while another program is connected to Ollama. The checks run as part of drafting, but what they find is neither shown nor saved, so these stay test drafts. A letter whose lengthening request fails is made again by the next run. Do not change the prompts between runs of one set: only a change of sources, posting or model is noticed. Run it once per candidate, with the same folder.
+It writes two cases per posting, each with a resume draft and a letter: `robin-1-natural` from the app's first prompts and `robin-1-clean` from the current ones, whose letters use the suggested facts as they are. Every draft is saved at once, so the command can be stopped and run again to go on, and it waits while another program is connected to Ollama. The checks run as part of drafting, but what they find is neither shown nor saved, so these stay test drafts. A letter whose lengthening request fails is made again by the next run. Do not change the prompts between runs of one set: only a change of sources, posting or model is noticed. Run it once per candidate, with the same folder. `--part clean` makes only the drafts from the current prompts.
 
-Freeze the labels before any check runs on the drafts. `evals/unseen_labels.sha256` and `evals/unseen_2_labels.sha256` hold the checksums of the drafts and labels of the first and second unseen sets, which stay local, so a later change can be seen and reported. From the repo root:
+Drafts for jobs of kind `other` go in a folder of their own, since they are compared with smaller pass marks: see [Other jobs](#other-jobs).
+
+Freeze the labels before any check runs on the drafts. `evals/unseen_labels.sha256` and `evals/unseen_2_labels.sha256` hold the checksums of the drafts and labels of the first and second unseen sets, and `evals/unseen_other_labels.sha256` those of the set for `other` jobs. The sets stay local, so a later change can be seen and reported. From the repo root:
 ```bash
 shasum -a 256 -c evals/unseen_labels.sha256
 shasum -a 256 -c evals/unseen_2_labels.sha256
+shasum -a 256 -c evals/unseen_other_labels.sha256
 ```
 
 How it counts:
@@ -392,6 +395,22 @@ Software engineer and other jobs kept the app's first prompts and checks until a
 - Of the 20 false flags of the current setup, 13 come only from the judge, which caught nothing here that the word checks missed. 6 are record ids that the model made up, which are dropped since.
 - The labels were made by Claude and not reviewed by the user. They were frozen before any check result was seen, but the list showed which setup wrote each sentence.
 - No jobs of the kind `other` were compared.
+
+### Other jobs
+**Not good enough yet: with the judge, there are too many false flags.** Measured on 2026-12-26 with the checks as of 37f6c83, on two new fictional candidates (a clinic administrator and a hotel host) and six public postings in healthcare, human resources, office work, hospitality, events and recruiting. The current prompts wrote 6 pairs of a resume draft and a letter, and 20 errors were planted in copies of them. This is too small to show that the trust bar is met: it only shows whether these jobs do clearly worse.
+
+| Measure (on fictional candidates) | Pass mark, with judge | Without judge | With judge |
+|---|---|---|---|
+| Planted errors missed | at most 2 of 20 | 1 | 0 |
+| Unsupported claims missed in the unchanged drafts | 0 | 0 of 0 | 0 of 0 |
+| False flags per draft, average | at most 1.5 | 0.25 | **1.92** |
+| False flags per resume draft, average (worst) | | 0.17 (1) | 1.67 (6) |
+| False flags per letter, average (worst) | | 0.33 (2) | 2.17 (3) |
+
+- The unchanged drafts repeat their sources almost word for word, and no unsupported claim or borderline rewording was found in them. So they say nothing about misses.
+- The planted errors are 5 each of wrong employer, dropped qualifier, raised verb and merged facts. Without the judge, one raised verb is missed.
+- 20 of the 23 false flags come only from the judge. The causes are in issues of their own, linked from [#88](https://github.com/XiaoyingLu/local-job-assistant/issues/88).
+- The labels were made by Claude, by rules written before the drafts were read, and frozen before any check ran. None was uncertain, so the user reviewed none. A wish or an opinion about fit gets no label, but the experience or ability it names is a claim.
 
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
