@@ -1,4 +1,4 @@
-"""Each job has a kind of role, chosen by the user, that decides how it is drafted."""
+"""Each job has a kind of role, chosen by the user. Every kind is drafted and checked alike."""
 import io
 import json
 import sqlite3
@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from backend.app import config, services
 from backend.app.main import app
 from evals import run_eval
+from tests.test_letter_facts import letters, ticked  # noqa: F401
 
 KINDS = ["solutions_engineer", "data_analyst", "software_engineer", "other"]
 JOB = {"title": "Search Engineer", "company": "Example Co",
@@ -102,23 +103,25 @@ def prompts(client, monkeypatch):
         return json.dumps(LETTER if "cover letter" in prompt else DRAFT)
 
     monkeypatch.setattr(services, "generate", fake_generate)
-    monkeypatch.setattr(config.settings, "letter_expand", False)
     client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})
     return sent
 
 
-@pytest.mark.parametrize("path, body", [
-    ("tailor", None), ("cover-letter", None), ("cover-letter/expand", {"letter": LETTER})])
-def test_drafting_without_a_kind_asks_for_one_and_does_not_guess(client, prompts, path, body):
+@pytest.mark.parametrize("path", ["tailor", "cover-letter", "cover-letter/facts"])
+def test_drafting_without_a_kind_asks_for_one_and_does_not_guess(client, prompts, path):
     job_id = client.post("/jobs", json=JOB).json()["id"]
-    refused = client.post(f"/jobs/{job_id}/{path}", json=body)
+    refused = client.post(f"/jobs/{job_id}/{path}")
     assert refused.status_code == 400
     assert "kind of role" in refused.json()["detail"]
     assert prompts == []
     assert client.get(f"/jobs/{job_id}").json()["kind_of_role"] is None
 
-    client.patch(f"/jobs/{job_id}", json={"kind_of_role": "other"})
-    assert client.post(f"/jobs/{job_id}/{path}", json=body).status_code == 200
+
+def test_every_kind_gets_the_same_letter(letters):  # noqa: F811
+    first, *others = [
+        letters.write(ticked(letters.suggest(job_id)), job_id).json()
+        for job_id in map(letters.job, KINDS)]
+    assert first["paragraphs"][1]["sentences"] and others == [first] * 3
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -160,40 +163,29 @@ def drafted_job(client, kind):
     return job_id
 
 
-@pytest.mark.parametrize("kind, restates", [
-    ("solutions_engineer", True), ("data_analyst", True),
-    ("software_engineer", False), ("other", False)])
-def test_only_solutions_and_data_jobs_are_asked_to_restate_source_facts(client, prompts, kind, restates):
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_kind_is_asked_to_restate_source_facts(client, prompts, kind):
     drafted_job(client, kind)
     [prompt] = prompts
     for rule in ("coursework", "Do not praise", "which source facts to choose",
-                 '"skilled in', "Do not mention the target job"):
-        assert (rule in prompt) == restates, rule
-    # Today's rules on verbs, numbers, merged facts and gaps hold for every kind.
-    for rule in ("Reviewing code is not mentoring", "Use only numbers that appear",
+                 '"skilled in', "Do not mention the target job",
+                 "Reviewing code is not mentoring", "Use only numbers that appear",
                  "combine facts from different lines", "goes in gaps"):
-        assert rule in prompt
+        assert rule in prompt, rule
 
 
 NOTE = "Ask Sam, who ran the calls."
 
 
-@pytest.mark.parametrize("kind, sent", [
-    ("solutions_engineer", False), ("data_analyst", False),
-    ("software_engineer", True), ("other", True)])
-def test_evidence_note_is_sent_only_for_software_and_other_jobs(client, prompts, kind, sent):
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_evidence_note_is_never_sent(client, prompts, kind):
     client.post("/experience", json={
         "category": "Demo", "company": "Fabrikam", "content": "Joined four onboarding calls.",
         "skills": ["Python"], "evidence_note": NOTE, "verified": True})
-    job_id = drafted_job(client, kind)
-    if sent:  # letters for the other jobs are covered in test_letter_facts.py
-        client.post(f"/jobs/{job_id}/cover-letter")
-        client.post(f"/jobs/{job_id}/cover-letter/expand", json={"letter": LETTER})
-    assert len(prompts) == (3 if sent else 1)
-    for prompt in prompts:
-        assert "Joined four onboarding calls." in prompt
-        assert (NOTE in prompt) == sent
-        assert ("Evidence note" in prompt) == sent
+    drafted_job(client, kind)
+    [prompt] = prompts  # letters are covered in test_letter_facts.py
+    assert "Joined four onboarding calls." in prompt
+    assert NOTE not in prompt and "Evidence note" not in prompt
 
 
 def test_draft_of_a_job_without_a_kind_can_still_be_rechecked(client, prompts):

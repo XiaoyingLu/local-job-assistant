@@ -1,4 +1,4 @@
-"""Evidence checks by sentence, for solutions engineer and data analyst jobs.
+"""Evidence checks by sentence.
 
 Every sentence of a bullet, summary or letter paragraph gets its closest source fact
 and its own flags. The checks are those in services.py, without a few words that claim
@@ -16,8 +16,8 @@ from backend.app.services import (
     checked_letter_text, evidence_source_text, own_sources, source_actions, specific_keys, terms,
 )
 from backend.app.source_facts import (
-    LIKELY_MATCH, SourceFact, clear_matches, closest_fact, employers_at, employers_named, same_employer, source_facts,
-    split_lead, stated_qualifiers,
+    CLEAR_MATCH, LIKELY_MATCH, SourceFact, clear_matches, closest_fact, employers_at, employers_named,
+    same_employer, same_project, source_facts, split_lead, stated_qualifiers, unsaid_labels,
 )
 
 # --- Sentences ---------------------------------------------------------------------
@@ -185,11 +185,15 @@ def word_flag(word: str, check: str, sentence: str, outcome_keys: set[str],
 RULE_KINDS = ("dropped_qualifier", "wrong_employer", "widened_years")
 
 
-def dropped_qualifier(sentence: str, matches: list[SourceFact]) -> list[dict]:
+def dropped_qualifier(sentence: str, matches: list[SourceFact],
+                      labelled: list[SourceFact] = ()) -> list[dict]:
     """A flag when a sentence restates study, volunteering or a hobby without saying so.
-    The word is the missing qualifier."""
+    The word is the missing qualifier. labelled are facts for which its paragraph has already
+    said so, which holds for the rest of the same project."""
     said = stated_qualifiers(sentence)
-    if not matches or any(not fact.qualifiers or fact.qualifiers & said for fact in matches):
+    if not matches or any(
+            not fact.qualifiers or fact.qualifiers & said
+            or any(same_project(fact, earlier) for earlier in labelled) for fact in matches):
         return []
     return [flag("dropped_qualifier", min(matches[0].qualifiers), "dropped_qualifier")]
 
@@ -206,6 +210,12 @@ def wrong_employer(sentence: str, matches: list[SourceFact], named: set[str]) ->
     names = sorted(n for n in named if not any(m.startswith(f"{n} ") for m in named))
     return [{**flag("wrong_employer", ", ".join(names), "wrong_employer"),
              "source_employer": matches[0].employer}]
+
+
+# Where a letter paragraph turns to paid work without naming an employer.
+PAID_RE = re.compile(
+    r"\b(?:at work|professionally|paid|paying|employed|clients?|(?:my|day|full-time) job)\b",
+    re.IGNORECASE)
 
 
 class Sources:
@@ -234,17 +244,18 @@ class Sources:
                  "unsupported_job_terms"),
                 (claim_rules.raised_verbs(claim, near), "scope_verb", "unsupported_actions"),
                 (claim_rules.tied_facts(claim, facts), "other_source", "mixed_source_terms"),
-                (claim_rules.added_results(claim, near), "added_outcome", "unsupported_outcomes"),
+                (claim_rules.added_results(claim, near, facts), "added_outcome", "unsupported_outcomes"),
                 (claim_rules.widened_years(
                     claim, self.resume_text, {fact.employer for fact in self.facts}),
                  "widened_years", "widened_years")):
             yield from (flag(kind, word, check) for word in words)
 
     def check_sentence(self, text: str, claim: str, cited_ids: list[int],
-                       named: set[str] = frozenset(), **options) -> dict:
+                       named: set[str] = frozenset(), labelled: list[SourceFact] = (),
+                       **options) -> dict:
         """The source fact and flags of one sentence. claim is the part of it that says
         something about the user, named the employers that the letter paragraph last named, or
-        that a resume sentence says the work was done at."""
+        that a resume sentence says the work was done at. labelled is as in dropped_qualifier."""
         whole_claim, claim = claim, NO_CLAIM_RE.sub(" ", claim)
         source = closest_fact(claim, self.all_facts, cited_ids)
         found = check_claim(claim, cited_ids, self.job_description, self.resume_text,
@@ -268,7 +279,7 @@ class Sources:
         flags = {key: f for key, f in flags.items()
                  if not (source and (claim_rules.plain_rewording(f["word"], source.text)
                                      # The label may stand only in the heading above the source.
-                                     or key in map(canonical, source.qualifiers)))}
+                                     or key in map(canonical, [*source.qualifiers, *source.label.split()])))}
         for found_flag in self.claim_flags(whole_claim):
             key = canonical(found_flag["word"].split()[0])
             if key not in flags or flags[key]["confirmable"]:
@@ -281,16 +292,32 @@ class Sources:
             if earlier and f not in cleared:
                 f["earlier_confirmation"] = earlier
         matches = clear_matches(claim, self.facts)
-        rules = dropped_qualifier(text, matches) + wrong_employer(text, matches, named)
+        rules = dropped_qualifier(text, matches, labelled) + wrong_employer(text, matches, named)
         return {"text": text, "source": source.as_dict() if source else None,
                 "flags": [f for f in flags.values() if f not in cleared] + rules,
                 "confirmed_words": [f["word"] for f in cleared]}
+
+    def turns_to_paid_work(self, sentence: str, claim: str) -> bool:
+        matches = clear_matches(claim, self.facts)
+        return bool(PAID_RE.search(sentence)) or (
+            bool(matches) and not any(fact.qualifiers for fact in matches))
+
+    def labelled_in(self, sentence: str, claim: str) -> list[SourceFact]:
+        """The facts that a sentence calls study, volunteering or a hobby: those it restates,
+        and those of a project it names."""
+        said = stated_qualifiers(sentence)
+        if not said:
+            return []
+        wanted = specific_keys(claim)
+        matches = clear_matches(claim, self.facts)
+        return [fact for fact in self.facts if fact.qualifiers & said and (
+            fact in matches or len(wanted & specific_keys(fact.project)) >= CLEAR_MATCH)]
 
     def check_passage(self, text: str, cited_ids: list[int], claim_of=lambda s: s,
                       check_employers: bool = False, **options) -> tuple[list[dict], dict]:
         """The checked sentences of a passage, and the same flags for the whole passage in
         the form of services.check_claim, which the evals and summaries count."""
-        sentences, current = [], set()
+        sentences, current, labelled = [], set(), []
         for sentence in split_sentences(text):
             # A bullet has no employer of its own, so only "at Fabrikam" places its work.
             named = employers_at(sentence, self.facts)
@@ -298,8 +325,12 @@ class Sources:
                 mentioned, placed = employers_named(sentence, self.facts)
                 current = placed or current
                 named = current | mentioned
-            checked = self.check_sentence(sentence, claim_of(sentence), cited_ids, named, **options)
+                if placed or self.turns_to_paid_work(sentence, claim_of(sentence)):
+                    labelled = []  # a label holds until then too
+            checked = self.check_sentence(sentence, claim_of(sentence), cited_ids, named,
+                                          labelled, **options)
             if check_employers:
+                labelled = labelled + self.labelled_in(sentence, claim_of(sentence))
                 for found in checked["flags"]:
                     if found["kind"] == "wrong_employer":
                         # Under another employer the sentence is right, unless it names this
@@ -368,8 +399,19 @@ def without_notes(evidence: list[dict]) -> list[dict]:
     return [{k: v for k, v in item.items() if k != "evidence_note"} for item in evidence]
 
 
+def with_labels(resume_text: str) -> str:
+    """The resume as the model gets it: study, volunteering and hobby work is called that on
+    each line, since a model overlooks the heading above."""
+    lines = resume_text.splitlines()
+    labels = unsaid_labels(resume_text)
+    for text, _, last in services.resume_line_spans(resume_text):
+        if text in labels:
+            lines[last] = f"{lines[last].rstrip()} ({labels[text]})"
+    return "\n".join(lines)
+
+
 def tailor_resume(job_description: str, resume_text: str, evidence: list[dict],
                   confirmed: Confirmations | None = None) -> dict:
-    draft = services.tailor_resume(job_description, resume_text, without_notes(evidence),
+    draft = services.tailor_resume(job_description, with_labels(resume_text), without_notes(evidence),
                                    rules=services.RESTATE_RULES)
     return validate_draft(draft, job_description, resume_text, evidence, confirmed)

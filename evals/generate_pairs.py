@@ -1,5 +1,5 @@
 """Generate a resume draft and a letter for every posting in a candidate's own database, from
-today's prompts and from the new ones, for scoring against the trust bar (evals/trust_bar.py).
+the app's first prompts and from the current ones, for scoring against the trust bar (evals/trust_bar.py).
 
     python -m evals.generate_pairs evals/cases/private/my_set --database robin.sqlite3
 
@@ -19,7 +19,7 @@ from backend.app.config import settings
 from backend.app.db import connect
 from backend.app.eval_capture import build_eval_case
 from backend.app.main import load_positions, load_profile, load_sources
-from backend.app.rule_sets import ORIGINAL, SENTENCE, RuleSet
+from evals.rule_sets import ORIGINAL, SENTENCE, RuleSet
 from evals.trust_bar import DRAFTS, ROLES, using_database, wait_for_others
 
 # Part of the trust bar's set: the prompts its drafts come from.

@@ -8,6 +8,7 @@ from backend.app import config, services
 from backend.app.db import init_db
 from backend.app.main import app
 from backend.app.services import validate_letter
+from evals import original_prompts
 
 RESUME = """Jordan Lee
 Software Engineer, Fabrikam (2021 - Present)
@@ -53,15 +54,6 @@ def test_unsupported_scope_numbers_skills_and_ids_are_flagged():
     assert validation["invalid_evidence_ids"] == [9]
     assert letter["validation_summary"] == {"paragraphs": 3, "paragraphs_needing_review": 1}
     assert letter["evidence_index"] == {"3": "Checkout tests — Software Engineer"}
-
-
-def test_accepted_words_apply_to_letters():
-    letter = validate_letter(json.loads(json.dumps(LETTER)), JOB, JOB_TITLE, COMPANY, RESUME,
-                             EVIDENCE, {"unsupported_job_terms": {"kafka"}})
-    validation = letter["paragraphs"][2]["validation"]
-    assert validation["accepted_terms"] == ["kafka"]
-    assert "kafka" not in validation["unsupported_job_terms"]
-
 
 
 def test_phrases_about_the_employer_are_not_claims():
@@ -120,40 +112,16 @@ def test_cover_letter_requires_a_resume(client):
     assert client.post(f"/jobs/{create_job(client)}/cover-letter").status_code == 400
 
 
-def test_cover_letter_endpoint_uses_only_verified_evidence(client):
-    client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})
-    record = {k: v for k, v in EVIDENCE[0].items() if k != "id"}
-    verified_id = client.post("/experience", json=record).json()["id"]
-    unverified = {**record, "content": "Ran Kafka clusters.", "verified": False}
-    unverified_id = client.post("/experience", json=unverified).json()["id"]
-    job_id = create_job(client)
-    letter = client.post(f"/jobs/{job_id}/cover-letter").json()
-    prompt = client.prompts[0]
-    assert f"[E{verified_id}] Company:" in prompt and f"[E{unverified_id}] Company:" not in prompt
-    assert "Reviewing code is not mentoring" in prompt and JOB_TITLE in prompt
-    # The recorded letter cites E3, which is not the id the record got here.
-    assert [p["validation"]["needs_review"] for p in letter["paragraphs"]] == [False, True, True]
-    assert letter["paragraphs"][1]["validation"]["invalid_evidence_ids"] == [3]
-    assert letter["retrieval"]["mode"] == "all"
-
-
-def test_invalid_model_output_is_a_502(client, monkeypatch):
-    client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})
-    monkeypatch.setattr(services, "generate",
-                        lambda prompt, json_mode=False, model=None: '{"paragraphs": []}')
-    assert client.post(f"/jobs/{create_job(client)}/cover-letter").status_code == 502
-
-
 def test_recheck_validates_edited_paragraphs_without_the_model(client, monkeypatch):
     client.post("/resume/upload", files={"file": ("r.txt", RESUME.encode(), "text/plain")})
     job_id = create_job(client)
-    letter = client.post(f"/jobs/{job_id}/cover-letter").json()
+    monkeypatch.setattr(services, "generate", lambda *a, **k: pytest.fail("model called"))
+    letter = client.post(f"/jobs/{job_id}/cover-letter/recheck", json={"letter": LETTER}).json()
     # No evidence records exist here, so the cited E3 is invalid until removed.
     assert letter["paragraphs"][1]["validation"]["invalid_evidence_ids"] == [3]
     letter["paragraphs"][1]["evidence_ids"] = []
     letter["paragraphs"][2]["text"] = "I contributed to the Go migration."
     letter["paragraphs"][2]["evidence_ids"] = []
-    monkeypatch.setattr(services, "generate", lambda *a, **k: pytest.fail("model called"))
     checked = client.post(f"/jobs/{job_id}/cover-letter/recheck", json={"letter": letter}).json()
     assert [p["validation"]["needs_review"] for p in checked["paragraphs"]] == [False, False, False]
     bad = client.post(f"/jobs/{job_id}/cover-letter/recheck", json={"letter": {}})
@@ -222,19 +190,22 @@ def sequence(monkeypatch, *responses):
     return prompts
 
 
-def write(expand=None):
-    return services.write_cover_letter(JOB, JOB_TITLE, COMPANY, LONG_RESUME, [], expand=expand)
+# The first prompts, which only the evals use now.
+
+def write(expand=True):
+    return original_prompts.write_cover_letter(JOB, JOB_TITLE, COMPANY, LONG_RESUME, [], expand=expand)
 
 
 def test_letter_reports_its_length():
-    letter = check()
+    letter = original_prompts.validate_letter(
+        json.loads(json.dumps(LETTER)), JOB, JOB_TITLE, COMPANY, RESUME, EVIDENCE)
     words = sum(len(p["text"].split()) for p in LETTER["paragraphs"])
     assert letter["length"] == {"words": words, "min": 250, "max": 350,
                                 "short": True, "long": False}
 
 
 def test_unused_source_facts_leave_out_used_lines_and_cited_records():
-    facts = services.unused_source_facts(SHORT_LETTER, LONG_RESUME, EVIDENCE)
+    facts = original_prompts.unused_source_facts(SHORT_LETTER, LONG_RESUME, EVIDENCE)
     assert any("response caching" in f for f in facts)
     assert any("GitHub Actions" in f for f in facts)
     assert not any("migration of the payments service" in f for f in facts)
@@ -243,7 +214,7 @@ def test_unused_source_facts_leave_out_used_lines_and_cited_records():
     cited = {**SHORT_LETTER, "paragraphs": SHORT_LETTER["paragraphs"] + [
         {"text": "I wrote tests.", "evidence_ids": [3]}]}
     assert not any(f.startswith("[E3]") for f in
-                   services.unused_source_facts(cited, LONG_RESUME, EVIDENCE))
+                   original_prompts.unused_source_facts(cited, LONG_RESUME, EVIDENCE))
 
 
 def test_short_letter_is_lengthened_with_unused_facts(monkeypatch):
@@ -283,31 +254,12 @@ def test_original_letter_is_kept_when_lengthening_fails_or_is_not_longer(monkeyp
 def test_no_second_request_when_disabled_long_enough_or_nothing_unused(monkeypatch):
     prompts = sequence(monkeypatch, SHORT_LETTER)
     assert write(expand=False)["length"]["short"] and len(prompts) == 1
-    monkeypatch.setattr(config.settings, "letter_expand", False)
-    prompts = sequence(monkeypatch, SHORT_LETTER)
-    write()
-    assert len(prompts) == 1
-    monkeypatch.setattr(config.settings, "letter_expand", True)
     prompts = sequence(monkeypatch, longer_letter(repeat=8))
-    assert write()["length"]["words"] >= services.LETTER_EXPAND_BELOW and len(prompts) == 1
+    assert write()["length"]["words"] >= original_prompts.LETTER_EXPAND_BELOW and len(prompts) == 1
     prompts = sequence(monkeypatch, SHORT_LETTER)
     used_only = "- Contributed to the migration of the payments service from Java to Go."
-    letter = services.write_cover_letter(JOB, JOB_TITLE, COMPANY, used_only, [])
+    letter = original_prompts.write_cover_letter(JOB, JOB_TITLE, COMPANY, used_only, [])
     assert len(prompts) == 1 and letter["length"]["expand_note"].startswith("No unused")
-
-
-def test_expand_endpoint_lengthens_an_edited_letter(client, monkeypatch):
-    client.post("/resume/upload", files={"file": ("r.txt", LONG_RESUME.encode(), "text/plain")})
-    job_id = create_job(client)
-    edited = json.loads(json.dumps(SHORT_LETTER))
-    edited["paragraphs"][1]["text"] += " I enjoyed it."
-    prompts = sequence(monkeypatch, longer_letter())
-    letter = client.post(f"/jobs/{job_id}/cover-letter/expand", json={"letter": edited}).json()
-    assert len(prompts) == 1 and "I enjoyed it." in prompts[0]
-    assert letter["length"]["expanded_from"] == sum(
-        len(p["text"].split()) for p in edited["paragraphs"])
-    assert client.post(f"/jobs/{job_id}/cover-letter/expand",
-                       json={"letter": {"paragraphs": []}}).status_code == 400
 
 
 NOISE_JOB = ("Write clearly and work closely with others at the intersection of identity and "

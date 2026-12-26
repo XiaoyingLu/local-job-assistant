@@ -4,7 +4,9 @@ import pytest
 import requests
 from backend.app import ollama_client
 from backend.app.config import settings
-from tests.test_sentence_flags import RECORD, RESUME, SENTENCE_KINDS, api, flags  # noqa: F401
+from tests.test_sentence_flags import (  # noqa: F401
+    RECORD, RESUME, SENTENCE_KINDS, SIDE_PROJECTS, api, flags,
+)
 
 CLEAN = "Wrote SQL queries to check inventory records."
 RAISED = "Led the nightly import of inventory records."
@@ -261,15 +263,22 @@ def test_the_judge_leaves_the_word_flags_as_they_are(api, granite, probability):
     assert after["summary_sentences"][0]["flags"] == draft["summary_sentences"][0]["flags"] != []
 
 
-@pytest.mark.parametrize("kind", ["software_engineer", "other"])
-def test_other_kinds_of_role_are_not_judged(api, granite, kind):
+@pytest.mark.parametrize("kind", SENTENCE_KINDS)
+def test_every_kind_of_role_is_judged(api, granite, kind):
     draft = api.resume_draft(CLEAN, kind=kind)
-    assert "judge" not in str(draft)
-    response = api.client.post(f"/jobs/{api.job(kind)}/judge", json={"draft": draft})
-    assert response.status_code == 400 and granite.requests == []
+    judged(api, draft, api.job(kind))
+    assert CLEAN in granite.asked
 
 
 def test_a_judge_request_needs_one_draft_or_letter(api, granite):
     draft, letter = api.resume_draft(CLEAN), api.letter(CLEAN)
     for body in ({}, {"draft": draft, "letter": letter}, {"draft": {}}, {"letter": {}}):
         assert api.client.post(f"/jobs/{api.job()}/judge", json=body).status_code == 400
+
+
+def test_the_judge_sees_the_label_that_stands_in_the_heading(api, granite):
+    api.client.post("/resume/upload", files={"file": ("r.txt", SIDE_PROJECTS.encode(), "text/plain")})
+    labelled = "As a side project, programmed a greenhouse thermostat in Rust with a humidity sensor."
+    judged(api, api.resume_draft(labelled, CLEAN))
+    assert granite.document(labelled).endswith("in Rust with a humidity sensor. (side project)")
+    assert granite.document(CLEAN).endswith("after each nightly import.")

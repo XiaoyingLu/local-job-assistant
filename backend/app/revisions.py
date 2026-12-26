@@ -60,8 +60,7 @@ def edit_resume_line(resume_text: str, source: SourceFact, new_text: str) -> str
 
 # --- Wording of a source ----------------------------------------------------------------
 
-LABELS = {"coursework": "As coursework, ", "volunteering": "As a volunteer, ",
-          "hobby": "As a hobby, "}
+LABELS = {"coursework": "As coursework, ", "volunteering": "As a volunteer, "}
 LABEL_START_RE = re.compile(
     r"(?:coursework|course project|volunteer(?:ing| work)?|hobby|hobby project)\s*[:–—-]\s+",
     re.IGNORECASE)
@@ -92,7 +91,7 @@ def source_wording(source: SourceFact, first_person: bool) -> str:
     if source.qualifiers and not source.qualifiers & stated_qualifiers(text):
         if not first_person and starts_with_verb(text):
             text = text[0].lower() + text[1:]
-        text = LABELS[min(source.qualifiers)] + text
+        text = LABELS.get(source.label, f"As a {source.label}, ") + text
     return text
 
 

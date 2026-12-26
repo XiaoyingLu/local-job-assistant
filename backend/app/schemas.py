@@ -82,13 +82,6 @@ class EvalCaseCapture(BaseModel):
     # Words accurate for you that no source states: flagging them is a false flag.
     allowed_terms: list[str] = Field(default_factory=list, max_length=50)
 
-class AcceptedTermsInput(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
-    words: list[str] = Field(min_length=1, max_length=50)
-    kind: Literal["unsupported_job_terms", "mixed_source_terms", "unsupported_outcomes",
-                  "unsupported_actions"]
-    note: str = Field(default="", max_length=500)
-
 class SourceFactInput(BaseModel):
     """A source fact as the API returned it."""
     record_id: int | None = None

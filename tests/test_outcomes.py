@@ -1,5 +1,5 @@
 """Outcome clauses: added results ("ensuring data accuracy") that no source states."""
-from backend.app.services import apply_accepted, check_claim, unsupported_outcomes, validate_letter
+from backend.app.services import check_claim, unsupported_outcomes, validate_letter
 from backend.app.matching import key_set
 from backend.app.services import terms
 
@@ -51,14 +51,6 @@ def test_job_terms_are_not_repeated_as_outcomes():
                          "Kafka streaming engineer.", RESUME, {})
     assert result["unsupported_job_terms"] == ["kafka"]
     assert result["unsupported_outcomes"] == ["throughput"]
-
-
-def test_confirmed_outcome_words_clear_the_flag_and_clause():
-    result = flags("Wrote SQL queries, ensuring data accuracy.")
-    result = apply_accepted(result, {"unsupported_outcomes": {"accuracy", "data"}})
-    assert result["unsupported_outcomes"] == [] and result["outcome_clauses"] == []
-    assert result["accepted_terms"] == ["accuracy", "data"]
-    assert result["needs_review"] is False
 
 
 def test_letters_ignore_application_phrasing_in_outcomes():

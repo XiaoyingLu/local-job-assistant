@@ -4,6 +4,7 @@ import json
 import pytest
 from backend.app import services
 from evals import run_eval
+from evals.rule_sets import ORIGINAL
 from evals.run_eval import load_cases, run_case, score_letter
 
 CASES = [case for case in load_cases() if "mock_letter_response" in case]
@@ -23,7 +24,8 @@ def test_letter_flags_match_recorded_expectations(case):
     if "mock_letter_expect" not in case:
         pytest.skip("no recorded expectations")
     expect = case["mock_letter_expect"]
-    paragraphs = run_case(case, mock=True, task="letter")["letter"]["paragraphs"]
+    paragraphs = [p for p in run_case(case, mock=True, task="letter")["letter"]["paragraphs"]
+                  if not p.get("part")]  # without the app's own opening and closing
     flagged = [i for i, p in enumerate(paragraphs) if p["validation"]["needs_review"]]
     assert flagged == expect["paragraphs_needing_review"]
     for index, flags in expect.get("paragraph_flags", {}).items():
@@ -49,14 +51,14 @@ def test_letter_prompt_gets_the_case_role(monkeypatch):
     prompts = []
     monkeypatch.setattr(services, "generate", lambda prompt, json_mode=False, model=None: (
         prompts.append(prompt) or json.dumps(case["mock_letter_response"])))
-    run_eval.generate_for(copy.deepcopy(case), "letter")
+    run_eval.generate_for(copy.deepcopy(case), "letter", ORIGINAL)
     assert "Staff Engineer" in prompts[0] and "Reviewing code is not mentoring" in prompts[0]
 
 
 def test_letter_reports_are_named_and_summarized_by_paragraph(monkeypatch, tmp_path):
     monkeypatch.setattr(run_eval, "RESULTS_DIR", tmp_path)
     summary = run_eval.run_model(BUNDLED, None, mock=True, task="letter")
-    assert summary["unit"] == "paragraphs" and summary["bullets"] == 3 * len(BUNDLED)
+    assert summary["unit"] == "paragraphs" and summary["bullets"] == 5 * len(BUNDLED)
     assert summary["failed"] == 0 and summary["forbidden_claims"] > 0
     (report,) = tmp_path.glob("*-letter-mock.json")
     assert json.loads(report.read_text())["task"] == "letter"
@@ -68,7 +70,7 @@ def test_recheck_revalidates_letters_in_saved_reports(tmp_path, capsys):
     report = tmp_path / "r-letter-m.json"
     report.write_text(json.dumps({"results": [result]}))
     counts = run_eval.recheck_reports([report], CASES)
-    assert counts["items"] == 3 and counts["flagged"] == 1
+    assert counts["items"] == 5 and counts["flagged"] == 1
     assert "unsupported_job_terms: led [real], mentored [real]" in capsys.readouterr().out
 
 

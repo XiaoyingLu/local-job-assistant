@@ -63,8 +63,8 @@ def lapsed(reason: str, source: SourceFact | None) -> dict:
 class Confirmations:
     words: tuple[WordConfirmation, ...] = ()  # oldest first
     sentences: tuple[SentenceConfirmation, ...] = ()  # oldest first
-    # Keys of the words confirmed for every source, which today's checks still accept.
-    # Kept as history: they clear nothing here.
+    # Keys of the words confirmed for every source, before a confirmation was for one source.
+    # Kept as history: they clear nothing.
     everywhere: frozenset[str] = frozenset()
     # Every verified record, also those a draft was not given: a sentence must not pass for
     # a confirmed fact because the fact it really restates was left out.

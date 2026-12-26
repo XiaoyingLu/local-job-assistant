@@ -17,6 +17,15 @@ class SourceFact:
     qualifiers: frozenset[str] = frozenset()  # "coursework": not ordinary work
     title: str = ""  # the title held, as the source gives it
     section: str = ""  # the resume heading it stands under
+    project: str = ""  # the job or project lines above it, or the names a record gives
+
+    @property
+    def label(self) -> str:
+        """What a draft calls study, volunteering or hobby work, "" for ordinary work. A side
+        project keeps the source's own name."""
+        named = [found for text in (self.text, self.project, self.section)
+                 for found in PROJECT_LABEL_RE.findall(text)] if "hobby" in self.qualifiers else []
+        return f"{named[0].lower()} project" if named else min(self.qualifiers, default="")
 
     def as_dict(self) -> dict:
         return {"type": "resume" if self.record_id is None else "evidence",
@@ -42,6 +51,7 @@ STATED_QUALIFIERS = {
         r"\bhobb(?:y|ies)\b|\bhobbyist\b|\b(?:personal|side|home) projects?\b|\b(?:spare|free)[- ]time\b|\bfor fun\b",
         re.IGNORECASE),
 }
+PROJECT_LABEL_RE = re.compile(r"\b(personal|side|home) projects?\b", re.IGNORECASE)
 # The same said by the whole of a record's category or role.
 FIELD_QUALIFIERS = {
     "coursework": re.compile(r"(?:.*\b)?student|study|studies|academic|course", re.IGNORECASE),
@@ -53,6 +63,15 @@ EDUCATION_RE = re.compile(r"education|university|college|school", re.IGNORECASE)
 
 def stated_qualifiers(text: str) -> frozenset[str]:
     return frozenset(name for name, said in STATED_QUALIFIERS.items() if said.search(text))
+
+
+def unsaid_labels(resume_text: str) -> dict[str, str]:
+    """The label of each resume line that is study, volunteering or hobby work by its heading
+    or job lines, but does not say so itself. A line that also stands under a job has none."""
+    facts = [fact for fact in source_facts(resume_text, []) if not fact.is_header]
+    paid = {fact.text for fact in facts if not fact.qualifiers}
+    return {fact.text: fact.label for fact in facts
+            if fact.text not in paid and fact.qualifiers - stated_qualifiers(fact.text)}
 
 
 def record_qualifiers(item: dict) -> frozenset[str]:
@@ -143,16 +162,17 @@ def source_facts(resume_text: str, evidence: list[dict],
     lines = resume_lines(resume_text)
     facts: list[SourceFact] = []
     header: list[str] = []
-    employer, title, section, names_employers = "", "", "", True
+    employer, title, section, project, names_employers = "", "", "", "", True
     section_qualifiers: frozenset[str] = frozenset()
     job_qualifiers: frozenset[str] = frozenset()
 
     def close_header():
-        nonlocal employer, title, job_qualifiers
+        nonlocal employer, title, project, job_qualifiers
         if header:
             named = header[1:] if header[0] == lines[0] else header  # the user's name
             employer = employer_in(named, known) if names_employers else ""
             title = title_in(named, employer) if names_employers else ""
+            project = " | ".join(named)
             job_qualifiers = frozenset().union(*map(stated_qualifiers, header))
             facts.extend(SourceFact(line, employer, is_header=True, title=title, section=section)
                          for line in header)
@@ -161,7 +181,7 @@ def source_facts(resume_text: str, evidence: list[dict],
     for line in lines:
         if is_heading(line) or SECTION_RE.match(line):
             close_header()
-            employer, title, names_employers = "", "", not NO_EMPLOYER_RE.search(line)
+            employer, title, project, names_employers = "", "", "", not NO_EMPLOYER_RE.search(line)
             section = line
             section_qualifiers, job_qualifiers = stated_qualifiers(line), frozenset()
             if not is_heading(line) and ":" in line:
@@ -178,10 +198,11 @@ def source_facts(resume_text: str, evidence: list[dict],
             facts.append(SourceFact(
                 line, employer,
                 qualifiers=section_qualifiers | job_qualifiers | stated_qualifiers(line),
-                title=title, section=section))
+                title=title, section=section, project=project))
     close_header()
     return facts + [SourceFact(e["content"], (e["company"] or "").strip(), e["id"],
-                               qualifiers=record_qualifiers(e), title=(e["role"] or "").strip())
+                               qualifiers=record_qualifiers(e), title=(e["role"] or "").strip(),
+                               project=" | ".join(filter(None, (e["project"], e["category"], e["role"]))))
                     for e in evidence]
 
 
@@ -217,6 +238,14 @@ def clear_matches(text: str, facts: list[SourceFact]) -> list[SourceFact]:
     shared = [(len(wanted & specific_keys(f.text)), f) for f in facts if not f.is_header]
     most = max((n for n, _ in shared), default=0)
     return [f for n, f in shared if n == most] if most >= CLEAR_MATCH else []
+
+
+def same_project(a: SourceFact, b: SourceFact) -> bool:
+    """Whether two facts are clearly about one project: the same record, or resume lines under
+    the same job or project lines. Lines of a list without such lines may be about anything."""
+    if a.record_id is not None or b.record_id is not None:
+        return a.record_id == b.record_id
+    return a.text == b.text or a.project != "" and (a.section, a.project) == (b.section, b.project)
 
 
 LEGAL_FORM_RE = re.compile(r"[\s,]+(?:inc|ltd|llc|limited|corp|corporation|co|gmbh|plc)\.?$",

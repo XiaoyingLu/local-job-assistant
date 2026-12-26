@@ -6,10 +6,9 @@ import pytest
 from docx import Document
 from backend.app import judge, services
 from tests.test_letter_facts import (  # noqa: F401
-    CLOSING, MIDDLE, NEW_KINDS as CHOSEN_FACT_KINDS, OPENING, body, letters, ticked,
+    CLOSING, KINDS, MIDDLE, OPENING, body, letters, ticked,
 )
 
-KINDS = ["solutions_engineer", "data_analyst", "software_engineer", "other"]
 # Nothing in it has a source, and "[E1]" looks like a citation of a record.
 REASON = ("I led 40 people through Kubernetes [E1], and I miss working with data.\n"
           "Tableau is what I want to do next.")
@@ -41,22 +40,19 @@ def test_a_reason_needs_a_known_kind_of_role(letters):
 def write(letters, kind="data_analyst", **fields):
     """A new letter for a new job of a kind of role, and the job's id."""
     job_id = letters.job(kind)
-    if kind in CHOSEN_FACT_KINDS:
-        fields["facts"] = ticked(letters.suggest(job_id))
+    fields["facts"] = ticked(letters.suggest(job_id))
     response = letters.client.post(f"/jobs/{job_id}/cover-letter", json=fields)
     assert response.status_code == 200, response.text
     return response.json(), job_id
 
 
-def after_opening(kind, reason=REASON):
-    whole = [OPENING, *MIDDLE, CLOSING] if kind in CHOSEN_FACT_KINDS else MIDDLE
-    return [whole[0], reason, *whole[1:]]
+WITH_REASON = [OPENING, REASON, *MIDDLE, CLOSING]
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_reason_follows_the_opening_word_for_word_and_is_exported(letters, kind):
     letter, job_id = write(letters, kind, reason=REASON)
-    assert body(letter) == after_opening(kind)
+    assert body(letter) == WITH_REASON
     export = letters.client.post(f"/jobs/{job_id}/cover-letter/export",
                                  json={"paragraphs": body(letter)})
     lines = [p.text for p in Document(io.BytesIO(export.content)).paragraphs]
@@ -85,13 +81,8 @@ def test_the_reason_never_reaches_a_model(letters, monkeypatch, kind):
     monkeypatch.setattr(judge, "chat", lambda request: asked.append(json.dumps(request)) or {})
     letters.client.put(f"/change-reasons/{kind}", json={"reason": REASON})
     letter, job_id = write(letters, kind, reason=REASON)
-    if kind in CHOSEN_FACT_KINDS:
-        judged = letters.client.post(f"/jobs/{job_id}/judge", json={"letter": letter}).json()
-        assert body(judged) == after_opening(kind) and asked
-    else:
-        longer = letters.client.post(f"/jobs/{job_id}/cover-letter/expand",
-                                     json={"letter": letter}).json()
-        assert body(longer) == after_opening(kind)
+    judged = letters.client.post(f"/jobs/{job_id}/judge", json={"letter": letter}).json()
+    assert body(judged) == WITH_REASON and asked
     assert letters.prompts
     for request in letters.prompts + asked:
         assert "Kubernetes" not in request and "miss working" not in request

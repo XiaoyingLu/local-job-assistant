@@ -17,7 +17,8 @@ cases, with the current checks, without calling the model. Prints every flag,
 marked real or false from the case's labels, then misses and unlabelled flags:
     python -m evals.run_eval --recheck
     python -m evals.run_eval --recheck --case my_case    # one case only
-Choose the named prompts and checks (backend/app/rule_sets.py), for any of the above:
+The prompts and checks are those of the app. Use its first ones (evals/rule_sets.py) instead,
+for any of the above:
     python -m evals.run_eval --rules original
 
 A JSON report is written to evals/results/ (git-ignored). The exit code is 1 when
@@ -33,7 +34,7 @@ from pathlib import Path
 from backend.app import services
 from backend.app.config import settings
 from backend.app.matching import canonical
-from backend.app.rule_sets import ORIGINAL, RULE_SETS, RuleSet
+from evals.rule_sets import RULE_SETS, SENTENCE, RuleSet
 from backend.app.sentence_checks import RULE_KINDS
 from backend.app.services import FLAG_KINDS, numbers, terms, without_employer_phrases
 
@@ -144,7 +145,7 @@ TASKS = {
 }
 
 
-def generate_for(case: dict, task: str, rules: RuleSet = ORIGINAL) -> dict:
+def generate_for(case: dict, task: str, rules: RuleSet = SENTENCE) -> dict:
     evidence = copy.deepcopy(verified_evidence(case))
     if task == "letter":
         return rules.write_cover_letter(
@@ -154,7 +155,7 @@ def generate_for(case: dict, task: str, rules: RuleSet = ORIGINAL) -> dict:
     return rules.tailor_resume(case["job"]["description"], case["resume"], evidence)
 
 
-def run_case(case: dict, mock: bool, task: str = "resume", rules: RuleSet = ORIGINAL) -> dict:
+def run_case(case: dict, mock: bool, task: str = "resume", rules: RuleSet = SENTENCE) -> dict:
     started = time.perf_counter()
     mock_field, output_key = TASKS[task]
     original = services.generate
@@ -178,7 +179,7 @@ def run_case(case: dict, mock: bool, task: str = "resume", rules: RuleSet = ORIG
 
 
 def recheck(case: dict, draft: dict | None = None, letter: dict | None = None,
-            rules: RuleSet = ORIGINAL) -> dict:
+            rules: RuleSet = SENTENCE) -> dict:
     """One saved draft or letter, checked again with the current code of a rule set's checks."""
     job = case["job"]
     if draft:
@@ -194,7 +195,7 @@ def recheck(case: dict, draft: dict | None = None, letter: dict | None = None,
 
 
 def recheck_output(case: dict, draft: dict | None = None, letter: dict | None = None,
-                   rules: RuleSet = ORIGINAL) -> list[tuple[dict, str]]:
+                   rules: RuleSet = SENTENCE) -> list[tuple[dict, str]]:
     """(validation, text) for every bullet, the summary, or every paragraph of a saved draft
     or letter, checked again."""
     checked = recheck(case, draft, letter, rules)
@@ -283,7 +284,7 @@ def recheck_sources(paths: list[Path], cases: list[dict], include_captured: bool
 
 
 def recheck_reports(paths: list[Path], cases: list[dict], include_captured: bool = False,
-                    rules: RuleSet = ORIGINAL) -> dict:
+                    rules: RuleSet = SENTENCE) -> dict:
     """Re-validate saved drafts and letters with the current checks, print every flag
     with its label, and return the tally (bullets, summaries and paragraphs count as
     items)."""
@@ -331,7 +332,7 @@ def main(argv=None) -> int:
     parser.add_argument("--recheck", nargs="*", metavar="REPORT",
                         help="re-check drafts in saved live reports (default: all, plus drafts captured in "
                              "private cases) without Ollama")
-    parser.add_argument("--rules", choices=sorted(RULE_SETS), default=ORIGINAL.name,
+    parser.add_argument("--rules", choices=sorted(RULE_SETS), default=SENTENCE.name,
                         help="named prompts and checks to use (default: %(default)s)")
     args = parser.parse_args(argv)
     rules = RULE_SETS[args.rules]
@@ -375,7 +376,7 @@ def main(argv=None) -> int:
 
 
 def run_model(cases: list[dict], model: str | None, mock: bool, repeat: int = 1,
-              task: str = "resume", rules: RuleSet = ORIGINAL) -> dict:
+              task: str = "resume", rules: RuleSet = SENTENCE) -> dict:
     """Run every case with one model (repeat times), print results, write a report,
     return a summary."""
     # Resume drafts and cover letters both use the tailor model, so override it.

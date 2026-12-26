@@ -1,4 +1,4 @@
-"""Short letters from facts the user chose, for solutions engineer and data analyst jobs.
+"""Short letters from facts the user chose.
 
 The model first suggests source facts (suggest_facts). The user adjusts the choice, and the
 model writes the middle paragraphs from the kept facts alone (write_cover_letter). The app
@@ -293,7 +293,7 @@ def kept_facts_block(facts: list[LetterFact]) -> str:
         for fact in members:
             label = f"[E{fact.source.record_id}]" if fact.source.record_id is not None else "-"
             if fact.study:
-                note = f" ({', '.join(sorted(fact.source.qualifiers)) or 'study'})"
+                note = f" ({fact.source.label or 'study'})"
             else:
                 note = f" (as {fact.source.title})" if len(titles) > 1 and fact.source.title else ""
             lines.append(f"{label} {one_line(fact.source.text)}{note}")
@@ -372,6 +372,5 @@ def validate_letter(letter: dict, job_description: str, job_title: str, company:
     words = services.letter_words({"paragraphs": [
         p for p in letter["paragraphs"] if not p.get("part")]})
     letter["length"] = {"words": words, "min": MIN_WORDS, "max": MAX_WORDS,
-                        "short": words < MIN_WORDS, "long": words > MAX_WORDS,
-                        "can_lengthen": False}
+                        "short": words < MIN_WORDS, "long": words > MAX_WORDS}
     return letter

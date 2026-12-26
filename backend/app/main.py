@@ -5,11 +5,11 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
-    AcceptedTermsInput, ChangeReasonInput, DraftRecheck, EvalCaseCapture, HeadlineInput, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
+    ChangeReasonInput, DraftRecheck, EvalCaseCapture, HeadlineInput, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
     ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, PositionInput, WordConfirmationInput
 )
 from datetime import date
-from backend.app import revisions
+from backend.app import revisions, sentence_checks, short_letters
 from backend.app.change_reason import with_reason, without_reason
 from backend.app.config import settings
 from backend.app.confirmations import (
@@ -23,7 +23,6 @@ from backend.app.headline import MAX_APPROVED, FocusTerms, headline, held_title
 from backend.app.left_out import add_line, left_out_lines
 from backend.app.judge import CONFIRMED, FLAGGED, add_statuses, explain
 from backend.app.matching import canonical
-from backend.app.rule_sets import ORIGINAL, RuleSet, rules_for
 from backend.app.services import analyze_job, baseline_match, suggest_positions
 from backend.app.short_letters import (
     MAX_FACTS, MIN_FACTS, LetterFact, count_work, find_fact, usable_facts,
@@ -311,23 +310,14 @@ def fetch_job(job_id: int):
         raise HTTPException(status_code=404, detail="Job not found")
     return dict(row)
 
-def drafting_rules(job: dict) -> RuleSet:
-    """The prompts and checks for a job's kind of role, which the user must have chosen."""
+def require_kind(job: dict) -> None:
     if not job["kind_of_role"]:
         raise HTTPException(status_code=400, detail="Choose a kind of role for this job first")
-    return rules_for(job["kind_of_role"])
 
-def recheck_rules(job: dict) -> RuleSet:
-    """As drafting_rules, but a job without a kind keeps the original checks: only a
-    draft made before jobs had a kind can be re-checked without one."""
-    return rules_for(job["kind_of_role"]) if job["kind_of_role"] else ORIGINAL
-
-def with_judge(rules: RuleSet, output: dict, resume_text: str, evidence: list[dict],
-               confirmed: Confirmations, ask_judge: bool = False) -> dict:
+def with_judge(output: dict, resume_text: str, evidence: list[dict], confirmed: Confirmations,
+               ask_judge: bool = False) -> dict:
     """A checked draft or letter, with judge statuses and the sentences that need the user's
-    attention if its rule set uses the judge."""
-    if not rules.judged:
-        return output
+    attention."""
     output = add_statuses(output, resume_text, evidence, ask_judge)
     sentences = [s for passage in checked_passages(output) for s in passage]
     facts = source_facts(resume_text, list(confirmed.records))
@@ -368,7 +358,6 @@ def get_headline(job_id: int):
     """The held title, and the headline the user approved for this job, if any. An approval
     lapses while the title or sources no longer support it."""
     job = fetch_job(job_id)
-    require_focus(job)
     with connect() as conn:
         row = conn.execute("SELECT * FROM headline_focus WHERE job_id=?", (job_id,)).fetchone()
     title = held_title(load_positions())
@@ -387,7 +376,6 @@ def unsupported_focus(job: dict, chosen: list[str]) -> list[str]:
 def approve_headline(job_id: int, request: HeadlineInput):
     """Approve focus terms for this job's headline. None brings the profile headline back."""
     job = fetch_job(job_id)
-    require_focus(job)
     chosen = list(dict.fromkeys(request.terms))
     if len(chosen) > MAX_APPROVED:
         raise HTTPException(status_code=400, detail=f"Choose at most {MAX_APPROVED} terms")
@@ -405,18 +393,11 @@ def approve_headline(job_id: int, request: HeadlineInput):
                          (job_id, title, json.dumps(chosen)))
     return get_headline(job_id)
 
-def require_focus(job: dict) -> None:
-    if not recheck_rules(job).confirms_by_fact:
-        raise HTTPException(status_code=400, detail="Jobs of this kind of role print the headline "
-                            "of your profile")
-
 def approved_headline(job: dict) -> str:
     """The headline to print instead of the profile's, or ""."""
     with connect() as conn:
         saved = conn.execute("SELECT 1 FROM headline_focus WHERE job_id=?", (job["id"],)).fetchone()
-    if not saved or not recheck_rules(job).confirms_by_fact:
-        return ""
-    return get_headline(job["id"])["headline"] or ""
+    return (get_headline(job["id"])["headline"] or "") if saved else ""
 
 @app.delete("/jobs/{job_id}", status_code=204)
 def delete_job(job_id: int):
@@ -494,28 +475,26 @@ def job_analysis(job_id: int):
 @app.post("/jobs/{job_id}/tailor")
 def tailor(job_id: int):
     job = fetch_job(job_id)
-    rules = drafting_rules(job)
+    require_kind(job)
     # Only verified records may influence generated content. Unverified records
     # remain stored in the library for the user to validate later.
     resume_text, evidence, retrieval = load_sources(job["description"])
-    confirmed = load_confirmed(rules)
+    confirmed = load_confirmations()
     try:
-        draft = rules.tailor_resume(job["description"], resume_text, evidence, confirmed)
+        draft = sentence_checks.tailor_resume(job["description"], resume_text, evidence, confirmed)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
     suggest_positions(draft, evidence, load_positions())
-    return with_judge(rules, with_suggestions(rules, job, draft), resume_text, evidence, confirmed)
+    return with_judge(with_suggestions(job, draft), resume_text, evidence, confirmed)
 
-def with_suggestions(rules: RuleSet, job: dict, draft: dict) -> dict:
-    """A checked draft with focus terms for its headline and the resume lines it leaves out,
-    if its rule set checks by sentence."""
-    if rules.confirms_by_fact:
-        resume_text, evidence = load_all_sources(job)
-        draft["focus_terms"] = FocusTerms(job["description"], resume_text, evidence).suggest(
-            draft.get("keywords_to_consider") or [])
-        draft["left_out"] = [line.as_dict() for line in left_out_lines(
-            draft, resume_text, load_positions())]
+def with_suggestions(job: dict, draft: dict) -> dict:
+    """A checked draft with focus terms for its headline and the resume lines it leaves out."""
+    resume_text, evidence = load_all_sources(job)
+    draft["focus_terms"] = FocusTerms(job["description"], resume_text, evidence).suggest(
+        draft.get("keywords_to_consider") or [])
+    draft["left_out"] = [line.as_dict() for line in left_out_lines(
+        draft, resume_text, load_positions())]
     return draft
 
 @app.post("/jobs/{job_id}/recheck")
@@ -524,7 +503,7 @@ def recheck_draft(job_id: int, request: DraftRecheck):
     bullets or confirming words, without calling the model. Uses the evidence
     records the draft was generated from that are still verified."""
     job = fetch_job(job_id)
-    return check_draft(job, request.draft, load_confirmed(recheck_rules(job)))
+    return check_draft(job, request.draft, load_confirmations())
 
 def check_draft(job: dict, draft: dict, confirmed, ask_judge: bool = False) -> dict:
     if not isinstance(draft.get("suggested_bullets"), list):
@@ -532,10 +511,8 @@ def check_draft(job: dict, draft: dict, confirmed, ask_judge: bool = False) -> d
     resume_text, evidence, _ = load_sources(
         job["description"], set(draft.get("evidence_index") or {})
     )
-    rules = recheck_rules(job)
-    draft = rules.validate_draft(draft, job["description"], resume_text, evidence, confirmed)
-    return with_judge(rules, with_suggestions(rules, job, draft), resume_text, evidence, confirmed,
-                      ask_judge)
+    draft = sentence_checks.validate_draft(draft, job["description"], resume_text, evidence, confirmed)
+    return with_judge(with_suggestions(job, draft), resume_text, evidence, confirmed, ask_judge)
 
 @app.post("/jobs/{job_id}/judge")
 def judge_sentences(job_id: int, request: JudgeInput):
@@ -543,9 +520,8 @@ def judge_sentences(job_id: int, request: JudgeInput):
     answered yet. Slow, so drafting and re-checking leave it to this request. Sentences the
     model cannot judge are marked as not fully checked."""
     job = fetch_job(job_id)
-    require_judge(job)
     require_one_output(request)
-    confirmed = load_confirmed(recheck_rules(job))
+    confirmed = load_confirmations()
     if request.draft is not None:
         return check_draft(job, request.draft, confirmed, ask_judge=True)
     return check_letter(job, request.letter, confirmed, ask_judge=True)
@@ -557,11 +533,8 @@ def revise(job_id: int, request: ReviseInput):
     right employer, or add the user's own after it. Or add a left-out resume line to a draft.
     Returns the draft or letter, and where the sentence is now."""
     job = fetch_job(job_id)
-    if not recheck_rules(job).confirms_by_fact:
-        raise HTTPException(status_code=400, detail="Drafts for jobs of this kind of role are "
-                            "not checked by sentence; edit the text and re-check it instead")
     require_one_output(request)
-    confirmed = load_confirmed(recheck_rules(job))
+    confirmed = load_confirmations()
     if request.draft is not None:
         name, output, check = "draft", request.draft, check_draft
     else:
@@ -613,10 +586,6 @@ def require_one_output(request: JudgeInput | SentenceInput | ReviseInput):
     if (request.draft is None) == (request.letter is None):
         raise HTTPException(status_code=400, detail="Send either a draft or a letter")
 
-def load_confirmed(rules: RuleSet) -> Confirmations | dict[str, set[str]]:
-    """What the user confirmed, in the form a rule set takes."""
-    return load_confirmations() if rules.confirms_by_fact else load_accepted_keys()
-
 def confirmed_source(row) -> SourceFact:
     return SourceFact(row["source_text"], row["employer"], row["record_id"])
 
@@ -627,7 +596,7 @@ def load_confirmations() -> Confirmations:
     return Confirmations(
         words=tuple(WordConfirmation(row["term_key"], confirmed_source(row)) for row in rows),
         sentences=tuple(sentence_confirmation(row) for row in sentences),
-        everywhere=frozenset().union(*load_accepted_keys().values()),
+        everywhere=words_confirmed_everywhere(),
         records=load_verified_records())
 
 def sentence_confirmation(row) -> SentenceConfirmation:
@@ -644,9 +613,6 @@ def confirm_word(job_id: int, request: WordConfirmationInput):
     """Confirm a borderline rewording for the source fact it describes. The draft is
     checked again here, so only what the checks call confirmable can be confirmed."""
     job = fetch_job(job_id)
-    if not recheck_rules(job).confirms_by_fact:
-        raise HTTPException(status_code=400, detail="Words are not confirmed for one source "
-                            "fact in jobs of this kind of role; use the confirmed words instead")
     sentences = shown_sentences(check_unconfirmed(job, request), request)
     key = canonical(request.word)
     flags = [f for s in sentences for f in s["flags"] if canonical(f["word"]) == key]
@@ -728,7 +694,6 @@ def confirm_sentence(job_id: int, request: SentenceInput):
     """Confirm that a whole sentence is accurate, although the judge flagged it. Clears no
     other flag."""
     job = fetch_job(job_id)
-    require_judge(job)
     sentence = flagged_by_judge(shown_sentences(check_unconfirmed(job, request), request))
     source = source_fact(sentence)
     with connect() as conn:
@@ -745,11 +710,6 @@ def confirm_sentence(job_id: int, request: SentenceInput):
                                (cur.lastrowid,)).fetchone()
     return serialize_sentence_confirmation(row)
 
-def require_judge(job: dict) -> None:
-    if not recheck_rules(job).judged:
-        raise HTTPException(status_code=400,
-                            detail="Drafts for jobs of this kind of role are not judged")
-
 def flagged_by_judge(sentences: list[dict]) -> dict:
     """The first of these sentences that the judge flagged."""
     found = next((s for s in sentences if s["judge"] == FLAGGED), None)
@@ -762,7 +722,6 @@ def explain_flag(job_id: int, request: SentenceInput):
     """Ask the general model why the judge may have flagged one sentence (one model call).
     The answer can be wrong, and never adds or removes a flag."""
     job = fetch_job(job_id)
-    require_judge(job)
     checked = check_unconfirmed(job, request)
     sentence = flagged_by_judge(shown_sentences(checked, request))
     resume_text, evidence, _ = load_sources(
@@ -793,35 +752,19 @@ def delete_sentence_confirmation(confirmation_id: int):
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Confirmation not found")
 
-def load_accepted_keys() -> dict[str, set[str]]:
+def words_confirmed_everywhere() -> frozenset[str]:
     with connect() as conn:
-        rows = conn.execute("SELECT term_key, kind FROM accepted_terms").fetchall()
-    keys: dict[str, set[str]] = {}
-    for row in rows:
-        keys.setdefault(row["kind"], set()).add(row["term_key"])
-    return keys
+        return frozenset(row["term_key"] for row in conn.execute("SELECT term_key FROM accepted_terms"))
 
 @app.get("/accepted-terms")
 def list_accepted_terms():
+    """Words the user once confirmed for all their work. They clear no flags; a flag on one
+    mentions that it was confirmed before."""
     with connect() as conn:
         rows = conn.execute(
             "SELECT id, word, kind, note, created_at FROM accepted_terms ORDER BY word, kind"
         ).fetchall()
     return [dict(row) for row in rows]
-
-@app.post("/accepted-terms", status_code=201)
-def accept_terms(request: AcceptedTermsInput):
-    """Confirm flagged words as accurate for your work so they are not flagged again."""
-    with connect() as conn:
-        for word in request.words:
-            if not word:
-                continue
-            conn.execute(
-                """INSERT INTO accepted_terms (term_key, kind, word, note) VALUES (?, ?, ?, ?)
-                ON CONFLICT(term_key, kind) DO UPDATE SET word=excluded.word, note=excluded.note""",
-                (canonical(word), request.kind, word, request.note)
-            )
-    return list_accepted_terms()
 
 @app.delete("/accepted-terms/{term_id}", status_code=204)
 def delete_accepted_term(term_id: int):
@@ -872,20 +815,15 @@ def save_change_reason(kind_of_role: KindOfRole, request: ChangeReasonInput):
             updated_at=CURRENT_TIMESTAMP""", (kind_of_role, request.reason))
     return list_change_reasons()
 
-NO_CHOICE = ("Letters for jobs of this kind of role are written from all your sources, not from "
-             "chosen facts")
-
 @app.post("/jobs/{job_id}/cover-letter/facts")
 def suggest_letter_facts(job_id: int):
     """Suggest the source facts for a short letter (one model call), beside every other
     fact the user may choose instead."""
     job = fetch_job(job_id)
-    rules = drafting_rules(job)
-    if not rules.suggest_facts:
-        raise HTTPException(status_code=400, detail=NO_CHOICE)
+    require_kind(job)
     resume_text, evidence = load_all_sources(job)
     try:
-        return rules.suggest_facts(job["description"], resume_text, evidence)
+        return short_letters.suggest_facts(job["description"], resume_text, evidence)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
@@ -912,38 +850,30 @@ def kept_facts(facts: list[SourceFactInput], resume_text: str,
 
 @app.post("/jobs/{job_id}/cover-letter")
 def cover_letter(job_id: int, request: LetterInput | None = None):
-    """Write a letter: from the facts the user kept if the job's kind of role has them
-    chosen, otherwise from all sources. The user's reason for changing role is added after."""
+    """Write a letter from the facts the user kept. The user's reason for changing role is
+    added after."""
     request = request or LetterInput()
     job = fetch_job(job_id)
-    rules = drafting_rules(job)
-    chosen, retrieval = {}, None
-    if rules.suggest_facts:
-        if request.facts is None:
-            raise HTTPException(status_code=400, detail="Choose the facts for this letter first")
-        resume_text, evidence = load_all_sources(job)
-        chosen["facts"] = kept_facts(request.facts, resume_text, evidence)
-    elif request.facts is not None:
-        raise HTTPException(status_code=400, detail=NO_CHOICE)
-    else:
-        resume_text, evidence, retrieval = load_sources(job["description"])
-    confirmed = load_confirmed(rules)
+    require_kind(job)
+    if request.facts is None:
+        raise HTTPException(status_code=400, detail="Choose the facts for this letter first")
+    resume_text, evidence = load_all_sources(job)
+    facts = kept_facts(request.facts, resume_text, evidence)
+    confirmed = load_confirmations()
     try:
-        letter = rules.write_cover_letter(
+        letter = short_letters.write_cover_letter(
             job["description"], job["title"], job["company"] or "", resume_text, evidence,
-            confirmed, **chosen,
+            confirmed, facts=facts,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
-    if retrieval:
-        letter["retrieval"] = retrieval
-    return with_reason(with_judge(rules, letter, resume_text, evidence, confirmed), request.reason)
+    return with_reason(with_judge(letter, resume_text, evidence, confirmed), request.reason)
 
 @app.post("/jobs/{job_id}/cover-letter/recheck")
 def recheck_cover_letter(job_id: int, request: LetterRecheck):
     """Re-run the checks on an edited letter without calling the model."""
     job = fetch_job(job_id)
-    return check_letter(job, request.letter, load_confirmed(recheck_rules(job)))
+    return check_letter(job, request.letter, load_confirmations())
 
 def split_letter(letter: dict) -> tuple[dict, str]:
     """A letter from a request without the user's reason for changing role, and the reason."""
@@ -956,39 +886,11 @@ def check_letter(job: dict, letter: dict, confirmed, ask_judge: bool = False) ->
     resume_text, evidence, _ = load_sources(
         job["description"], set(letter.get("evidence_index") or {})
     )
-    rules = recheck_rules(job)
-    letter = rules.validate_letter(
+    letter = short_letters.validate_letter(
         letter, job["description"], job["title"], job["company"] or "", resume_text,
         evidence, confirmed,
     )
-    return with_reason(with_judge(rules, letter, resume_text, evidence, confirmed, ask_judge), reason)
-
-@app.post("/jobs/{job_id}/cover-letter/expand")
-def expand_letter(job_id: int, request: LetterRecheck):
-    """Lengthen an edited letter with source facts it does not use yet (one model call).
-    The original letter comes back, with length.expand_note, if it cannot be lengthened."""
-    job = fetch_job(job_id)
-    rules = drafting_rules(job)
-    if not rules.expand_cover_letter:
-        raise HTTPException(status_code=400,
-                            detail="Letters for jobs of this kind of role are kept short")
-    letter, reason = split_letter(request.letter)
-    if not letter["paragraphs"]:
-        raise HTTPException(status_code=400, detail="Letter has no paragraphs")
-    resume_text, evidence, _ = load_sources(
-        job["description"], set(letter.get("evidence_index") or {})
-    )
-    confirmed = load_confirmed(rules)
-    letter = rules.validate_letter(
-        letter, job["description"], job["title"], job["company"] or "", resume_text,
-        evidence, confirmed,
-    )
-    letter["length"].pop("expand_note", None)
-    letter = rules.expand_cover_letter(
-        letter, job["description"], job["title"], job["company"] or "", resume_text,
-        evidence, confirmed,
-    )
-    return with_reason(with_judge(rules, letter, resume_text, evidence, confirmed), reason)
+    return with_reason(with_judge(letter, resume_text, evidence, confirmed, ask_judge), reason)
 
 @app.post("/jobs/{job_id}/cover-letter/export")
 def export_cover_letter(job_id: int, request: LetterExport):

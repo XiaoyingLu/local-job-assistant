@@ -339,16 +339,6 @@ def test_strong_verb_from_the_cited_record_is_not_flagged():
     assert result["unsupported_actions"] == []
 
 
-def test_confirmed_action_is_not_flagged_again():
-    from backend.app.services import apply_accepted
-    from backend.app.matching import canonical
-    result = check_claim("I coordinated the migration of the payments service to Go.",
-                         [], "Go engineer", MIGRATION_RESUME, {})
-    result = apply_accepted(result, {"unsupported_actions": {canonical("coordinated")}})
-    assert result["unsupported_actions"] == [] and result["needs_review"] is False
-    assert result["accepted_terms"] == ["coordinated"]
-
-
 def test_noun_in_the_source_does_not_support_the_verb():
     resume = "- Contributed to the design of the billing dashboard in React."
     result = check_claim("Designed the billing dashboard in React.", [], "Frontend engineer",

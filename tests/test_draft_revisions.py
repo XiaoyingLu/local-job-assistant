@@ -78,11 +78,6 @@ def test_a_sentence_that_is_not_there_is_refused(api):
     revise(api, draft, "replace", sentence=3, text="Text.", status=409)
 
 
-def test_software_engineering_drafts_are_not_revised_by_sentence(api):
-    draft = api.resume_draft(QUERIES, kind="software_engineer")
-    revise(api, draft, "replace", text="Text.", status=400, kind="software_engineer")
-
-
 # --- Counting ----------------------------------------------------------------------------
 
 def test_the_checks_count_the_sentences_that_need_attention(api):
@@ -308,3 +303,15 @@ def test_the_line_under_the_right_employer_is_edited(api):
 def test_a_line_that_is_gone_or_an_empty_text_is_refused(api):
     edit_line(api, "Text.", text="Never on the resume.", status=409)
     edit_line(api, " - ", status=400)
+
+
+def test_the_wording_of_a_side_project_uses_the_label_of_the_source(api):
+    api.client.post("/experience", json={
+        **RECORD, "category": "Side project", "company": "", "role": "",
+        "content": "Programmed a greenhouse thermostat in Rust."})
+    draft = api.resume_draft("Programmed a greenhouse thermostat in Rust.")
+    [sentence] = bullet({"draft": draft})["sentences"]
+    result = revise(api, draft, "source_wording", source=shown_source(sentence))
+    assert bullet(result)["proposed_bullet"] == (
+        "As a side project, programmed a greenhouse thermostat in Rust.")
+    assert bullet(result)["sentences"][0]["flags"] == []

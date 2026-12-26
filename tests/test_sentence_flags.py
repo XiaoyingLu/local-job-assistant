@@ -3,9 +3,12 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 from backend.app import config, services
+from backend.app.db import connect
 from backend.app.main import app
+from backend.app.matching import canonical
+from backend.app.source_facts import unsaid_labels
 
-SENTENCE_KINDS = ["solutions_engineer", "data_analyst"]
+SENTENCE_KINDS = ["solutions_engineer", "data_analyst", "software_engineer", "other"]
 RESUME = """Robin Vale
 Software Engineer, Fabrikam (2021 - Present)
 - Wrote SQL queries to check inventory records after each nightly import.
@@ -65,9 +68,16 @@ class Api:
 def api(tmp_path, monkeypatch):
     monkeypatch.setattr(config.settings, "database_path", str(tmp_path / "t.sqlite3"))
     monkeypatch.setattr(config.settings, "ollama_embed_model", "")
-    monkeypatch.setattr(config.settings, "letter_expand", False)
     with TestClient(app) as client:
         yield Api(client, monkeypatch)
+
+
+def confirmed_before(*words):
+    """Words confirmed for all work, as an earlier version of the app saved them."""
+    with connect() as conn:
+        conn.executemany("INSERT INTO accepted_terms (term_key, kind, word, note) "
+                         "VALUES (?, ?, ?, '')",
+                         [(canonical(word), kind, word) for word, kind in words])
 
 
 def flags(sentence):
@@ -221,22 +231,6 @@ def test_an_unknown_record_reference_is_not_confirmable(api):
     assert flags(sentence) == {"E999": ("invalid_reference", False)}
 
 
-@pytest.mark.parametrize("kind", ["software_engineer", "other"])
-def test_other_jobs_keep_todays_checks(api, kind):
-    draft = api.resume_draft("Wrote complex SQL queries at Fabrikam. Built Tableau reports.",
-                             summary="Wrote SQL queries.", kind=kind)
-    [bullet] = draft["suggested_bullets"]
-    assert "sentences" not in bullet and "summary_sentences" not in draft
-    assert bullet["validation"]["unsupported_job_terms"] == ["at", "tableau"]
-
-
-def test_changing_a_job_to_software_engineer_drops_the_sentence_flags(api):
-    draft = api.resume_draft("Built Tableau reports.", summary="Wrote SQL queries.")
-    job_id = api.job("software_engineer")
-    draft = api.client.post(f"/jobs/{job_id}/recheck", json={"draft": draft}).json()
-    assert "sentences" not in draft["suggested_bullets"][0] and "summary_sentences" not in draft
-
-
 @pytest.mark.parametrize("verb", ["Documented", "Verified", "Queried", "Identified", "Discussed"])
 def test_past_tense_of_an_ordinary_verb_is_confirmable(api, verb):
     sentence = api.sentence(f"{verb} inventory records after each nightly import.",
@@ -385,6 +379,68 @@ def test_a_labelled_resume_line_needs_its_label_too(api):
     assert dropped["word"] == "coursework"
 
 
+SIDE_PROJECTS = RESUME + """
+SIDE PROJECTS
+Greenhouse Controller
+Rust, 2024
+- Programmed a greenhouse thermostat in Rust with a humidity sensor.
+- Logged greenhouse temperature readings to a Postgres table every minute.
+Chess Clock
+Kotlin, 2023
+- Designed a chess clock app in Kotlin with vibration alerts."""
+THERMOSTAT = "I programmed a greenhouse thermostat in Rust with a humidity sensor."
+READINGS = "I logged greenhouse temperature readings to a Postgres table every minute."
+CLOCK = "I designed a chess clock app in Kotlin with vibration alerts."
+
+
+def dropped_in(api, *paragraphs):
+    """For each sentence of a letter, whether it drops a label."""
+    return [[any(f["kind"] == "dropped_qualifier" for f in s["flags"]) for s in p["sentences"]]
+            for p in api.letter(*paragraphs)["paragraphs"]]
+
+
+def test_a_label_holds_for_the_same_project_in_a_letter_paragraph(api):
+    api.client.post("/resume/upload", files={"file": ("r.txt", SIDE_PROJECTS.encode(), "text/plain")})
+    labelled = f"As a side project, {THERMOSTAT}"
+    assert dropped_in(api, f"{THERMOSTAT} {READINGS}") == [[True, True]]
+    assert dropped_in(api, f"{labelled} {READINGS}") == [[False, False]]
+    # Naming the project says it too.
+    assert dropped_in(api, "My side project was a greenhouse controller in Rust. " + READINGS) == [
+        [False, False]]
+    # Not for another project, another paragraph, or after the paragraph turns to paid work.
+    assert dropped_in(api, f"{labelled} {CLOCK}") == [[False, True]]
+    assert dropped_in(api, labelled, READINGS) == [[False], [True]]
+    assert dropped_in(api, f"{labelled} At Litware, I answered printer tickets from 30 branch "
+                           f"offices. {READINGS}") == [[False, False, True]]
+
+
+@pytest.mark.parametrize("paid", [
+    "Professionally, I maintained billing exports. {}", "At work, {}", "For paying clients, {}",
+    "I was employed to do more: {}", "I wrote SQL queries to check inventory records after each import. {}"])
+def test_a_label_ends_where_the_paragraph_turns_to_paid_work(api, paid):
+    api.client.post("/resume/upload", files={"file": ("r.txt", SIDE_PROJECTS.encode(), "text/plain")})
+    assert dropped_in(api, f"As a side project, {THERMOSTAT} {paid.format(READINGS)}")[0][-1]
+    # A sentence about nothing in particular does not end it.
+    assert dropped_in(api, f"As a side project, {THERMOSTAT} It was fun. {READINGS}") == [[False] * 3]
+
+
+def test_a_line_that_also_stands_under_a_job_gets_no_label(api):
+    line = "- Programmed a greenhouse thermostat in Rust with a humidity sensor."
+    assert len(unsaid_labels(SIDE_PROJECTS)) == 3
+    both = SIDE_PROJECTS.replace("- Answered printer", f"{line}\n- Answered printer")
+    assert line[2:] not in unsaid_labels(both) and len(unsaid_labels(both)) == 2
+
+
+def test_a_label_does_not_hold_between_bullets_of_an_unnamed_list(api):
+    resume = RESUME + """
+COURSEWORK
+- Counted bike trips per station in PySpark.
+- Mapped harbour noise levels with Leaflet."""
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    assert dropped_in(api, "As coursework, I counted bike trips per station in PySpark. "
+                           "I mapped harbour noise levels with Leaflet.") == [[False, True]]
+
+
 # --- Wrong employers in letters -------------------------------------------------------
 
 def employer_flags(paragraph):
@@ -455,8 +511,7 @@ def test_the_employer_rule_is_for_letters_only(api):
 
 def test_confirmed_words_do_not_clear_the_rules(api):
     api.client.post("/experience", json=COURSEWORK)
-    for word in ("coursework", "Litware"):
-        api.client.post("/accepted-terms", json={"words": [word], "kind": "unsupported_job_terms"})
+    confirmed_before(("coursework", "unsupported_job_terms"), ("Litware", "unsupported_job_terms"))
     letter = api.letter("I counted bike trips per station in PySpark.",
                         "At Litware, I wrote SQL queries to check inventory records.")
     assert [f["kind"] for p in letter["paragraphs"] for f in rule_flags(p["sentences"][0])] == [
@@ -536,3 +591,27 @@ def test_a_wrong_employer_flag_gives_the_name_as_the_letter_does(api):
     letter = api.letter("At Fabrikam Software, I answered printer tickets from branch offices.")
     [flagged] = rule_flags(letter["paragraphs"][0]["sentences"][0])
     assert flagged["word"] == "Fabrikam Software"
+
+
+def test_the_resume_prompt_labels_each_line_of_a_side_project(api):
+    api.client.post("/resume/upload", files={"file": ("r.txt", SIDE_PROJECTS.encode(), "text/plain")})
+    prompts = []
+
+    def generate(prompt, json_mode=False, model=None):
+        prompts.append(prompt)
+        return json.dumps({"summary": "", "keywords_to_consider": [], "gaps": [], "suggested_bullets": [
+            {"proposed_bullet": "Wrote SQL queries to check inventory records.", "evidence_ids": []}]})
+    api.monkeypatch.setattr(services, "generate", generate)
+    draft = api.client.post(f"/jobs/{api.job()}/tailor").json()
+    [prompt] = prompts
+    assert "in Rust with a humidity sensor. (side project)\n" in prompt
+    assert "with vibration alerts. (side project)" in prompt
+    assert "after each nightly import.\n" in prompt  # paid work has no label
+    assert "side project" not in json.dumps(draft)
+
+
+def test_the_label_of_a_heading_is_no_word_of_another_source(api):
+    resume = SIDE_PROJECTS.replace("- Answered printer", "- Moved tills to the side entrance.\n- Answered printer")
+    api.client.post("/resume/upload", files={"file": ("r.txt", resume.encode(), "text/plain")})
+    text = "As a side project, programmed a greenhouse thermostat in Rust with a humidity sensor."
+    assert flags(api.sentence(text)) == {}

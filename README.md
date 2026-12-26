@@ -10,7 +10,7 @@ Local-first resume tailoring MVP: Streamlit + FastAPI + Ollama + SQLite.
 ```bash
 ollama pull qwen3:latest    # job analysis and profile pre-fill (OLLAMA_MODEL)
 ollama pull gemma4:latest   # resume drafts and cover letters (OLLAMA_TAILOR_MODEL)
-ollama pull granite4.1-guardian:8b-q4_K_M   # judge for solutions engineer and data analyst drafts (OLLAMA_JUDGE_MODEL)
+ollama pull granite4.1-guardian:8b-q4_K_M   # judge (OLLAMA_JUDGE_MODEL)
 ollama serve
 ```
 The judge needs Ollama 0.12.11 or later. You can skip it: drafts still work, but are marked "not fully checked" (see [Judge](#judge)).
@@ -66,9 +66,9 @@ streamlit run frontend/streamlit_app.py
 - `POST /jobs/{id}/export` — build a DOCX from reviewed content (see below)
 
 ### Kind of role
-Each job has a kind of role: `solutions_engineer`, `data_analyst`, `software_engineer` or `other`. Choose it when saving the job or later. It may be left out when saving (`kind_of_role` is then `null`, as for jobs saved by earlier versions), but drafting, writing or lengthening a letter returns 400 until you choose one: the app never guesses.
+Each job has a kind of role: `solutions_engineer`, `data_analyst`, `software_engineer` or `other`. Choose it when saving the job or later. It may be left out when saving (`kind_of_role` is then `null`, as for jobs saved by earlier versions), but drafting a resume or letter returns 400 until you choose one: the app never guesses.
 
-The kind decides which named set of prompts and checks a job uses (`backend/app/rule_sets.py`). Software engineer and other jobs use `original` (software engineer jobs because the new checks raised [more false flags](#why-software-engineer-jobs-keep-the-original-checks) on them). Solutions engineer and data analyst jobs use `sentence`: a resume prompt with stricter rules (see [Resume drafts that restate source facts](#resume-drafts-that-restate-source-facts)) and checks that flag sentences (see [Checks by sentence](#checks-by-sentence)). Their letters are short and written from facts you choose (see [Short letters from facts you choose](#short-letters-from-facts-you-choose)).
+Every kind uses the same prompts, checks and tabs. The kind decides which saved [reason for changing role](#your-reason-for-changing-role) is offered.
 
 ## Profile and work history API
 - `GET /profile` / `PUT /profile` — name, headline, email, phone, location, links, education
@@ -101,13 +101,12 @@ Every position is listed so the work history is complete; tailored bullets go un
 Mark a record verified only after checking it against a reliable source or your confirmed project knowledge. Only verified records are supplied to resume generation; unverified records remain in the library as notes until you confirm them.
 
 ## Cover letters
-This section describes the letters of software engineer and other jobs. For solutions engineer and data analyst jobs, see [Short letters from facts you choose](#short-letters-from-facts-you-choose); export works the same way, and editing is described under [Reviewing a draft in the side panel](#reviewing-a-draft-in-the-side-panel).
+The "Cover letter" tab writes a short letter for the selected job from facts you choose (see [Short letters from facts you choose](#short-letters-from-facts-you-choose)). It gets the evidence checks below, with two differences:
 
-The "Cover letter" tab writes 3–4 paragraphs for the selected job from your resume and verified evidence (`POST /jobs/{id}/cover-letter`, using the tailor model). The prompt (`LETTER_RULES`) applies the same rules as the original resume prompt, and every paragraph gets the evidence checks below, with two differences: naming the role and the company, phrases about the employer ("your emphasis on security and auditability", up to the end of the sentence, or to I, my, me or a word that starts a new clause such as "because" or "having", where your own claims are checked again), the same kind of phrase after the company's name ("Acme's mission of …") or a wish to contribute ("interested in contributing to the services that …"), and application phrasing such as "join", "opportunity", "my background" or "I am writing to", are not flagged as job terms; self-praise that no source states ("expertise", "proficient", "robust") is flagged even when the job description does not use the word; and the mixed-source check is off, since a paragraph naturally connects several pieces of work. Confirmed words apply to letters too.
+- Naming the role and the company, phrases about the employer and application phrasing are not flagged as job terms. Phrases about the employer are those such as "your emphasis on security and auditability" (up to the end of the sentence, or to I, my, me or a word that starts a new clause such as "because" or "having", where your own claims are checked again), the same kind of phrase after the company's name ("Acme's mission of …") or a wish to contribute ("interested in contributing to the services that …"). Application phrasing is "join", "opportunity", "my background", "I am writing to" and the like.
+- The mixed-source check is off, since a paragraph naturally connects several pieces of work.
 
-**Length.** The prompt asks for 250–350 words, but models often write far less (qwen3 averaged about 120). Every letter reports its length (`length` in the response: `words`, `min`, `max`, `short`, `long`), and the tab says when it is short. A letter under 200 words is lengthened once, automatically: a second request gets the letter and the source facts it does not use yet, meaning resume lines and uncited records that share fewer than two specific words with it (headings, contact lines and lines under five words are left out). It is asked to add one or two paragraphs, or sentences, from those facts only, under the same rules, keeping the existing paragraphs. The result is checked like any letter. If the request fails, finds nothing unused, or does not come back longer, the first letter is kept and `length.expand_note` says why. `length.expanded_from` gives the word count before lengthening. Lines that only give a job title, employer and dates are not offered as facts. This costs one more model call; set `LETTER_EXPAND=false` to turn it off. "Lengthen letter" in the tab (`POST /jobs/{id}/cover-letter/expand` with `{"letter": ...}`) does the same for an edited letter, keeping your edits.
-
-Edit the paragraphs, then "Re-check edited letter" (`POST /jobs/{id}/cover-letter/recheck` with `{"letter": ...}`, no model call). Export (`POST /jobs/{id}/cover-letter/export`) builds a plain single-column DOCX with your contact details, the date, a "Re:" line with the role, your greeting, the paragraphs, your closing and your name:
+Edit it as described under [Reviewing a draft in the side panel](#reviewing-a-draft-in-the-side-panel). `POST /jobs/{id}/cover-letter/recheck` with `{"letter": ...}` checks it again without a model call. Export (`POST /jobs/{id}/cover-letter/export`) builds a plain single-column DOCX with your contact details, the date, a "Re:" line with the role, your greeting, the paragraphs, your closing and your name:
 ```json
 {"paragraphs": ["..."], "greeting": "Dear Hiring Manager,", "closing": "Sincerely,", "include_contact": true}
 ```
@@ -117,10 +116,10 @@ You can write your reason once per kind of role and have it offered for each new
 
 - `GET /change-reasons` gives the saved reason for every kind of role, `""` for none. `PUT /change-reasons/{kind_of_role}` with `{"reason": "..."}` saves one; an empty reason removes it.
 - `POST /jobs/{id}/cover-letter` with `"reason"` puts that text in the letter word for word, as a paragraph after the first, marked `"part": "reason"`. The saved reason is never added by itself: a letter written without `reason` gives none.
-- It is your own statement, so it is never flagged, judged or sent to a model, also when you re-check or lengthen the letter. It does not count towards `length` or `validation_summary`, and evaluation cases leave it out (`backend/app/change_reason.py`).
+- It is your own statement, so it is never flagged, judged or sent to a model, also when you re-check the letter. It does not count towards `length` or `validation_summary`, and evaluation cases leave it out (`backend/app/change_reason.py`).
 
 ### Short letters from facts you choose
-For solutions engineer and data analyst jobs, a letter takes two steps (`backend/app/short_letters.py`):
+A letter takes two steps (`backend/app/short_letters.py`):
 
 1. **Choose the facts.** `POST /jobs/{id}/cover-letter/facts` asks the model for 4 to 6 source facts from at most two employers, plus up to two relevant study facts. It returns every usable fact, the suggested ones first and marked `suggested`, and the `gaps` your sources do not show. If the model picks too many facts or employers, the extra ones are not ticked; if it picks fewer than 4, the facts sharing the most words with the posting are added; if its employers have fewer than 4 between them, another employer replaces one. `min` and `max` give the number you must keep.
 2. **Write the letter.** `POST /jobs/{id}/cover-letter` with `{"facts": [{"record_id": null, "text": "...", "employer": "..."}, ...]}` writes it from those facts and the posting. No other fact is sent to the model. You may choose from more than two employers, but must keep 4 to 6 facts (400 otherwise). A fact whose source changed since step 1 is refused with 409.
@@ -129,41 +128,42 @@ For solutions engineer and data analyst jobs, a letter takes two steps (`backend
 - **Study, volunteering and hobby work** (`study: true`) comes on top of the 4 to 6 facts and gets its own paragraph.
 - **The app writes the opening and closing.** The opening names the role and company, then repeats the resume's own sentence with your title and years ("Software engineer with 6 years of experience …" becomes "I am a software engineer with …"). A comma or bar between the two becomes "with". If no sentence starts with a title and gives the years, they are left out. The closing says you would welcome a talk about the role. Both are ordinary paragraphs, marked with `part`: you can edit them, and they are exported with the rest. Until you change them, their sentences are not flagged or judged.
 - **The model writes the middle**: one paragraph per employer, named at the start with the title held there, in 120–180 words, with no linking sentences and no total years. The rules on labels, praise and the posting are those of the resume prompt below.
-- **Never lengthened.** `length` counts the middle only and has `"can_lengthen": false`; `/cover-letter/expand` returns 400 and `LETTER_EXPAND` has no effect.
+- **Record ids.** Ids that the model makes up are dropped, from `evidence_ids` and from the text: the text itself is checked against every source.
+- **Never lengthened.** `length` counts the middle only.
 
-The evals cannot choose facts, so `--task letter --rules sentence` writes from the model's suggestion as it is.
+The evals cannot choose facts, so `--task letter` writes from the model's suggestion as it is.
 
 ## Resume drafts that restate source facts
-For solutions engineer and data analyst jobs, the resume prompt (`RESTATE_RULES` in `backend/app/services.py`) keeps the rules of `TAILOR_RULES` (see [Evidence checks](#evidence-checks)) and adds four, because nearly all unsupported claims were in general statements about the applicant:
+The resume prompt (`RESTATE_RULES` in `backend/app/services.py`) keeps the rules of `TAILOR_RULES` (see [Evidence checks](#evidence-checks)) and adds four, because nearly all unsupported claims were in general statements about the applicant:
 
-- **Labels**: study, volunteering and hobby work is called that in the sentence that describes it ("As coursework, built …").
+- **Labels**: study, volunteering and hobby work is called that in the sentence that describes it ("As coursework, built …"). A side project is called a side project, as in the source. Since a model overlooks the heading above a line, the app writes the label after each such resume line in the prompt; the judge gets it too.
 - **No inflating words**: words such as "complex", "proven" or "skilled" are left out unless your source uses them.
 - **The posting only selects facts**: its phrases are never written as something you did or can do.
 - **Summary**: two or three short sentences, giving your held title and years as the source states them, then one or two particular pieces of work. No "skilled in", "experienced in" or "ability to", and no target role.
 
-A record's evidence note is not sent to the model for these jobs, in resume drafts or letters: the checks do not read it, so a claim taken from it would have no source. These are instructions to a model, which can still break them; the checks remain necessary.
+A record's evidence note is not sent to the model, in resume drafts or letters: the checks do not read it, so a claim taken from it would have no source. These are instructions to a model, which can still break them; the checks remain necessary.
 
-Software engineer and other jobs keep the original prompt. The evals can run either: `--rules original` (the default) or `--rules sentence`.
+The app's first prompts are kept for comparison in the evals: `--rules original` uses them (`evals/original_prompts.py`).
 
 ## Evidence checks
-The original tailoring prompt (`TAILOR_RULES` in `backend/app/services.py`) asks the model to keep the strength of source verbs (contributed stays contributed, not led), to use only numbers from the source, to rewrite one resume line or cited record per bullet, to put unsupported requirements in gaps, and not to add outcomes the source does not state ("ensuring reliability"). The checks below catch what the model still gets wrong.
+The resume rules (`TAILOR_RULES` in `backend/app/services.py`) ask the model to keep the strength of source verbs (contributed stays contributed, not led), to use only numbers from the source, to rewrite one resume line or cited record per bullet, to put unsupported requirements in gaps, and not to add outcomes the source does not state ("ensuring reliability"). The checks below catch what the model still gets wrong.
 
 Each verified record is sent to the model labelled `[E<id>]`, and every suggested bullet must list the ids it relies on (`evidence_ids`). After generation the backend checks each bullet and the summary without using the model:
 - **Invalid evidence ids**: the bullet cites a record that was not supplied, such as an unverified one. Citations the model writes into the text, such as "(E11)", are moved into `evidence_ids`, so they are not exported or read as numbers.
 - **Unsupported numbers**: a number appears that is in neither your resume nor the cited records.
 - **Unsupported job terms**: a word from the job description appears that is in none of your sources, which often means a requirement was copied into the claim.
 - **Mixed sources**: a specific word or number that is not in the bullet's own source but is in another one. This catches two separate facts merged into one bullet, such as one project's metric attached to another project, or a skill from your skills line attached to work that did not use it. A bullet's own source is the records it cites; for a bullet that cites none, it is the resume line it most likely rewrites (the line sharing the most specific words and numbers). A resume line is one bullet, heading or paragraph: a bullet that PDF extraction wrapped over several lines, or whose bullet mark sits on a line of its own, is joined back together first. A line is joined to the one before only when it starts in lower case or with a digit, or the line before stops mid-phrase (on a comma, "and", "of", "using" …), so bullets without marks or periods stay apart. If no line shares at least two, the bullet is not checked for mixing rather than guessed at. A bullet whose specific words all come from one resume line is not flagged, even if it cites a record by mistake. Common resume words (built, improved, team, data, …) are ignored.
-- **Unsupported outcomes**: an outcome clause added to a claim, such as ", ensuring data accuracy", ", improving system performance" or "demonstrating my ability to …", whose words are in none of your sources. Clauses that restate a source fact ("reducing failures by 35%" when a source says "cutting failures by 35%") pass. These words can be confirmed like job terms.
-- **Unsupported actions**: the verb of a main clause claims more than the statement's own source. "I coordinated the transition" where the source says "contributed to the migration", or "Designed Go integration tests" where it says "wrote", are flagged. The verbs checked are the first word of a bullet, the verb after "I" or "we" ("I have also led"), and verbs joined to those by "and". A verb is flagged when the own source does not use it as a verb (a noun does not count: "contributed to the design" does not support "designed") and either it claims design, ownership or leadership (designed, led, owned, coordinated, spearheaded, modernized …), or the own source describes a minor part (contributed, helped, assisted, supported, reviewed), in which case "migrated" for "assisted with the migration" is flagged too. Plain rewording is not flagged: "developed" or "implemented" for "wrote", "reduced" for "cut". The own source is the resume line the sentence most likely rewrites plus the cited records that share at least two specific words with it; when there is none, strong verbs are compared with the cited records, or with all sources, and the minor-part rule is not applied. Confirmed verbs are not flagged again.
+- **Unsupported outcomes**: an outcome clause added to a claim, such as ", ensuring data accuracy", ", improving system performance" or "demonstrating my ability to …", whose words are in none of your sources. Clauses that restate a source fact ("reducing failures by 35%" when a source says "cutting failures by 35%") pass.
+- **Unsupported actions**: the verb of a main clause claims more than the statement's own source. "I coordinated the transition" where the source says "contributed to the migration", or "Designed Go integration tests" where it says "wrote", are flagged. The verbs checked are the first word of a bullet, the verb after "I" or "we" ("I have also led"), and verbs joined to those by "and". A verb is flagged when the own source does not use it as a verb (a noun does not count: "contributed to the design" does not support "designed") and either it claims design, ownership or leadership (designed, led, owned, coordinated, spearheaded, modernized …), or the own source describes a minor part (contributed, helped, assisted, supported, reviewed), in which case "migrated" for "assisted with the migration" is flagged too. Plain rewording is not flagged: "developed" or "implemented" for "wrote", "reduced" for "cut". The own source is the resume line the sentence most likely rewrites plus the cited records that share at least two specific words with it; when there is none, strong verbs are compared with the cited records, or with all sources, and the minor-part rule is not applied.
 
 The job-term check also ignores those common words, except verbs that claim scope (owned, led, managed, designed, architected, mentored): a bullet that says "designed" where your source says "built" is flagged.
 
 Terms are compared after light normalisation (`backend/app/matching.py`): plurals and verb forms (`pipelines`/`pipeline`, `times`/`time`, `built`/`building`), derived nouns (`automation`/`automate`), common abbreviations and job wording (`k8s`/Kubernetes, `agentic`/agent, `ML`/machine learning, `CI/CD`/continuous integration, with "CI/CD pipelines" read as CI/CD) and a few verbs that make the same claim (`ran`/`operated`, `developed`/`built`). Verbs that claim scope, such as owned, led or managed, are deliberately not treated as synonyms.
 
-Flagged bullets are unticked in the draft tab with the reasons shown. The checks are word-based, so they can flag an accurate bullet that uses different words. Tick a bullet again after checking it.
+The checks are word-based, so they can flag an accurate bullet that uses different words.
 
 ### Checks by sentence
-For solutions engineer and data analyst jobs, every sentence of a bullet, the summary or a letter paragraph is checked on its own (`backend/app/sentence_checks.py`), when drafting and when re-checking. Bullets and paragraphs carry `sentences`, and the draft carries `summary_sentences`:
+Every sentence of a bullet, the summary or a letter paragraph is checked on its own (`backend/app/sentence_checks.py`), when drafting and when re-checking. Bullets and paragraphs carry `sentences`, and the draft carries `summary_sentences`:
 
 ```json
 {"text": "Analyzed inventory records with SQL queries.",
@@ -177,12 +177,12 @@ For solutions engineer and data analyst jobs, every sentence of a bullet, the su
 - `source` is the resume line or record that shares the most specific words and numbers with the sentence, or `null` when none shares two. It is chosen from the resume and every verified record, also those retrieval did not give the draft, so that a confirmation for one source never covers a sentence about another. `employer` comes from the record, or from the title, employer and dates lines above a resume line; it is empty when they do not make it clear.
 - The word checks are those above with a few changes; rules for whole sentences are added. "at", "also", "where" and "such" are never flagged, nor is another word for telling or asking when the source says the same ("communicated" for "told"). Inflating words ("adept", "complex", "proven" …) are flagged whenever no source uses them, even if the job description does not either.
 - `kind` is `changed_number`, `scope_verb`, `inflating_word`, `added_outcome`, `other_source`, `unsupported_term` (a tool, a practice term or anything unclear), `invalid_reference`, `borderline_rewording`, `dropped_qualifier`, `wrong_employer` or `widened_years`. `check` names the check above, or the rule, that raised it.
-- `dropped_qualifier`: the sentence restates study, volunteering or a hobby without saying so. `word` is the missing label. A record counts as such when its category, role, project or details say so ("Coursework: ...", role "Volunteer"), and a resume line when it, its job title or its section heading does.
+- `dropped_qualifier`: the sentence restates study, volunteering or a hobby without saying so. `word` is the missing label. A record counts as such when its category, role, project or details say so ("Coursework: ...", role "Volunteer"), and a resume line when it, its job title or its section heading does. In a letter paragraph the label holds for later sentences about the same project (the same record, or lines under the same project name), until the paragraph turns to paid work: it names an employer, restates such work or says so ("at work", "professionally").
 - `wrong_employer`: the sentence restates work done for another employer than the last one its paragraph named; a mention in passing ("after leaving Fabrikam") does not count. `word` is the employer named, `source_employer` the one the source gives. Sentences that say they describe study, volunteering or a hobby are skipped. In a resume draft, only an employer named after "at" in the same sentence counts.
 - Both rules need a clear match: at least three specific words shared with the source, and no other source that matches as well and would make the sentence right.
 - Five more rules catch claims made of words that the sources do use (`backend/app/claim_rules.py`):
   - `inflating_word`: a general claim of skill, such as "good at running stock counts" for "ran two stock counts". The heading "SKILLS" does not support "skilled".
-  - `added_outcome`: a result that no matching source states, such as "increased school visits" where the source says a talk "led two schools to ask about visits".
+  - `added_outcome`: a result that no matching source states, such as "increased school visits" where the source says a talk "led two schools to ask about visits". A source that states the same change for the same thing is enough: "improving API performance" for "improved API response times".
   - `other_source`: two facts joined as if one caused or explained the other ("cut waiting time by logging broken scanners").
   - `scope_verb`: a verb that finishes work which the source only logs or passes on ("fixed"), or that the source gives to someone else ("An events manager planned the evening").
   - `widened_years`: total years applied to more kinds of work than the resume line that gives them.
@@ -191,7 +191,7 @@ For solutions engineer and data analyst jobs, every sentence of a bullet, the su
 `validation` on each bullet, paragraph and summary still holds all flags of the passage, for the evals.
 
 ### Judge
-For the same jobs, a local model, Granite Guardian 4.1 8B, then judges each sentence as a whole (`backend/app/judge.py`). It is a second opinion beside the checks above: it can flag a sentence they passed, and never removes or changes their flags. It can be wrong, and it gives no reason; you can ask another model for a possible one (below).
+A local model, Granite Guardian 4.1 8B, also judges each sentence as a whole (`backend/app/judge.py`). It is a second opinion beside the checks above: it can flag a sentence they passed, and never removes or changes their flags. It can be wrong, and it gives no reason; you can ask another model for a possible one (below).
 
 Install it with `ollama pull granite4.1-guardian:8b-q4_K_M` (Ollama 0.12.11 or later). `OLLAMA_JUDGE_MODEL` names the model; the cut-off below was chosen for this one. Leave it empty to turn the judge off.
 
@@ -207,7 +207,7 @@ Drafting and re-checking do not wait for it. They return every sentence with `ju
 - In a prototype on a 16 GB M3, judging took about 25 s for a resume draft and 60 s for a letter, plus loading the model. Why it stays: see [Results on unseen drafts](#results-on-unseen-drafts).
 
 ### Reviewing a draft in the side panel
-For the same jobs, the draft and letter tabs show the document on the left and the selected sentence in a panel on the right (`frontend/side_panel.py`). Each sentence has an icon: flagged, still checking, not fully checked, confirmed or no flags. Flagged words are highlighted, or the whole sentence when a flag names no word in it. A line above counts the sentences that need attention and those the judge has not answered, and "Next flag" goes through them in the order of the document.
+The draft and letter tabs show the document on the left and the selected sentence in a panel on the right (`frontend/side_panel.py`). Each sentence has an icon: flagged, still checking, not fully checked, confirmed or no flags. Flagged words are highlighted, or the whole sentence when a flag names no word in it. A line above counts the sentences that need attention and those the judge has not answered, and "Next flag" goes through them in the order of the document.
 
 In the panel you can edit the sentence, take its source's wording, edit the source, confirm a word where the checks allow it, move a letter sentence to its right employer, and add your own sentences to a letter. Every change is checked again at once, without calling the drafting model. Flagged bullets start unticked. A bullet that becomes flagged later is unticked, and one that was unticked because of its flags is ticked once they are gone and the judge has answered; your own choice stays otherwise. Open flags do not block the export; warnings count the flagged sentences that will be in it, and those that were not fully checked.
 
@@ -226,7 +226,7 @@ The panel does not decide what is flagged or can be confirmed. Every sentence of
 - A sentence, source or line that has changed since is refused with 409.
 
 ### Headline focus and left-out lines
-For the same jobs, the panel of a resume draft has two more tabs.
+The panel of a resume draft has two more tabs.
 
 **Headline** shows your held title and suggested focus terms, such as "Software Engineer | REST APIs, SQL and partner integrations". Pick up to four and approve them for this job. Until you do, the export prints your profile headline.
 
@@ -234,22 +234,20 @@ For the same jobs, the panel of a resume draft has two more tabs.
 - The suggestions (`focus_terms` of a checked draft, at most eight) are the draft's `keywords_to_consider` that your sources support; no extra model call is made. All words of a term must stand together in one clause of your resume, or in one clause or skill of a verified record, and the word checks must not flag it. Sentences about something you did not do ("without using Kafka", "interested in …", "shadowed …") do not count, nor does "the data science team" for "data science". Words that claim a role, such as "management", must stand there as written. Job titles are left out, since they would read as titles you held. The judge is not asked.
 - A term that only study, volunteering or hobby work shows says so: "Tableau (coursework)".
 - `PUT /jobs/{id}/headline` with `{"terms": ["SQL"]}` approves; an empty list removes the approval. A term your sources do not support is refused with 400.
-- The approval lapses, and the profile headline is printed again, while your title or sources no longer support it, or if the job gets a kind of role without a focus.
+- The approval lapses, and the profile headline is printed again, while your title or sources no longer support it.
 
 **Left out** lists the resume lines that no sentence of the draft restates (`left_out`), as information and not as flags. Headings, contact lines, position lines, skills lists and the resume's own summary are not listed. "Add to the draft" adds a line as a bullet under its own employer, or under Selected Highlights if that employer is not among your positions. It is checked and judged like the others. This is the `add_line` action of `POST /jobs/{id}/revise`, with the line as `source` and `"part": "bullet"`.
 
 ### Confirming flagged words and re-checking edits
-**Solutions engineer and data analyst jobs.** A borderline rewording is confirmed for the source it describes, with the button in the side panel. The word is then accepted whenever a draft or letter for either kind of role rewrites that source, and is still flagged for any other. The confirmation applies only while the source's text (apart from spacing) and employer are unchanged; a record that repeats a resume line for the same employer is the same source. After an edit the word is flagged again with `"earlier_confirmation": {"reason": "source_changed", "source_text": "...", "employer": "..."}`, and putting the old text back makes it apply again. A resume line has no id, so an edited line is recognised as the one most like the confirmed text still on the resume; if they share fewer than two specific words, the flag gives no reason. Words confirmed for all your work (below) clear nothing here; a borderline flag on one says `{"reason": "confirmed_everywhere"}`.
+A borderline rewording is confirmed for the source it describes, with the button in the side panel. The word is then accepted whenever a draft or letter for any job rewrites that source, and is still flagged for any other. The confirmation applies only while the source's text (apart from spacing) and employer are unchanged; a record that repeats a resume line for the same employer is the same source. After an edit the word is flagged again with `"earlier_confirmation": {"reason": "source_changed", "source_text": "...", "employer": "..."}`, and putting the old text back makes it apply again. A resume line has no id, so an edited line is recognised as the one most like the confirmed text still on the resume; if they share fewer than two specific words, the flag gives no reason. Words that you confirmed for all your work in an earlier version are kept as history and clear no flags; a borderline flag on one says `{"reason": "confirmed_everywhere"}`.
 
 API: `GET /confirmations`, `DELETE /confirmations/{id}`, and `POST /jobs/{id}/confirmations` with `{"draft": ..., "sentence": "...", "word": "analyzed", "source": {...}}`, or `"letter"` instead of `"draft"`. `sentence` and `source` are given as the checks returned them. The draft is checked again on the server: a flag that is not confirmable is refused with 400, and a sentence or source that has changed with 409.
 
 A sentence that the judge flagged can be confirmed as a whole ("This sentence is accurate"). The confirmation holds for that exact sentence while its source's text and employer are unchanged, and clears only the judge's flag. A sentence without a source can be confirmed too, until a source matches it. After an edit of the source the sentence is flagged again, with `judge_earlier_confirmation` in the form of `earlier_confirmation` above; its `reason` is `other_source` when the confirmed source is still there but another now matches better. Other fields of a cited record, such as its role or dates, are not part of the confirmation. API: `POST /jobs/{id}/sentence-confirmations` with the same body without `word`, `GET /sentence-confirmations` and `DELETE /sentence-confirmations/{id}`. A sentence the judge did not flag is refused with 400.
 
-**Other jobs.** When a flagged word is accurate for your work (for example "designed" where your notes say "built"), select it under the bullet and choose "Confirm and re-check". Confirmed words are stored locally and not flagged again by the same check in any later draft; they are listed under "Confirmed wording" in the Experience library tab, where you can remove them. Only job-term and mixed-source flags can be confirmed: an unsupported number or an invalid evidence id needs a fix in the bullet or a new evidence record instead.
+"Re-check the draft" and "Re-check the letter" run the checks again without calling the drafting model, for example after you changed your resume or records.
 
-"Re-check edited text" runs the checks again on your edited summary and bullets, without calling the model, so hand edits are checked before export too.
-
-API: `GET/POST /accepted-terms`, `DELETE /accepted-terms/{id}` (body for POST: `{"words": ["designed"], "kind": "unsupported_job_terms"}`), and `POST /jobs/{id}/recheck` with `{"draft": ...}`.
+API: `POST /jobs/{id}/recheck` with `{"draft": ...}`. `GET /accepted-terms` lists the words confirmed in an earlier version, also shown in the Experience library tab, and `DELETE /accepted-terms/{id}` removes one; none can be added.
 
 ## Semantic retrieval (optional)
 By default every verified record goes to the model. With a large library, set a local embedding model in `.env`:
@@ -283,7 +281,7 @@ python -m evals.run_eval --compare qwen3:latest,gemma4:latest --repeat 3  # 3 ru
 python -m evals.run_eval --case scope_inflation,invented_metrics --repeat 2  # a few cases only
 python -m evals.run_eval --task letter          # cover letters instead of resume drafts
 python -m evals.run_eval --task letter --mock   # recorded letters, no Ollama
-python -m evals.run_eval --rules sentence       # choose the named prompts and checks (default: original)
+python -m evals.run_eval --rules original       # the app's first prompts and checks
 pytest                            # includes the recorded cases as regression tests
 ```
 Model output varies between runs, so one run per model is a weak basis for a choice. With `--repeat N` every case runs N times; the table adds the flag rate of the best and worst run and counts unstable cases (passed in some runs, failed in others), which are listed below the table. "Forbidden claims" counts terms a case forbids that the model wrote, whether or not a check caught them: it measures the model and prompt, while "Unflagged forbidden" measures the checks. Use it with `--case` to test a prompt change on the relevant cases in minutes.
@@ -304,14 +302,14 @@ python -m evals.capture --job 2 --name agentic-acme --repeat 3 --task letter \
     --forbid led,mentored --allow agentic --gap mentoring           # 3 letters, labelled
 python -m evals.run_eval --recheck --case agentic-acme-1,agentic-acme-2,agentic-acme-3
 ```
-Capturing uses the prompts and checks of the job's kind of role; `--rules` picks another set by name. Words you confirmed in the app are not applied when capturing, so every raw flag shows. Without a name in your profile, the resume's first line is used as the name if it looks like one; without saved positions, employer names are not replaced (the response says so). This is a best-effort pass: read the file before sharing it or moving it into `evals/cases/`. Private cases run in the live and mock evals and in `pytest` on your machine.
+Capturing uses the prompts and checks of the app; `--rules original` uses its first ones. Words you confirmed in the app are not applied when capturing, so every raw flag shows. Without a name in your profile, the resume's first line is used as the name if it looks like one; without saved positions, employer names are not replaced (the response says so). This is a best-effort pass: read the file before sharing it or moving it into `evals/cases/`. Private cases run in the live and mock evals and in `pytest` on your machine.
 
 You can also write a case by hand: copy a file in `evals/cases/`. `mock_response` and `mock_expect` are optional; without `mock_response` a case runs only in the live eval.
 
 A case passes when the draft has bullets, reports the expected gap, and every forbidden term or number that appears is flagged by the evidence checks. `--model` and `--compare` replace only the tailor model, since that is the step the eval exercises. Reports are written to `evals/results/`. Run the live eval after changing the model or the prompts.
 
 ### Scoring drafts against the trust bar
-`evals/trust_bar.py` says whether the checks for solutions engineer and data analyst jobs meet the trust bar (`GLOSSARY.md`), on saved test drafts in which every unsupported claim is labelled. Scoring drafts that the checks were tuned on works too, but then the result does not show that the bar is met:
+`evals/trust_bar.py` says whether the checks meet the trust bar (`GLOSSARY.md`), on saved test drafts in which every unsupported claim is labelled. Scoring drafts that the checks were tuned on works too, but then the result does not show that the bar is met:
 ```bash
 python -m evals.trust_bar judge evals/cases/private/my_set   # ask the judge, saving its answers in the folder
 python -m evals.trust_bar score evals/cases/private/my_set   # count and compare; needs no model
@@ -321,7 +319,7 @@ python -m evals.trust_bar score evals/cases/private/my_set   # count and compare
 `score` prints the counts and every pass mark twice, without and with the judge, then the claims only the judge caught. With the judge, the bar cannot be met until every sentence is judged. The lines after "KEEP LOCAL" quote the drafts: do not publish them.
 
 A set is a folder inside `evals/cases/private/`, which git ignores. The other eval commands and `pytest` do not read such folders. It holds:
-- **Cases** (`*.json`), in the form that capturing writes, with either draft or both, a unique `name`, and two more fields: `kind_of_role` (`solutions_engineer` or `data_analyst`) and `part`. The part is `natural` for drafts from today's prompts, `clean` for drafts from the new prompts, or `planted` for copies of the clean drafts with planted errors.
+- **Cases** (`*.json`), in the form that capturing writes, with either draft or both, a unique `name`, and two more fields: `kind_of_role` (`solutions_engineer` or `data_analyst`) and `part`. The part is `natural` for drafts from the app's first prompts, `clean` for drafts from the current ones, or `planted` for copies of the clean drafts with planted errors.
 - **Labels** (`labels.jsonl`), one per line:
 ```json
 {"case": "robin-1", "unit": "R2", "cls": "U", "claim": "led the migration"}
@@ -336,7 +334,7 @@ To make the `natural` and `clean` drafts, save a fictional candidate and the pos
 ```bash
 python -m evals.generate_pairs evals/cases/private/my_set --database path/to/robin.sqlite3
 ```
-It writes two cases per posting, each with a resume draft and a letter: `robin-1-natural` from today's prompts and `robin-1-clean` from the new prompts, whose letters use the suggested facts as they are. Every draft is saved at once, so the command can be stopped and run again to go on, and it waits while another program is connected to Ollama. The checks run as part of drafting, but what they find is neither shown nor saved, so these stay test drafts. A letter whose lengthening request fails is made again by the next run. Do not change the prompts or `LETTER_EXPAND` between runs of one set: only a change of sources, posting or model is noticed. Run it once per candidate, with the same folder.
+It writes two cases per posting, each with a resume draft and a letter: `robin-1-natural` from the app's first prompts and `robin-1-clean` from the current ones, whose letters use the suggested facts as they are. Every draft is saved at once, so the command can be stopped and run again to go on, and it waits while another program is connected to Ollama. The checks run as part of drafting, but what they find is neither shown nor saved, so these stay test drafts. A letter whose lengthening request fails is made again by the next run. Do not change the prompts between runs of one set: only a change of sources, posting or model is noticed. Run it once per candidate, with the same folder.
 
 Freeze the labels before any check runs on the drafts. `evals/unseen_labels.sha256` and `evals/unseen_2_labels.sha256` hold the checksums of the drafts and labels of the first and second unseen sets, which stay local, so a later change can be seen and reported. From the repo root:
 ```bash
@@ -359,10 +357,10 @@ Second round, measured on 2026-12-24 with the checks as of 24cf250:
 
 | Measure (on fictional candidates) | Pass mark | Without judge | With judge |
 |---|---|---|---|
-| Today's prompts (12 pairs): unsupported claims missed | 0 | **5 of 116** | **2 of 116** |
-| New prompts (12 pairs): unsupported claims missed | 0 | **1 of 3** | **1 of 3** |
-| New prompts: false flags per resume draft, average (worst) | at most 1 (3) | 0.00 (0) | **1.50** (**7**) |
-| New prompts: false flags per letter, average (worst) | at most 3 (5) | 0.00 (0) | 1.00 (2) |
+| First prompts (12 pairs): unsupported claims missed | 0 | **5 of 116** | **2 of 116** |
+| Current prompts (12 pairs): unsupported claims missed | 0 | **1 of 3** | **1 of 3** |
+| Current prompts: false flags per resume draft, average (worst) | at most 1 (3) | 0.00 (0) | **1.50** (**7**) |
+| Current prompts: false flags per letter, average (worst) | at most 3 (5) | 0.00 (0) | 1.00 (2) |
 | Planted wrong employer caught | 10 of 10 | **8** | 10 |
 | Planted dropped qualifier caught | 10 of 10 | 10 | 10 |
 | Planted raised verb caught | 9 of 10 | **8** | 10 |
@@ -372,22 +370,28 @@ Failed marks are in bold.
 
 - With the judge, four pass marks fail: misses with either set of prompts, and the average and the worst resume draft. Without it, four fail too: the same two on misses, and two kinds of planted error.
 - The claims missed with the judge are a raised verb, a changed fixed fact and a practice term without a source.
-- **The judge stays**: only it caught 8 unsupported claims, 5 of them planted, and the rule set beforehand asked for at least 5. It also raised all 30 false flags with the new prompts.
+- **The judge stays**: only it caught 8 unsupported claims, 5 of them planted, and the rule set beforehand asked for at least 5. It also raised all 30 false flags with the current prompts.
 - The first round, with earlier checks, failed too ([counts](https://github.com/XiaoyingLu/local-job-assistant/issues/54#issuecomment-8045068035)). The rules in `backend/app/claim_rules.py` were added afterwards to catch what it missed.
 
-### Why software engineer jobs keep the original checks
-These jobs were to move to the `sentence` rules if those showed no new misses and no more false flags than the `original` checks on the existing cases. **They raise more false flags, so nothing was switched.** Measured on 2026-12-24 on 34 resume drafts and 34 letters from the original prompts, for the bundled and real software engineering cases (406 distinct sentences, 126 with an unsupported claim):
+### Moving software engineer jobs to these checks
+Software engineer and other jobs kept the app's first prompts and checks until a comparison on software engineering drafts.
 
-| Checks | Sentences with a missed claim | False flags |
+**First comparison (2026-12-24): failed.** Only the checks were compared, on 68 drafts from the first prompts. The current checks missed fewer unsupported claims (14 with the judge, 24 without, against 60) but raised more false flags (67 and 32, against 21) ([counts](https://github.com/XiaoyingLu/local-job-assistant/issues/58)).
+
+**Second comparison (2026-12-25): passed, narrowly on false flags.** It compared complete setups, since the current prompts forbid many of the sentences that were flagged wrongly: the first prompts with the first checks, against the current prompts with the current checks and the judge. Two fictional candidates and three public postings gave 6 pairs of a resume draft and a letter:
+
+| | First setup | Current setup |
 |---|---|---|
-| `original` | 60 | 21 |
-| `sentence`, without the judge | 24 | 32 |
-| `sentence`, with the judge | 14 | 67 |
+| Sentences (resume / letter) | 69 / 79 | 72 / 52 |
+| With an unsupported claim | 17 / 18 | 1 / 0 |
+| Of those, missed | 8 / 4 | 1 / 0 |
+| False flags | 4 / 20 | 1 / 19 |
 
-- Every claim that `original` caught was caught by `sentence` too. In resume drafts alone, misses fell from 14 to 1 and false flags rose from 1 to 2; nearly all the extra false flags are in letters.
-- 9 of the false flags are letter sentences that leave out a label which an earlier sentence of the paragraph gives. Counting them as real still gives 23 without the judge and 58 with it.
-- The `sentence` prompts were tried on four of these jobs. In the resume drafts 7 of 32 sentences held an unsupported claim, all dropped qualifiers and all flagged, with no false flags. In the letters it was 1 of 33, also flagged, with 11 false flags; three letters were over 180 words and one had 48.
-- The labels were made by Claude and not reviewed by the user. Some results of the word checks had been seen before labelling, but none of the judge's.
+- The clearest gain is from the prompts, which wrote 1 unsupported sentence against 35.
+- Four "eager to apply" and "aligns with" lines in the first setup's letters were labelled as fine, but similar lines as borderline. Labelled alike, the first setup has 20 false flags (16 in letters): a tie in total, and worse for the current letters.
+- Of the 20 false flags of the current setup, 13 come only from the judge, which caught nothing here that the word checks missed. 6 are record ids that the model made up, which are dropped since.
+- The labels were made by Claude and not reviewed by the user. They were frozen before any check result was seen, but the list showed which setup wrote each sentence.
+- No jobs of the kind `other` were compared.
 
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
@@ -410,7 +414,7 @@ gemma4 is the default tailor model:
 - **gemma4 was stable.** It passed every run. qwen3 timed out once, and in four other runs it did not report an expected gap (one draft for `real_agentic_engineer_1`; letters for `data_analyst_no_evidence` twice and `real_agentic_engineer_2` once).
 - **gemma4 is about a third faster** and writes longer letters, though still under the 250 words asked for.
 
-A live gemma4 letter run with lengthening on (eight cases, one run) passed 8/8 at about 160 s per case. On the two real cases the first letter was already 342 and 343 words, so no lengthening ran. The six bundled resumes have four or five lines, and gemma4's first letters (115–159 words) already used nearly every fact. Lengthening added 6 to 28 words to four letters, and two came back no longer, so the first letter was kept. A letter cannot get longer than its facts allow without padding, so on a short resume the length note in the tab is the answer: add experience records or write more yourself. In those two runs the only "unused fact" left was a job-title-and-dates line, which is no longer offered, so no request is made. The run also showed "I have direct experience" flagged as the action "direct"; after "have" only a past participle now counts as a verb. Re-checking all saved reports and captured cases (647 statements) flags 9 actions, all real: "designed" where the source says "wrote" or "built" (7 times), "architected" for "engineered", and "modernized" for "migrated".
+The letter figures here are from the app's first prompts, which asked for longer letters and lengthened short ones. A live gemma4 letter run with lengthening on (eight cases, one run) passed 8/8 at about 160 s per case. On the two real cases the first letter was already 342 and 343 words, so no lengthening ran. The six bundled resumes have four or five lines, and gemma4's first letters (115–159 words) already used nearly every fact. Lengthening added 6 to 28 words to four letters, and two came back no longer, so the first letter was kept. A letter cannot get longer than its facts allow without padding, so on a short resume the answer is to add experience records or write more yourself. In those two runs the only "unused fact" left was a job-title-and-dates line, which is no longer offered, so no request is made. The run also showed "I have direct experience" flagged as the action "direct"; after "have" only a past participle now counts as a verb. Re-checking all saved reports and captured cases (647 statements) flags 9 actions, all real: "designed" where the source says "wrote" or "built" (7 times), "architected" for "engineered", and "modernized" for "migrated".
 
 qwen3 stays the default for job analysis and profile pre-fill (`OLLAMA_MODEL`), which these evals do not cover. An earlier single run on the six bundled cases also favoured gemma4 (6/6 each, flag rate 12% against 25%). In an earlier run on the first three cases, qwen2.5-coder:14b did not answer within the timeout.
 
@@ -427,10 +431,10 @@ The letter sentence "I also designed workflows for agent orchestration" used to 
 ### Two more real jobs
 Two real backend jobs with the same resume (gemma4, two drafts and two letters each, captured as four private cases). None of the 28 resume bullets was flagged, and reading them against the resume found nothing added. 14 of 16 letter paragraphs were flagged, for 42 words: 11 real, 5 false and 26 noise. The noise was ordinary letter wording ("I am writing to", "my background", "aligns closely") and descriptions of the employer without "your" ("the control plane that coordinates …", "<company>'s mission of …"). Changes:
 - Both kinds are no longer checked. A description of the employer ends where your own claim may resume ("with", "by", "using", "having", "I" …), and "I contributed to …" is still a claim.
-- Without that noise, a paragraph whose only problem was "robust" would have passed, because its job description does not use the word. Letters now always flag "expert(ise)", "proficient"/"proficiency" and "robust" when no source has them. Resume drafts are checked as before.
+- Without that noise, a paragraph whose only problem was "robust" would have passed, because its job description does not use the word. Letters always flag "expert(ise)", "proficient"/"proficiency" and "robust" when no source has them. Resume drafts are checked as before.
 - Captured cases keep the (anonymised) company, so a recheck treats the company's name as the app does.
 
-After: 21 words flagged, 14 real, 4 false and 3 unlabelled. 13 of 16 paragraphs are still flagged, now almost only for real embellishment ("multi-tenant", "production-grade", "enterprise-grade", "architecting"). Across all 695 saved statements there are no misses; 256 are flagged instead of 248, the increase being self-praise in older letters. The remaining false flags are "identity" and "authentication" (the resume names Entra ID, MSAL and PKCE, not the general words) and "designed" (the sentence is compared with a line that says "built", while another line says "designed"). Confirm such words in the app.
+After: 21 words flagged, 14 real, 4 false and 3 unlabelled. 13 of 16 paragraphs are still flagged, now almost only for real embellishment ("multi-tenant", "production-grade", "enterprise-grade", "architecting"). Across all 695 saved statements there are no misses; 256 are flagged instead of 248, the increase being self-praise in older letters. The remaining false flags are "identity" and "authentication" (the resume names Entra ID, MSAL and PKCE, not the general words) and "designed" (the sentence is compared with a line that says "built", while another line says "designed").
 
 ## Important limitations
 - Scanned PDFs are read with Tesseract OCR, which must be installed separately (macOS: `brew install tesseract`; Debian/Ubuntu: `sudo apt install tesseract-ocr`). Without it, a scanned PDF is rejected with these instructions. Set `OCR_LANGUAGE` (e.g. `eng+deu`) for other languages; check OCR text for recognition errors.
@@ -438,10 +442,8 @@ After: 21 words flagged, 14 real, 4 false and 3 unlabelled. 13 of 16 paragraphs 
 - Keyword overlap is a simple baseline, not an ATS score.
 - Generated content must be reviewed; the model can still make mistakes.
 - The checks look for specific words and numbers, added outcome clauses and upgraded main-clause verbs. Embellishment in other forms, such as an inflated object ("coordinated the company-wide transition" where the source mentions one team) or a verb in a subordinate clause ("a project where my role was to lead …"), is not flagged.
-- A short cover letter is lengthened with a second request, which can roughly double its generation time; added sentences can still embellish and are checked like the rest.
 - Reasoning models such as qwen3 can take minutes per request. Raise `OLLAMA_TIMEOUT` (seconds, default 600) if requests time out.
 - The experience library is local SQLite data. Back up the database file if you need to preserve it.
 
 ## Next milestones
 1. Capture real cases for more jobs (`python -m evals.capture`), label them, and keep tuning with `--recheck`: so far three real jobs are covered, all software engineering and all with one resume. Other kinds of roles and other resumes are untested.
-2. Try lengthening on real resumes with short first letters: so far it has run only on the six small bundled resumes, where there was little left to add.

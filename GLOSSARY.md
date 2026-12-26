@@ -60,6 +60,9 @@ _Avoid_: Statement, assertion
 A claim the sources do not back: a changed fixed fact, a practice term without a source, an inflating word, or a dropped qualifier that changes what the work was, such as leaving out "coursework".
 _Avoid_: Hallucination, error
 
+**Label**:
+The words that say in a sentence that its work was study, volunteering or a hobby, such as "as coursework" or "as a side project". Leaving it out is a dropped qualifier.
+
 **Inflating word**:
 A word that raises the difficulty, quality, scale or skill level of real work beyond what the source says, such as "complex" or "robust".
 _Avoid_: Filler, embellishment

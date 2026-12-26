@@ -198,10 +198,43 @@ def test_a_plain_rewording_of_telling_or_asking_is_not_flagged(shop, text):
                                description=description))
 
 
-@pytest.mark.parametrize("kind", ["software_engineer", "other"])
-def test_other_jobs_do_not_get_these_rules(shop, kind):
-    draft = shop.resume_draft(
-        "Fixed broken scanners and sent them to the supplier.",
-        "Gave a talk about pond plants to local teachers, which increased school visits.",
-        kind=kind, description=POSTING)
-    assert not any(b["validation"]["needs_review"] for b in draft["suggested_bullets"])
+# --- The same result or years in other words ------------------------------------------------
+
+def test_a_result_that_a_source_states_about_the_same_thing_is_not_flagged(shop):
+    shop.client.post("/resume/upload", files={"file": ("r.txt", RESUME.replace(
+        "- Ran two", "- Improved till response times.\n- Ran two").encode(), "text/plain")})
+    text = "Shop assistant with experience improving till performance, running two stock counts with scanners."
+    assert "improving" not in bullet_flags(shop, text)
+    assert "improving" in bullet_flags(
+        shop, "Ran two stock counts with handheld scanners, improving leaflet sales.")
+
+
+def test_finishing_work_that_the_source_finishes_in_passing_is_not_flagged(shop):
+    shop.client.post("/resume/upload", files={"file": ("r.txt", RESUME.replace(
+        "handheld scanners.\n", "handheld scanners, eliminating shelf gaps.\n", 1).encode(), "text/plain")})
+    assert "eliminated" not in bullet_flags(
+        shop, "Ran two stock counts with handheld scanners and eliminated shelf gaps.")
+    assert "eliminated" in bullet_flags(
+        shop, "Eliminated broken scanners in the repair sheet of the supplier.")
+    # The source finishes something else.
+    assert "eliminated" in bullet_flags(shop, "Eliminated two stock counts with handheld scanners.")
+
+
+def test_years_end_where_a_new_statement_starts(shop):
+    assert letter_flags(shop, "I have 6 years of experience in garden centre retail, and I am "
+                              "now focused on indoor plants.") == {}
+    assert "6 years" in letter_flags(
+        shop, "I have 6 years of experience in garden centre retail and indoor plants.")
+
+
+def test_years_go_on_where_the_new_statement_applies_them_too(shop):
+    assert "6 years" in letter_flags(shop, "I have 6 years of experience in garden centre retail, "
+                                           "and I have the same in indoor plants.")
+
+
+def test_every_thing_that_a_result_is_claimed_for_needs_a_source(shop):
+    shop.client.post("/resume/upload", files={"file": ("r.txt", RESUME.replace(
+        "- Ran two", "- Improved till response times.\n- Ran two").encode(), "text/plain")})
+    assert "improving" in bullet_flags(
+        shop, "Shop assistant with experience improving till performance and punctuality, "
+              "running two stock counts with scanners.")
