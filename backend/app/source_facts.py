@@ -290,6 +290,23 @@ def resume_facts(resume_text: str, known: list[str], layouts: Layouts) -> list[S
     return facts
 
 
+def lines_under(heading: str, facts: list[SourceFact]) -> list[SourceFact]:
+    """The lines of work under a job, project or section heading of the resume. Empty for any
+    other line, and for a heading without such lines, such as a degree."""
+    if any(fact.text == heading and not fact.is_header for fact in facts):
+        return []  # a source of its own: "Skills: Python, SQL"
+    found = [fact for fact in facts if fact.section == heading and not fact.is_header]
+    at = next((i for i, fact in enumerate(facts) if fact.is_header and fact.text == heading), None)
+    if found or at is None:
+        return found
+    for fact in facts[at + 1:]:
+        if fact.section != facts[at].section or fact.is_header and found:
+            break
+        if not fact.is_header:
+            found.append(fact)
+    return found
+
+
 # Shared specific words that make a fact the likely source of a sentence, and that make it
 # clear which fact the sentence restates.
 LIKELY_MATCH, CLEAR_MATCH = 2, 3

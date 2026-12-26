@@ -12,8 +12,8 @@ from collections.abc import Iterator
 from backend.app.config import settings
 from backend.app.db import connect
 from backend.app.ollama_client import chat
-from backend.app.services import best_resume_line
-from backend.app.source_facts import unsaid_labels
+from backend.app.services import best_resume_line, specific_keys
+from backend.app.source_facts import LIKELY_MATCH, lines_under, source_facts, unsaid_labels
 
 CHECKING = "checking"
 FLAGGED = "flagged"
@@ -69,11 +69,28 @@ def all_sources(resume_text: str, evidence: list[dict]) -> str:
         ["EVIDENCE RECORDS\n" + "\n".join(records)] if records else []))
 
 
+def bullet_line(bullet: dict, resume_text: str) -> str | None:
+    """The resume line a bullet rewrites: the one the draft names as its origin, or the closest
+    when it names none or a heading, which says nothing about the work below it."""
+    text = bullet["proposed_bullet"]
+    named = best_resume_line(str(bullet.get("original_context") or ""), resume_text)
+    facts = source_facts(resume_text, [])
+    under = lines_under(named, facts) if named else []
+    if named and not under:
+        return named
+    if under:
+        wanted = specific_keys(text)
+        shared, _, line = max(
+            ((len(wanted & specific_keys(fact.text)), fact in under, fact.text)
+             for fact in facts if not fact.is_header), key=lambda found: found[:2])
+        if shared >= LIKELY_MATCH:
+            return line
+    return best_resume_line(text, resume_text)
+
+
 def bullet_source(bullet: dict, resume_text: str, evidence: list[dict]) -> str:
     """The resume line and cited records of a bullet, or "" when it has neither."""
-    text = bullet["proposed_bullet"]
-    line = (best_resume_line(str(bullet.get("original_context") or ""), resume_text)
-            or best_resume_line(text, resume_text))
+    line = bullet_line(bullet, resume_text)
     cited = [record_text(item) for item in evidence if item["id"] in bullet["evidence_ids"]]
     # The judge does not see the heading above the line.
     label = unsaid_labels(resume_text).get(line)

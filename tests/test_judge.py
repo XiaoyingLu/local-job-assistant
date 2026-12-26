@@ -282,3 +282,73 @@ def test_the_judge_sees_the_label_that_stands_in_the_heading(api, granite):
     judged(api, api.resume_draft(labelled, CLEAN))
     assert granite.document(labelled).endswith("in Rust with a humidity sensor. (side project)")
     assert granite.document(CLEAN).endswith("after each nightly import.")
+
+
+# --- A bullet whose original_context is a heading ---------------------------------------
+
+TWO_JOBS = """Robin Vale
+Night Auditor, Contoso Inn (2020 - 2023)
+- Balanced the till every night.
+- Sorted guest letters for the front desk.
+Post Room Assistant, Litware (2018 - 2020)
+- Sorted staff letters for the front desk.
+PROJECTS
+Greenhouse Monitor, Python (2022)
+- Logged soil moisture readings from six sensors.
+EDUCATION
+BSc Computer Science, Fabrikam College (2012 - 2016)"""
+AUDITOR = "Night Auditor, Contoso Inn (2020 - 2023)"
+
+
+def judged_by(api, granite, bullet, original_context):
+    """What the judge reads for a bullet of a draft from the resume TWO_JOBS."""
+    api.client.post("/resume/upload", files={"file": ("r.txt", TWO_JOBS.encode(), "text/plain")})
+    draft = api.resume_draft(bullet)
+    draft["suggested_bullets"][0]["original_context"] = original_context
+    judged(api, draft)
+    return granite.document(bullet)
+
+
+@pytest.mark.parametrize("bullet, heading, line", [
+    ("Balanced the till every night.", AUDITOR, "Balanced the till every night."),
+    ("Balanced the till every night.", "Contoso Inn (2020 - 2023)", "Balanced the till every night."),
+    ("Balanced the till every night.", f"{AUDITOR} - Balanced the till every night.",
+     "Balanced the till every night."),
+    ("Logged moisture readings from sensors.", "Greenhouse Monitor, Python (2022)",
+     "Logged soil moisture readings from six sensors."),
+    # The line of another job, when the draft names the wrong heading.
+    ("Balanced the till every night.", "Post Room Assistant, Litware (2018 - 2020)",
+     "Balanced the till every night."),
+])
+def test_a_bullet_that_names_a_heading_is_judged_by_the_line_it_rewrites(
+        api, granite, bullet, heading, line):
+    assert judged_by(api, granite, bullet, heading) == f"Resume line: {line}"
+
+
+@pytest.mark.parametrize("heading, line", [
+    (AUDITOR, "Sorted guest letters for the front desk."),
+    ("Post Room Assistant, Litware (2018 - 2020)", "Sorted staff letters for the front desk.")])
+def test_of_equally_close_lines_the_one_under_the_named_heading_is_read(api, granite, heading, line):
+    assert judged_by(api, granite, "Sorted letters for the front desk.", heading) == (
+        f"Resume line: {line}")
+
+
+def test_a_bullet_that_matches_no_line_is_not_judged_by_the_heading_it_names(api, granite):
+    assert TWO_JOBS in judged_by(api, granite, "Kept things tidy.", AUDITOR)
+
+
+def test_a_bullet_about_a_degree_is_judged_by_the_line_of_the_degree(api, granite):
+    degree = "BSc Computer Science, Fabrikam College (2012 - 2016)"
+    assert judged_by(api, granite, "Completed a BSc in Computer Science.", degree) == (
+        f"Resume line: {degree}")
+
+
+def test_a_skills_line_is_a_source_and_no_heading(api, granite):
+    skills = "Skills: Python, SQL"
+    api.client.post("/resume/upload", files={
+        "file": ("r.txt", f"{TWO_JOBS}\n{skills}".encode(), "text/plain")})
+    bullet = "Sorted guest letters for the front desk."
+    draft = api.resume_draft(bullet)
+    draft["suggested_bullets"][0]["original_context"] = skills
+    judged(api, draft)
+    assert granite.document(bullet) == f"Resume line: {skills}"
