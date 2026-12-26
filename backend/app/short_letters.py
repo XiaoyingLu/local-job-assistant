@@ -14,7 +14,9 @@ from backend.app.config import settings
 from backend.app.confirmations import Confirmations, same_fact
 from backend.app.sentence_checks import split_sentences
 from backend.app.services import parse_evidence_ids, resume_lines, specific_keys
-from backend.app.source_facts import TITLE_RE, SourceFact, same_employer, source_facts
+from backend.app.source_facts import (
+    TITLE_START_RE, SourceFact, is_title, same_employer, source_facts,
+)
 
 # How many facts a letter is written from. Study facts come on top.
 MIN_FACTS, MAX_FACTS = 4, 6
@@ -222,10 +224,10 @@ def title_and_years(resume_text: str) -> str:
         for sentence in split_sentences(line):
             match = TITLE_YEARS_RE.fullmatch(sentence)
             title = match and match["title"]
-            # "Trained an engineer ..." starts with a verb, but "Lead engineer" does not.
-            if (not title or not TITLE_RE.search(title) or NOT_TITLE_RE.search(title)
+            # "Trained engineers ..." starts with a verb, but "Lead engineer" does not.
+            if (not title or not is_title(title) or NOT_TITLE_RE.search(title)
                     or title.isupper()
-                    or {v.lower() for v in services.action_verbs(title)} - {"lead"}):
+                    or services.action_verbs(title) and not TITLE_START_RE.match(title)):
                 continue
             first, *others = title.split()
             if first.lower() in LOWERED and not any(word[0].isupper() for word in others[:1]):

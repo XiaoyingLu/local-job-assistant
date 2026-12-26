@@ -12,7 +12,7 @@ from backend.app.confirmations import Confirmations
 from backend.app.matching import SCOPE_KEYS, canonical
 from backend.app.services import (
     FLAG_KINDS, LETTER_KEYS, NEUTRAL_ACTIONS, OUTCOME_RE, STRONG_ACTIONS,
-    WEAK_ACTIONS, action_verbs, all_source_text, check_claim,
+    WEAK_ACTIONS, action_key, action_verbs, all_source_text, check_claim,
     checked_letter_text, evidence_source_text, own_sources, source_actions, specific_keys, terms,
 )
 from backend.app.source_facts import (
@@ -267,6 +267,11 @@ class Sources:
         minor_part = any(describes_minor_part(t) for t in own_texts)
         outcome_keys = {canonical(w) for m in OUTCOME_RE.finditer(claim)
                         for w in terms(m.group())}
+        # check_claim may take the job's heading for the source of "At Fabrikam, as an
+        # Analyst, I trained ...", since those words are in it.
+        stated = source_actions(source.text) if source and not source.is_header else set()
+        found["unsupported_actions"] = [
+            word for word in found["unsupported_actions"] if action_key(word) not in stated]
         flags = {}
         for check in FLAG_KINDS[1:]:  # invalid record references are not words
             for word in found[check]:
