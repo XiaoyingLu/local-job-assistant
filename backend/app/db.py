@@ -105,6 +105,15 @@ def init_db():
             title TEXT NOT NULL,  -- the held title it was approved with
             terms TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS saved_work (
+            job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,  -- analysis, draft or letter
+            output TEXT NOT NULL,
+            choices TEXT,  -- what the user chose for a draft or letter; NULL while it is new
+            version INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (job_id, name)
+        );
         CREATE TABLE IF NOT EXISTS judge_answers (
             sentence TEXT NOT NULL,
             source_hash TEXT NOT NULL,

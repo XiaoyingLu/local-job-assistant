@@ -5,11 +5,11 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
-    ChangeReasonInput, DraftRecheck, EvalCaseCapture, HeadlineInput, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
-    ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, PositionInput, WordConfirmationInput
+    ChangeReasonInput, DraftRecheck, DraftSave, EvalCaseCapture, HeadlineInput, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
+    ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, LetterSave, PositionInput, WordConfirmationInput
 )
 from datetime import date
-from backend.app import revisions, sentence_checks, short_letters
+from backend.app import revisions, saved_work, sentence_checks, short_letters
 from backend.app.change_reason import with_reason, without_reason
 from backend.app.config import settings
 from backend.app.confirmations import (
@@ -462,15 +462,58 @@ def job_analysis(job_id: int):
     job = fetch_job(job_id)
     try:
         result = analyze_job(job["description"])
-        with connect() as conn:
-            resume = conn.execute(
-                "SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-        if resume:
-            result["baseline_match"] = baseline_match(job["description"], resume["raw_text"])
-        return result
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+    save_new(job_id, saved_work.ANALYSIS, result)
+    return with_overlap(job, result)
+
+def with_overlap(job: dict, analysis: dict) -> dict:
+    """An analysis with the keyword overlap with the resume as it is now."""
+    with connect() as conn:
+        resume = conn.execute("SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1").fetchone()
+    if not resume:
+        return analysis
+    return {**analysis, "baseline_match": baseline_match(job["description"], resume["raw_text"])}
+
+def save_new(job_id: int, name: str, output: dict) -> dict:
+    """Save what was generated for a job, before answering: the page may be gone by then."""
+    try:
+        saved_work.keep_new(job_id, name, output)
+    except saved_work.JobGone as exc:
+        raise HTTPException(status_code=404, detail="Job not found") from exc
+    return output
+
+@app.get("/jobs/{job_id}/saved-work")
+def get_saved_work(job_id: int):
+    """The job's analysis, draft and letter. The draft and letter are as they were saved, so
+    re-check them before showing them."""
+    job = fetch_job(job_id)
+    work = saved_work.load(job_id)
+    if work["analysis"]:
+        work["analysis"] = with_overlap(job, work["analysis"])
+    return work
+
+@app.put("/jobs/{job_id}/draft")
+def save_draft(job_id: int, request: DraftSave):
+    """Save the user's edits and choices."""
+    require_bullets(request.draft)
+    return save_changed(job_id, saved_work.DRAFT, request.draft, request)
+
+@app.put("/jobs/{job_id}/cover-letter")
+def save_letter(job_id: int, request: LetterSave):
+    split_letter(request.letter)
+    return save_changed(job_id, saved_work.LETTER, request.letter, request)
+
+def save_changed(job_id: int, name: str, output: dict, request: DraftSave | LetterSave) -> dict:
+    fetch_job(job_id)
+    try:
+        return {"version": saved_work.keep_changed(
+            job_id, name, output, request.choices, request.version)}
+    except saved_work.NothingSaved as exc:
+        raise HTTPException(status_code=404, detail=f"This job has no saved {name}") from exc
+    except saved_work.NewerSaved as exc:
+        raise HTTPException(status_code=409, detail=f"A newer version of this {name} is saved"
+                            ) from exc
 
 @app.post("/jobs/{job_id}/tailor")
 def tailor(job_id: int):
@@ -486,7 +529,8 @@ def tailor(job_id: int):
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
     suggest_positions(draft, evidence, load_positions())
-    return with_judge(with_suggestions(job, draft), resume_text, evidence, confirmed)
+    return save_new(job_id, saved_work.DRAFT, with_judge(
+        with_suggestions(job, draft), resume_text, evidence, confirmed))
 
 def with_suggestions(job: dict, draft: dict) -> dict:
     """A checked draft with focus terms for its headline and the resume lines it leaves out."""
@@ -505,9 +549,12 @@ def recheck_draft(job_id: int, request: DraftRecheck):
     job = fetch_job(job_id)
     return check_draft(job, request.draft, load_confirmations())
 
-def check_draft(job: dict, draft: dict, confirmed, ask_judge: bool = False) -> dict:
+def require_bullets(draft: dict) -> None:
     if not isinstance(draft.get("suggested_bullets"), list):
         raise HTTPException(status_code=400, detail="Draft has no suggested_bullets")
+
+def check_draft(job: dict, draft: dict, confirmed, ask_judge: bool = False) -> dict:
+    require_bullets(draft)
     resume_text, evidence, _ = load_sources(
         job["description"], set(draft.get("evidence_index") or {})
     )
@@ -867,7 +914,10 @@ def cover_letter(job_id: int, request: LetterInput | None = None):
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
-    return with_reason(with_judge(letter, resume_text, evidence, confirmed), request.reason)
+    if request.gaps:
+        letter["gaps"] = request.gaps
+    return save_new(job_id, saved_work.LETTER, with_reason(
+        with_judge(letter, resume_text, evidence, confirmed), request.reason))
 
 @app.post("/jobs/{job_id}/cover-letter/recheck")
 def recheck_cover_letter(job_id: int, request: LetterRecheck):

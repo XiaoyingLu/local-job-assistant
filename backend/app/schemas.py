@@ -127,6 +127,16 @@ class DraftRecheck(BaseModel):
 class LetterRecheck(BaseModel):
     letter: dict
 
+class DraftSave(DraftRecheck):
+    """A draft as the page shows it, with what the user chose for it."""
+    choices: dict | None = None
+    version: int  # the saved version that this changes
+
+class LetterSave(LetterRecheck):
+    """As DraftSave, for a letter."""
+    choices: dict | None = None
+    version: int
+
 class LetterInput(BaseModel):
     """What the user chose for a new letter."""
     model_config = ConfigDict(str_strip_whitespace=True)
@@ -136,6 +146,8 @@ class LetterInput(BaseModel):
     # The reason for changing role in this letter. The saved one is only offered, so a letter
     # sent without a reason gives none.
     reason: str = Field(default="", max_length=2000)
+    # The gaps found when the facts were suggested, to keep with the letter.
+    gaps: list[str] = Field(default_factory=list, max_length=100)
 
 class LetterExport(BaseModel):
     paragraphs: list[str] = Field(min_length=1)
