@@ -2,8 +2,7 @@
 import re
 import requests
 import streamlit as st
-from api_client import API
-from applications import reason
+from api_client import API, reason
 
 # What the form for a new job holds at first, by the key of its widget.
 EMPTY_FORM = {

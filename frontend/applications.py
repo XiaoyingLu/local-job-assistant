@@ -7,7 +7,8 @@ import hashlib
 from datetime import date
 import requests
 import streamlit as st
-from api_client import API
+import sent_files
+from api_client import API, reason
 
 STATUS_LABELS = {
     "saved": "Saved",
@@ -61,6 +62,7 @@ def show_tab(jobs):
     show_list(jobs)
     job_picker(jobs, "Selected job", "applications")
     show_application(find_selected(jobs))
+    sent_files.show(st.session_state["job_id"])
 
 
 def show_list(jobs):
@@ -137,12 +139,3 @@ def save_field(job_id, name, key):
             problems[key] = reason(response)
     except requests.RequestException as exc:
         problems[key] = str(exc)
-
-
-def reason(response):
-    """Why the backend refused a value, in words."""
-    try:
-        detail = response.json()["detail"]
-        return detail if isinstance(detail, str) else detail[0]["msg"].removeprefix("Value error, ")
-    except (ValueError, KeyError, IndexError, TypeError):
-        return f"API error ({response.status_code})"
