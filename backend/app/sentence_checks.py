@@ -47,6 +47,10 @@ def split_sentences(text: str) -> list[str]:
 # nor help to match a sentence with a source.
 NO_CLAIM_RE = re.compile(r"(?<![\w-])(?:at|also|where|such)(?![\w-])", re.IGNORECASE)
 
+# "am" where it is not the verb: a time of day ("10 am") or a title ("the AM"). The verb is
+# not in NO_CLAIM_RE, since without it "I am trained in" would read as "I trained in".
+OTHER_AM_RE = re.compile(r"\d\s*(?i:am)\b|\bAM\b")
+
 # Inflating words, one family per line: a source that says "proficient" supports
 # "proficiency". Matched as written, since other forms may praise nothing: the heading
 # "SKILLS" does not support "skilled".
@@ -283,6 +287,8 @@ class Sources:
             if family not in self.inflating:
                 flags.setdefault(canonical(word),
                                  flag("inflating_word", word, "unsupported_job_terms"))
+        if not OTHER_AM_RE.search(claim):
+            flags.pop("am", None)  # the posting may say "10 am"
         flags = {key: f for key, f in flags.items()
                  if not (source and (claim_rules.plain_rewording(f["word"], source.text)
                                      # The label may stand only in the heading above the source.

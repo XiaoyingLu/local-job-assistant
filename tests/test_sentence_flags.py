@@ -188,6 +188,27 @@ def test_words_that_claim_nothing_are_never_flagged(api):
     assert letter["paragraphs"][0]["sentences"][0]["flags"] == []
 
 
+HOURS = "Check inventory records with SQL. Hours: 10 am to 6 pm. Report to the AM."
+
+
+@pytest.mark.parametrize("text", [
+    "I am a software engineer who wrote SQL queries.",
+    "I wrote SQL queries to check inventory records and am a software engineer.",
+])
+def test_i_am_is_not_flagged_because_of_a_time_of_day_in_the_posting(api, text):
+    assert api.sentence(text, description=HOURS)["flags"] == []
+    assert api.resume_draft(summary=text, description=HOURS)["summary_sentences"][0]["flags"] == []
+
+
+@pytest.mark.parametrize("text", [
+    "Wrote SQL queries to check inventory records before 10 am.",
+    "Wrote SQL queries to check inventory records before 10am.",
+    "I am the AM who wrote SQL queries to check inventory records.",
+])
+def test_a_time_of_day_or_a_title_taken_from_the_posting_is_still_flagged(api, text):
+    assert "am" in flags(api.sentence(text, description=HOURS))
+
+
 @pytest.mark.parametrize("word", ["adept", "complex", "proven"])
 def test_inflating_words_are_flagged_unless_a_source_uses_them(api, word):
     text = f"Wrote {word} SQL queries to check inventory records."
