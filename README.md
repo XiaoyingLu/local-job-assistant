@@ -508,11 +508,16 @@ Write the labels from the posting and the sources before any result exists:
 1. A requirement is something the applicant must have, be or be able to do. Take it from the lists of requirements and extras, and from sentences elsewhere about location, office days, travel, work permits or start date.
 2. Duties count only when the posting has no list of requirements. Values, benefits, pay and the hiring process never count.
 3. Things that can be checked separately are separate when each has words of its own. Alternatives are one, and so are qualities in one line.
-4. Years, permits, location, office days, travel, hours, start date and pure attitudes are `check`.
+4. Years, permits, location, office days, travel, hours, start date, physical demands and pure attitudes are `check`.
 5. Working skills, such as communication or organisation, are `shown` when a line describes doing them.
 6. `shown` backs the whole requirement. `related` backs a part of it, or a smaller scale, study, or a neighbouring tool. For `not_shown`, no line is worth mentioning.
 7. A level above the source, such as "expert", makes it `related`.
 8. Study, volunteering and hobby lines, and tools that are only listed, give at most `related` for experience.
+
+The labels of the 12 test pairs were frozen before any result for them existed. They stay local; `evals/fit_test_labels.sha256` holds their checksum:
+```bash
+shasum -a 256 -c evals/fit_test_labels.sha256   # from the repo root
+```
 
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
