@@ -12,6 +12,7 @@ change is kept and saved.
 import itertools
 import requests
 import streamlit as st
+import sent_files
 from api_client import API, error_text
 
 NAMES = ("draft", "letter")
@@ -227,9 +228,13 @@ def agreed_to_replace(name, job_id, clicked):
 
 
 def agreed_to_delete(job_id, work, clicked):
-    """As agreed, before the job is deleted with its saved work."""
+    """As agreed, before the job is deleted with its saved work and sent files."""
+    key = f"delete_job_{job_id}"
+    if not clicked and not st.session_state.get(key):
+        return False  # without asking the backend about sent files on every page run
     kept = [label for name, label in WORK_LABELS.items() if work[name]]
     also = f", its saved {', '.join(kept)}" if kept else ""
-    return agreed(f"delete_job_{job_id}", clicked,
-                  f"This deletes the job with its status, dates and notes{also}. "
-                  "This cannot be undone.", "Delete this job", "Keep this job")
+    files = sent_files.deletion_warning(job_id) or "This cannot be undone."
+    return agreed(key, clicked,
+                  f"This deletes the job with its status, dates and notes{also}. {files}",
+                  "Delete this job", "Keep this job")

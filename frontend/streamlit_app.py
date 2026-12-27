@@ -5,6 +5,7 @@ import requests
 import streamlit as st
 import applications
 import saved_work
+import sent_files
 import side_panel
 from api_client import API, show_error
 
@@ -927,7 +928,7 @@ with draft_tab:
                     match = re.search(r'filename="([^"]+)"', disposition)
                     draft.file = (
                         match.group(1) if match else "tailored-resume.docx",
-                        response.content,
+                        response.content, draft.job_id,
                     )
                 else:
                     show_error(response)
@@ -939,6 +940,7 @@ with draft_tab:
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 type="primary",
             )
+            sent_files.mark_button("resume", *draft.file)
 
         eval_case_form(draft.job_id, f"eval_case_{draft.number}",
                        draft=side_panel.draft_with_choices(draft))
@@ -999,6 +1001,7 @@ with letter_tab:
                     match = re.search(r'filename="([^"]+)"', disposition)
                     letter.file = (
                         match.group(1) if match else "cover-letter.docx", response.content,
+                        letter.job_id,
                     )
                 else:
                     show_error(response)
@@ -1010,3 +1013,4 @@ with letter_tab:
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 type="primary",
             )
+            sent_files.mark_button("letter", *letter.file)

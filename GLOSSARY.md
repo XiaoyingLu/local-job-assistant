@@ -20,6 +20,10 @@ _Avoid_: Proven, documented
 One saved job together with its status, dates, notes, drafts and sent files.
 _Avoid_: Tracker entry, submission
 
+**Sent file**:
+The exact resume or letter the user says they sent. It is a record, not a source: no claim may be based on it.
+_Avoid_: Attachment, exported file, final version
+
 **Target role**:
 The job title being applied for. It is never by itself a description of the user.
 _Avoid_: New role, desired title

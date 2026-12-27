@@ -35,6 +35,7 @@ streamlit run frontend/streamlit_app.py
 - Store resume and job descriptions locally in SQLite
 - Keep a status, dates, notes and a link with each job, and see which follow-ups are due
 - Keep each job's analysis, resume draft and letter, with your edits and choices, also after a refresh or restart
+- Keep the exact resume and letter you sent with each job
 - Maintain a structured experience knowledge base with project, role, dates, skills, evidence notes and verification status
 - Create, edit and delete experience records from Streamlit
 - Analyze job requirements with Ollama
@@ -58,8 +59,9 @@ streamlit run frontend/streamlit_app.py
 - `POST /jobs` / `GET /jobs` — save and list job descriptions
 - `GET /jobs/{id}` — get one job, including its description
 - `PATCH /jobs/{id}` — change the kind of role or the details of the application, for example `{"status": "applied"}` (see [Applications](#applications))
-- `DELETE /jobs/{id}` — delete a job with its saved work
+- `DELETE /jobs/{id}` — delete a job with its saved work and sent files
 - `GET /jobs/{id}/saved-work`, `PUT /jobs/{id}/draft` and `PUT /jobs/{id}/cover-letter` — the job's analysis, draft and letter (see [Saved work](#saved-work))
+- `POST /jobs/{id}/sent-files` / `GET /jobs/{id}/sent-files` — keep a file as sent, and list the kept ones (see [Sent files](#sent-files))
 - `POST /jobs/{id}/analyze` — extract requirements with Ollama
 - `POST /jobs/{id}/tailor` — generate a tailored draft from verified evidence
 - `POST /jobs/{id}/judge` — ask the judge model about a draft's sentences (see [Judge](#judge))
@@ -91,6 +93,16 @@ Each job keeps one analysis, one resume draft and one letter. Selecting a job sh
 - `GET /jobs/{id}/saved-work` returns `analysis`, `draft` and `letter`, each `null` if there is none. The draft and letter are as they were saved. The page re-checks them when it opens them, so their flags match your sources as they are now. This does not call the drafting model, and only sentences without a stored answer are judged again.
 - The keyword overlap (`baseline_match`) is not saved. It is worked out from your latest resume each time.
 - Not saved: facts suggested for a letter that is not written yet, export options and built files.
+
+### Sent files
+Building a DOCX keeps nothing. After you build one, "Mark resume as sent" or "Mark letter as sent" keeps that exact file with the job it was built for. If you edited the file elsewhere, add the one you sent in the "Applications" tab. There you can also download the kept files and delete one added by mistake.
+
+- A sent file never changes, also when the draft, your resume, records or profile do. It is a record, not a source: no draft, check or judge request reads it.
+- Keeping a file moves a `saved` job to `applied`, with today's date unless it already has one. It changes no other status and no date that is set. Deleting a sent file changes neither.
+- Only DOCX and PDF files of at most 10 MB are accepted. The content is checked as well as the name.
+- Deleting a job deletes its sent files; the warning before it counts them.
+
+API: `POST /jobs/{id}/sent-files` takes the file as the form field `file` and returns its `id`, `job_id`, `filename`, `size` in bytes and `added_on`. The same file under the same name is kept once. `GET /jobs/{id}/sent-files` lists them without their content, `GET /jobs/{id}/sent-files/{file_id}` downloads one and `DELETE /jobs/{id}/sent-files/{file_id}` deletes it. A file of another type is refused with 400 and one that is too large with 413.
 
 ### Kind of role
 Each job has a kind of role: `solutions_engineer`, `data_analyst`, `software_engineer` or `other`. Choose it when saving the job or later. It may be left out when saving (`kind_of_role` is then `null`, as for jobs saved by earlier versions), but drafting a resume or letter returns 400 until you choose one: the app never guesses.
@@ -494,7 +506,7 @@ After: 21 words flagged, 14 real, 4 false and 3 unlabelled. 13 of 16 paragraphs 
 - Generated content must be reviewed; the model can still make mistakes.
 - The checks look for specific words and numbers, added outcome clauses and upgraded main-clause verbs. Embellishment in other forms, such as an inflated object ("coordinated the company-wide transition" where the source mentions one team) or a verb in a subordinate clause ("a project where my role was to lead …"), is not flagged.
 - Reasoning models such as qwen3 can take minutes per request. Raise `OLLAMA_TIMEOUT` (seconds, default 600) if requests time out.
-- The experience library and your applications, with their drafts and letters, are local SQLite data. Back up the database file if you need to preserve them.
+- The experience library, your applications, with their drafts and letters, and the files you sent are local SQLite data. The sent files are stored inside the database file, not as separate files. Back up that file (`DATABASE_PATH`, by default `data/job_assistant.sqlite3`) if you need to preserve them, and keep the backup as private as the files themselves: it holds your contact details and sent letters in readable form.
 
 ## Next milestones
 1. Capture real cases for more jobs (`python -m evals.capture`), label them, and keep tuning with `--recheck`: so far three real jobs are covered, all software engineering and all with one resume. Other kinds of roles and other resumes are untested.

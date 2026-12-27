@@ -15,3 +15,12 @@ def error_text(response):
 
 def show_error(response):
     st.error(error_text(response))
+
+
+def reason(response):
+    """Why the backend refused something, in words."""
+    try:
+        detail = response.json()["detail"]
+        return detail if isinstance(detail, str) else detail[0]["msg"].removeprefix("Value error, ")
+    except (ValueError, KeyError, IndexError, TypeError):
+        return f"API error ({response.status_code})"

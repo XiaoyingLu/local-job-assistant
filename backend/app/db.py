@@ -114,6 +114,14 @@ def init_db():
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (job_id, name)
         );
+        CREATE TABLE IF NOT EXISTS sent_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            filename TEXT NOT NULL,
+            content BLOB NOT NULL,
+            added_on TEXT NOT NULL  -- YYYY-MM-DD
+        );
+        CREATE INDEX IF NOT EXISTS sent_files_by_job ON sent_files(job_id);
         CREATE TABLE IF NOT EXISTS judge_answers (
             sentence TEXT NOT NULL,
             source_hash TEXT NOT NULL,
