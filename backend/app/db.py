@@ -142,4 +142,12 @@ def init_db():
         })
         # Jobs saved before this column have no kind of role until the user picks one.
         add_missing_columns(conn, "jobs", {"kind_of_role": "TEXT"})
+        add_missing_columns(conn, "jobs", {
+            "status": "TEXT NOT NULL DEFAULT 'saved'",
+            "link": "TEXT NOT NULL DEFAULT ''",
+            "location": "TEXT NOT NULL DEFAULT ''",
+            "notes": "TEXT NOT NULL DEFAULT ''",
+            "date_applied": "TEXT",  # dates are YYYY-MM-DD, NULL for none
+            "follow_up_date": "TEXT",
+        })
         # Normalize legacy comma-separated skills into JSON-compatible text on read.

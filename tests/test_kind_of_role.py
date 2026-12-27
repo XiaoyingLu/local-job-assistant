@@ -71,8 +71,9 @@ def test_existing_database_is_upgraded_without_losing_jobs(database):
 
     for _ in range(2):  # starting again on an upgraded database changes nothing
         with TestClient(app) as client:
-            assert client.get("/jobs/7").json() == {
-                **JOB, "id": 7, "created_at": "2026-01-02 03:04:05", "kind_of_role": None}
+            job = client.get("/jobs/7").json()
+            before = {**JOB, "id": 7, "created_at": "2026-01-02 03:04:05", "kind_of_role": None}
+            assert {key: job[key] for key in before} == before
 
 
 RESUME = """Search Engineer, Fabrikam (2021 - Present)

@@ -33,6 +33,7 @@ streamlit run frontend/streamlit_app.py
 ## MVP features
 - Import PDF, DOCX or TXT resume, including scanned PDFs (OCR with Tesseract, optional)
 - Store resume and job descriptions locally in SQLite
+- Keep a status, dates, notes and a link with each job, and see which follow-ups are due
 - Maintain a structured experience knowledge base with project, role, dates, skills, evidence notes and verification status
 - Create, edit and delete experience records from Streamlit
 - Analyze job requirements with Ollama
@@ -55,7 +56,7 @@ streamlit run frontend/streamlit_app.py
 ## Jobs API
 - `POST /jobs` / `GET /jobs` — save and list job descriptions
 - `GET /jobs/{id}` — get one job, including its description
-- `PATCH /jobs/{id}` — set or change the kind of role: `{"kind_of_role": "data_analyst"}`
+- `PATCH /jobs/{id}` — change the kind of role or the details of the application, for example `{"status": "applied"}` (see [Applications](#applications))
 - `DELETE /jobs/{id}` — delete a job
 - `POST /jobs/{id}/analyze` — extract requirements with Ollama
 - `POST /jobs/{id}/tailor` — generate a tailored draft from verified evidence
@@ -64,6 +65,21 @@ streamlit run frontend/streamlit_app.py
 - `GET /jobs/{id}/headline` / `PUT /jobs/{id}/headline` — the headline approved for this job (see [Headline focus and left-out lines](#headline-focus-and-left-out-lines))
 - `POST /jobs/{id}/revise` — change one sentence of a draft or letter (see [Reviewing a draft in the side panel](#reviewing-a-draft-in-the-side-panel))
 - `POST /jobs/{id}/export` — build a DOCX from reviewed content (see below)
+
+### Applications
+The "Applications" tab lists your jobs, which you can filter by status. Below the list you select a job and keep its status, dates, notes, location and link; each change is saved at once. The selected job is the same in all tabs.
+
+`PATCH /jobs/{id}` changes the fields you send and leaves the others as they are:
+
+| Field | Value |
+|---|---|
+| `status` | `saved` (every new job), `applied`, `interviewing`, `offer`, `rejected` or `withdrawn`; any can follow any other |
+| `date_applied`, `follow_up_date` | A date such as `"2026-04-15"`; `null` clears it |
+| `link` | A full address starting with `http://` or `https://`; `""` clears it. Anything else is refused, since the page lets you open it with a click. |
+| `location`, `notes` | Text; `""` clears it |
+| `kind_of_role` | See [Kind of role](#kind-of-role) |
+
+Jobs are returned with `follow_up_due`: true when the follow-up date is today or earlier and the status is `applied` or `interviewing`. The list marks these; there are no notifications.
 
 ### Kind of role
 Each job has a kind of role: `solutions_engineer`, `data_analyst`, `software_engineer` or `other`. Choose it when saving the job or later. It may be left out when saving (`kind_of_role` is then `null`, as for jobs saved by earlier versions), but drafting a resume or letter returns 400 until you choose one: the app never guesses.
@@ -467,7 +483,7 @@ After: 21 words flagged, 14 real, 4 false and 3 unlabelled. 13 of 16 paragraphs 
 - Generated content must be reviewed; the model can still make mistakes.
 - The checks look for specific words and numbers, added outcome clauses and upgraded main-clause verbs. Embellishment in other forms, such as an inflated object ("coordinated the company-wide transition" where the source mentions one team) or a verb in a subordinate clause ("a project where my role was to lead …"), is not flagged.
 - Reasoning models such as qwen3 can take minutes per request. Raise `OLLAMA_TIMEOUT` (seconds, default 600) if requests time out.
-- The experience library is local SQLite data. Back up the database file if you need to preserve it.
+- The experience library and your applications are local SQLite data. Back up the database file if you need to preserve them.
 
 ## Next milestones
 1. Capture real cases for more jobs (`python -m evals.capture`), label them, and keep tuning with `--recheck`: so far three real jobs are covered, all software engineering and all with one resume. Other kinds of roles and other resumes are untested.

@@ -299,16 +299,25 @@ def create_job(job: JobCreate):
 def list_jobs():
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id,title,company,kind_of_role,created_at FROM jobs ORDER BY id DESC"
+            "SELECT id,title,company,kind_of_role,created_at,status,link,location,notes,"
+            "date_applied,follow_up_date FROM jobs ORDER BY id DESC"
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [serialize_job(row) for row in rows]
+
+def serialize_job(row) -> dict:
+    """A job, with whether its follow-up is due."""
+    job = dict(row)
+    follow_up = job["follow_up_date"]
+    job["follow_up_due"] = (job["status"] in ("applied", "interviewing") and bool(follow_up)
+                            and date.fromisoformat(follow_up) <= date.today())
+    return job
 
 def fetch_job(job_id: int):
     with connect() as conn:
         row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Job not found")
-    return dict(row)
+    return serialize_job(row)
 
 def require_kind(job: dict) -> None:
     if not job["kind_of_role"]:
@@ -344,10 +353,13 @@ def get_job(job_id: int):
 
 @app.patch("/jobs/{job_id}")
 def update_job(job_id: int, update: JobUpdate):
-    """Set or change the job's kind of role."""
+    """Change the fields given: the kind of role, or what is kept about the application."""
+    changes = update.model_dump(mode="json", exclude_unset=True)
     with connect() as conn:
+        # The names are those of JobUpdate, never the caller's own.
         cur = conn.execute(
-            "UPDATE jobs SET kind_of_role=? WHERE id=?", (update.kind_of_role, job_id)
+            f"UPDATE jobs SET {', '.join(f'{field}=?' for field in changes)} WHERE id=?",
+            (*changes.values(), job_id)
         )
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Job not found")

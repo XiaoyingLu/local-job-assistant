@@ -3,6 +3,7 @@ import re
 from concurrent.futures import Future, ThreadPoolExecutor
 import requests
 import streamlit as st
+import applications
 import side_panel
 from api_client import API, show_error
 
@@ -325,10 +326,16 @@ with st.sidebar:
         except requests.RequestException as exc:
             st.error(str(exc))
 
-resume_tab, experience_tab, job_tab, draft_tab, letter_tab = st.tabs(
-    ["1. Master resume", "2. Experience library", "3. Job description", "4. Tailored draft",
-     "5. Cover letter"]
+jobs = applications.load_jobs()
+selected_job = applications.find_selected(jobs)
+
+applications_tab, resume_tab, experience_tab, job_tab, draft_tab, letter_tab = st.tabs(
+    ["1. Applications", "2. Master resume", "3. Experience library", "4. Job description",
+     "5. Tailored draft", "6. Cover letter"]
 )
+
+with applications_tab:
+    applications.show_tab(jobs)
 
 with resume_tab:
     st.subheader("Import your master resume")
@@ -758,21 +765,19 @@ with job_tab:
             )
             if response.ok:
                 st.session_state["job_id"] = response.json()["id"]
-                st.success(f"Saved job #{response.json()['id']}")
+                st.session_state["job_just_saved"] = response.json()["id"]
+                st.rerun()  # the job lists above were drawn without it
             else:
                 show_error(response)
         except requests.RequestException as exc:
             st.error(str(exc))
-    jobs, selected_job = [], None
+    if just_saved := st.session_state.pop("job_just_saved", None):
+        st.success(f"Saved job #{just_saved}")
+    if jobs is None:
+        st.info("Start the backend to load saved jobs.")
     try:
-        jobs = api_get("/jobs")
         if jobs:
-            labels = {
-                f"#{j['id']} — {j['title']} ({j['company']})": j["id"] for j in jobs
-            }
-            selected = st.selectbox("Saved jobs", list(labels))
-            st.session_state["job_id"] = labels[selected]
-            selected_job = next(j for j in jobs if j["id"] == labels[selected])
+            applications.job_picker(jobs, "Saved jobs", "description")
             kind_picker(selected_job, "job")
             if st.button("Delete selected job"):
                 response = requests.delete(
@@ -824,8 +829,8 @@ with job_tab:
                     gaps = baseline.get("potential_gaps", [])
                     if gaps:
                         st.caption("Missing keywords: " + ", ".join(gaps[:20]))
-    except requests.RequestException:
-        st.info("Start the backend to load saved jobs.")
+    except requests.RequestException as exc:
+        st.error(str(exc))
 
 with draft_tab:
     st.subheader("Generate a tailored draft")

@@ -16,6 +16,10 @@ _Avoid_: Experience item, story
 An evidence record the user did themselves and can tie to a named occasion, worded so that someone who was there would agree, with a known origin for every number. The user's own memory is enough; no document is required.
 _Avoid_: Proven, documented
 
+**Application**:
+One saved job together with its status, dates, notes, drafts and sent files.
+_Avoid_: Tracker entry, submission
+
 **Target role**:
 The job title being applied for. It is never by itself a description of the user.
 _Avoid_: New role, desired title
