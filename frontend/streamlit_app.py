@@ -4,6 +4,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 import requests
 import streamlit as st
 import applications
+import sent_files
 import side_panel
 from api_client import API, show_error
 
@@ -779,7 +780,8 @@ with job_tab:
         if jobs:
             applications.job_picker(jobs, "Saved jobs", "description")
             kind_picker(selected_job, "job")
-            if st.button("Delete selected job"):
+            may_delete = sent_files.confirm_deletion(st.session_state["job_id"])
+            if st.button("Delete selected job", disabled=not may_delete):
                 response = requests.delete(
                     f"{API}/jobs/{st.session_state['job_id']}", timeout=20
                 )
@@ -920,7 +922,7 @@ with draft_tab:
                     match = re.search(r'filename="([^"]+)"', disposition)
                     st.session_state["export_file"] = (
                         match.group(1) if match else "tailored-resume.docx",
-                        response.content,
+                        response.content, draft_job_id,
                     )
                 else:
                     show_error(response)
@@ -933,6 +935,7 @@ with draft_tab:
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 type="primary",
             )
+            sent_files.mark_button("resume", *export_file)
 
         eval_case_form(draft_job_id, f"eval_case_{st.session_state['draft_number']}",
                        draft=side_panel.draft_with_choices(draft))
@@ -996,6 +999,7 @@ with letter_tab:
                     match = re.search(r'filename="([^"]+)"', disposition)
                     st.session_state["letter_file"] = (
                         match.group(1) if match else "cover-letter.docx", response.content,
+                        letter_job_id,
                     )
                 else:
                     show_error(response)
@@ -1008,3 +1012,4 @@ with letter_tab:
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 type="primary",
             )
+            sent_files.mark_button("letter", *letter_file)
