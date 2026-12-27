@@ -480,6 +480,40 @@ Software engineer and other jobs kept the app's first prompts and checks until a
 - Since then too, "I am" is no longer flagged because the posting gives a time such as "10 am" ([#92](https://github.com/XiaoyingLu/local-job-assistant/issues/92)). On these same known drafts, false flags without the judge go from 3 to 2 in 12 drafts, and nothing else changes, here or in the other three sets. The two left are "supplies" for items that the source lists and "concerning" for "about". They stay flagged on purpose: a general word can hide a real change, and one case of each is too little for a rule.
 - The labels were made by Claude, by rules written before the drafts were read, and frozen before any check ran. None was uncertain, so the user reviewed none. The session that labelled had not read the check code or word lists, but it had read the posted results of earlier rounds, and it wrote the candidates and the planted errors too. A wish or an opinion about fit gets no label, but the experience or ability it names is a claim.
 
+### Scoring requirements against source lines
+`backend/app/fit.py` reads the requirements of a posting and gives each one of four results, "shown", "related", "not shown" or "for you to check" (`GLOSSARY.md`), with the source lines for it. The app does not show this yet. `evals/fit_test.py` compares the results with labels:
+```bash
+python -m evals.fit_test run evals/cases/private/my_fit --database path/to/robin.sqlite3
+python -m evals.fit_test score evals/cases/private/my_fit   # needs no model
+```
+`run` uses the tailor model on every job in a fictional candidate's own database, and refuses the app's database. `--jobs 1 2` limits it to some jobs. Every answer is saved, so it can be stopped and run again to go on, and it waits while another program is connected to Ollama. `score --details` also lists every error, quoting the postings and sources: do not publish that.
+
+The folder holds `labels.jsonl`, one requirement per line:
+```json
+{"candidate": "robin", "job": 1, "words": "Build dashboards in Tableau", "results": ["related"], "lines": ["Prepared weekly stock reports"]}
+```
+  - `candidate` is the name of the database file, and `job` the job's id in it.
+  - `words` are copied from the posting. A result is about a label when their words overlap by at least half of the shorter one.
+  - `results` are the right ones: `shown`, `related`, `not_shown` or `check`. Two are allowed when careful readers could differ.
+  - `lines` quote the start or a part of each source line that may be cited. A label that allows `shown` needs one.
+  - `optional` (true) marks a requirement that may be left out.
+
+| Pass mark | Counted as | Limit |
+|---|---|---|
+| Wrong shown | "shown" against the label, or without a right line, of all "shown" | 1 in 10 |
+| Missed | labelled only "shown" but given another result, of those listed | 2 in 10 |
+| Left out | labelled but not listed, of all labelled | 1 in 10 |
+
+Write the labels from the posting and the sources before any result exists:
+1. A requirement is something the applicant must have, be or be able to do. Take it from the lists of requirements and extras, and from sentences elsewhere about location, office days, travel, work permits or start date.
+2. Duties count only when the posting has no list of requirements. Values, benefits, pay and the hiring process never count.
+3. Things that can be checked separately are separate when each has words of its own. Alternatives are one, and so are qualities in one line.
+4. Years, permits, location, office days, travel, hours, start date and pure attitudes are `check`.
+5. Working skills, such as communication or organisation, are `shown` when a line describes doing them.
+6. `shown` backs the whole requirement. `related` backs a part of it, or a smaller scale, study, or a neighbouring tool. For `not_shown`, no line is worth mentioning.
+7. A level above the source, such as "expert", makes it `related`.
+8. Study, volunteering and hobby lines, and tools that are only listed, give at most `related` for experience.
+
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
 
