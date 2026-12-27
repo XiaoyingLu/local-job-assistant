@@ -9,8 +9,8 @@ from backend.app.change_reason import is_reason
 from backend.app.matching import canonical
 from backend.app.sentence_checks import ORDINARY_VERBS, split_sentences
 from backend.app.services import (
-    BULLET_MARKS, NEUTRAL_ACTIONS, STRONG_ACTIONS, WEAK_ACTIONS, action_verbs, resume_line_spans,
-    resume_lines,
+    BULLET_MARKS, MORE_PAST, NEUTRAL_ACTIONS, STRONG_ACTIONS, WEAK_ACTIONS, action_verbs,
+    resume_line_spans, resume_lines,
 )
 from backend.app.short_letters import article
 from backend.app.source_facts import (
@@ -65,10 +65,6 @@ LABEL_START_RE = re.compile(
     r"(?:coursework|course project|volunteer(?:ing| work)?|hobby|hobby project)\s*[:–—-]\s+",
     re.IGNORECASE)
 VERB_KEYS = ORDINARY_VERBS | WEAK_ACTIONS | STRONG_ACTIONS | NEUTRAL_ACTIONS
-# Past forms that the checks do not read as verbs.
-MORE_PAST = frozenset(
-    "sat gave told met sent cut chose put read spoke went saw bought paid drew laid stood "
-    "came did left lent spent got dealt fed".split())
 
 
 def starts_with_verb(text: str) -> bool:

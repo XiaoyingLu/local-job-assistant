@@ -259,13 +259,13 @@ SHORT_LETTER_RULES = """\
    "ensuring reliability", "improving efficiency" or "demonstrating my ability to ...".
    State what was done and the result the source gives, and stop there.
 """ + services.WORDING_RULES + """
-10. Every sentence restates one particular fact: what was done, on what, for whom. Do not
+11. Every sentence restates one particular fact: what was done, on what, for whom. Do not
    write general sentences about the applicant, such as "My experience includes ..." or
    "This shows that I can ...", and no sentence that links a fact to the job, introduces
    a paragraph or sums it up.
-11. Write only the middle of the letter. Do not write an opening that names the role or a
+12. Write only the middle of the letter. Do not write an opening that names the role or a
    closing: they are added later.
-12. Each paragraph covers one employer and starts by naming it with the job title held
+13. Each paragraph covers one employer and starts by naming it with the job title held
    there, for example "At Harbor Books, as a Web Developer, I ...". Put every fact under
    the employer it is listed under. Never put work from two employers in one paragraph.
    If no employer is listed, do not name or describe one. Study and unpaid work gets its
@@ -349,6 +349,10 @@ FACTS:
 """
     raw = services.generate(prompt, json_mode=True, model=settings.model_for("tailor"))
     middle = [with_known_ids(p, ids) for p in services.parse_letter(raw)["paragraphs"]]
+    sources = sentence_checks.Sources(job_description, resume_text, evidence, confirmed)
+    for paragraph in middle:
+        paragraph["text"] = sources.keep_tense(paragraph["text"], paragraph["evidence_ids"],
+                                               **sentence_checks.letter_options(job_title, company))
     letter = {"paragraphs": [
         {"text": opening(job_title, company, resume_text), "evidence_ids": [], "part": "opening"},
         *middle,

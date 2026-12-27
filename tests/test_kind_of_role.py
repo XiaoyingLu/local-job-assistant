@@ -170,7 +170,8 @@ def test_every_kind_is_asked_to_restate_source_facts(client, prompts, kind):
     for rule in ("coursework", "Do not praise", "which source facts to choose",
                  '"skilled in', "Do not mention the target job",
                  "Reviewing code is not mentoring", "Use only numbers that appear",
-                 "combine facts from different lines", "goes in gaps"):
+                 "combine facts from different lines", "goes in gaps",
+                 "Keep the tense of each source fact"):
         assert rule in prompt, rule
 
 
