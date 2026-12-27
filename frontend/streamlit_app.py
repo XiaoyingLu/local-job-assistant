@@ -4,6 +4,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 import requests
 import streamlit as st
 import applications
+import job_import
 import side_panel
 from api_client import API, show_error
 
@@ -308,7 +309,8 @@ def ready_to_draft(job, place):
         return False
     if job.get("kind_of_role"):
         return True
-    st.info(f"Choose the kind of role for job #{job['id']} ({job['title']}) before drafting.")
+    st.info(f"Choose the kind of role for job #{job['id']} "
+            f"({job_import.as_text(job['title'])}) before drafting.")
     kind_picker(job, place)
     return False
 
@@ -747,28 +749,34 @@ with experience_tab:
 
 with job_tab:
     st.subheader("Add a target opportunity")
+    job_import.show(jobs)
     with st.form("job_form"):
-        title = st.text_input("Job title", "Applied AI Engineer")
-        company = st.text_input("Company (optional)")
-        kind = st.selectbox("Kind of role", list(KIND_LABELS), index=None,
+        title = st.text_input("Job title", key="new_job_title")
+        company = st.text_input("Company (optional)", key="new_job_company")
+        location = st.text_input("Location (optional)", key="new_job_location", max_chars=160)
+        link = st.text_input("Link (optional)", key="new_job_link", max_chars=2000,
+                             placeholder="https://")
+        kind = st.selectbox("Kind of role", list(KIND_LABELS), index=None, key="new_job_kind",
                             format_func=KIND_LABELS.get, placeholder="Choose the kind of role",
                             help="You are asked for this before drafting if you leave it empty.")
-        description = st.text_area("Paste the full job description", height=280)
+        description = st.text_area("Paste the full job description", key="new_job_description",
+                                   height=280)
         save = st.form_submit_button("Save job description")
     if save:
         try:
             response = requests.post(
                 f"{API}/jobs",
                 json={"title": title, "company": company, "description": description,
-                      "kind_of_role": kind},
+                      "kind_of_role": kind, "location": location, "link": link},
                 timeout=20
             )
             if response.ok:
                 st.session_state["job_id"] = response.json()["id"]
                 st.session_state["job_just_saved"] = response.json()["id"]
+                job_import.clear_form_on_next_run()
                 st.rerun()  # the job lists above were drawn without it
             else:
-                show_error(response)
+                job_import.show_refusal(response)
         except requests.RequestException as exc:
             st.error(str(exc))
     if just_saved := st.session_state.pop("job_just_saved", None):

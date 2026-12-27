@@ -1,7 +1,9 @@
 from datetime import date
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
-from pydantic import AfterValidator, BaseModel, Field, ConfigDict, model_validator
+from pydantic import (
+    AfterValidator, BaseModel, Field, ConfigDict, StringConstraints, model_validator
+)
 
 KindOfRole = Literal["solutions_engineer", "data_analyst", "software_engineer", "other"]
 ApplicationStatus = Literal["saved", "applied", "interviewing", "offer", "rejected", "withdrawn"]
@@ -15,10 +17,22 @@ def web_address(link: str) -> str:
             raise ValueError("Enter a full web address that starts with http:// or https://")
     return link
 
+DESCRIPTION_MIN = 30
+LOCATION_MAX = 160
+Link = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000),
+                 AfterValidator(web_address)]
+Location = Annotated[str, StringConstraints(strip_whitespace=True, max_length=LOCATION_MAX)]
+
+class JobLink(BaseModel):
+    """The link of a posting to import. What it may be is checked where it is read."""
+    link: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
+
 class JobCreate(BaseModel):
     title: str = "Target role"
     company: str = ""
-    description: str = Field(min_length=30)
+    description: str = Field(min_length=DESCRIPTION_MIN)
+    link: Link = ""
+    location: Location = ""
     # May be left out when saving; drafting asks for it.
     kind_of_role: KindOfRole | None = None
 
@@ -28,8 +42,8 @@ class JobUpdate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     kind_of_role: KindOfRole = "other"
     status: ApplicationStatus = "saved"
-    link: Annotated[str, AfterValidator(web_address)] = Field(default="", max_length=2000)
-    location: str = Field(default="", max_length=160)
+    link: Link = ""
+    location: Location = ""
     notes: str = Field(default="", max_length=20000)
     date_applied: date | None = None
     follow_up_date: date | None = None

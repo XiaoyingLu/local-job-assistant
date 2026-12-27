@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
-    ChangeReasonInput, DraftRecheck, EvalCaseCapture, HeadlineInput, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
+    ChangeReasonInput, DraftRecheck, EvalCaseCapture, HeadlineInput, JobCreate, JobLink, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
     ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, PositionInput, WordConfirmationInput
 )
 from datetime import date
@@ -20,6 +20,7 @@ from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
 from backend.app.eval_capture import build_eval_case, write_case
 from backend.app.headline import MAX_APPROVED, FocusTerms, headline, held_title
+from backend.app.job_sites import ImportProblem, find_saved, read_posting
 from backend.app.left_out import add_line, left_out_lines
 from backend.app.judge import CONFIRMED, FLAGGED, add_statuses, explain
 from backend.app.matching import canonical
@@ -289,11 +290,21 @@ def delete_position(position_id: int):
 def create_job(job: JobCreate):
     with connect() as conn:
         cur = conn.execute(
-            "INSERT INTO jobs(title, company, description, kind_of_role) VALUES (?, ?, ?, ?)",
-            (job.title, job.company, job.description, job.kind_of_role)
+            "INSERT INTO jobs(title, company, description, kind_of_role, link, location) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (job.title, job.company, job.description, job.kind_of_role, job.link, job.location)
         )
     return {"id": cur.lastrowid, "title": job.title, "company": job.company,
             "kind_of_role": job.kind_of_role}
+
+@app.post("/jobs/import")
+def import_job(posting: JobLink):
+    """Read a posting from its link and propose the job's fields; saves nothing."""
+    try:
+        proposal = read_posting(posting.link)
+    except ImportProblem as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    return {**proposal, "saved_job": find_saved(posting.link, list_jobs())}
 
 @app.get("/jobs")
 def list_jobs():
