@@ -341,8 +341,8 @@ def test_a_question_about_one_job_is_not_shown_for_another(world):
 def test_the_page_says_what_is_deleted_with_a_job_and_asks_first(world):
     kept, deleted = world.draft(SQL), world.draft(PRINTERS)
     page = press(open_page(deleted), "Delete selected job")
-    [warning] = [text for text in shown(page.warning) if "deletes" in text]
-    assert "resume draft" in warning and "letter" not in warning
+    assert (f"This deletes job #{deleted} with its link, status, dates, notes and resume draft. "
+            "This cannot be undone.") in shown(page.warning)
     press(page, "Keep this job")
     assert len(world.client.get("/jobs").json()) == 2
 
@@ -383,5 +383,72 @@ def test_a_change_that_could_not_be_saved_is_kept_and_saved_later(world):
     assert any("not saved yet" in text for text in shown(page.error))
     world.unreachable = ()
     page.run()
-    assert document(page) == PRINTERS
+    assert document(page) == PRINTERS and not page.error
     assert ticks(open_page(first)) == [False]
+
+
+def test_a_failed_edit_is_reported_when_another_job_is_opened_at_once(world, monkeypatch):
+    first, second = world.draft(SQL), world.draft(PRINTERS)
+    page = open_page(first)
+    send = world.send
+
+    def refuse_edits(method, url, **options):
+        if url.endswith("/revise"):
+            raise requests.ConnectionError("refused")
+        return send(method, url, **options)
+    monkeypatch.setattr(world, "send", refuse_edits)
+    # Clicking the job picker leaves the box, so both can arrive in one page run.
+    widget(page, "text_area", "Edit").set_value("Wrote SQL queries.")
+    choose(page, second)
+    assert document(page) == PRINTERS
+    [error] = shown(page.error)
+    assert f"draft of job #{first}" in error and "refused" in error
+
+
+# --- Built files ------------------------------------------------------------------------------------------------
+
+def assert_drops_the_file(page, build, mark, kind, label, value):
+    """The built file is offered until this widget is changed."""
+    press(page, build)
+    assert has_button(page, mark) and page.download_button
+    page.run()
+    assert has_button(page, mark)
+    change(page, kind, label, value)
+    assert not has_button(page, mark) and not page.download_button
+
+
+def test_a_built_resume_is_not_offered_once_something_in_it_changed(world):
+    position = world.client.post("/positions", json={
+        "title": "Support Technician", "company": "Litware"}).json()["id"]
+    page = open_page(world.draft(SQL, PRINTERS))
+    for kind, label, value in (
+            ("text_area", "Edit", "Wrote SQL queries."),
+            ("selectbox", "Place under", position),
+            ("checkbox", "Include bullet 1", False),
+            ("multiselect", "Keywords to list under Skills in the export", ["Docker"]),
+            ("selectbox", "Template", "compact"),
+            ("checkbox", "Include contact details", False)):
+        assert_drops_the_file(page, "Build DOCX", "Mark resume as sent", kind, label, value)
+    press(page, "Build DOCX")
+    widget(page, "text_input", "Full name").set_value("Robin Vale")
+    press(page, "Save profile")
+    assert not has_button(page, "Mark resume as sent")
+
+
+def test_unticking_the_summary_drops_the_built_resume(world):
+    job_id = world.job()
+    world.model_answers({"summary": "Wrote SQL queries.", "keywords_to_consider": [], "gaps": [],
+                         "suggested_bullets": [{"proposed_bullet": SQL, "evidence_ids": []}]})
+    world.client.post(f"/jobs/{job_id}/tailor")
+    assert_drops_the_file(open_page(job_id), "Build DOCX", "Mark resume as sent",
+                          "checkbox", "**Summary**", False)
+
+
+def test_a_built_letter_is_not_offered_once_something_in_it_changed(world):
+    page = open_page(world.letter())
+    for kind, label, value in (("text_area", "Edit", "I am applying for this role."),
+                               ("text_input", "Greeting", "Dear Kim,"),
+                               ("text_input", "Closing", "Kind regards,"),
+                               ("checkbox", "Include contact details", False)):
+        assert_drops_the_file(page, "Build cover letter DOCX", "Mark letter as sent",
+                              kind, label, value)

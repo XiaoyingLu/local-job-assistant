@@ -83,8 +83,8 @@ def revise(document, action, place, **fields):
     document.change(result[document.name])
 
 
-def save_edit(document, place, key, version):
-    if document.version != version:
+def save_edit(document, place, key, shown_id):
+    if document.text_id != shown_id:
         return  # leaving the box has saved it, before the click on the button
     if place[0] == "paragraph" and is_reason(document.output["paragraphs"][place[1]]):
         place = (*place[:2], None)
@@ -310,7 +310,7 @@ def order(document, positions):
 
 def show_draft(draft, positions, selected):
     # The choices decide what the boxes show, also when a check has just changed them.
-    key = f"tick_{draft.number}_summary"
+    key = f"tick_{draft.opening_id}_summary"
     st.session_state[key] = draft.choices["summary"]
     st.checkbox("**Summary**", key=key, on_change=choose_from, args=(draft, "summary", key),
                 help="Untick to leave the summary out of the export.")
@@ -318,7 +318,7 @@ def show_draft(draft, positions, selected):
     for label, group in bullet_groups(draft, positions):
         st.markdown(f"**{plain(label)}**")
         for index in group:
-            key = f"tick_{draft.number}_{index}"
+            key = f"tick_{draft.opening_id}_{index}"
             st.session_state[key] = draft.choices["bullets"][index]["keep"]
             tick, text = st.columns([1, 16], gap="small")
             with tick:
@@ -348,7 +348,7 @@ def show_letter(letter, selected):
 
 def edit_box(document, place, text, key):
     # Leaving the box saves it. The button does so too, to try again after an error.
-    save = {"args": (document, place, key, document.version)}
+    save = {"args": (document, place, key, document.text_id)}
     st.text_area("Edit", text, key=key, height=120, on_change=save_edit, **save,
                  help="Checked again when you save. Leave it empty to remove the sentence.")
     st.button("Save and re-check", key=f"save_{key}", on_click=save_edit, **save)
@@ -445,8 +445,8 @@ def show_flags(document, place, sentence, key):
 
 
 def show_sentence(document, place, sentence):
-    # A new version gives fresh boxes, so none shows the text from before a change.
-    key = f"{document.name}_{document.version}_" + "_".join(map(str, place))
+    # A new text id gives fresh boxes, so none shows the text from before a change.
+    key = f"{document.name}_{document.text_id}_" + "_".join(map(str, place))
     # One container, whatever is in it: when flags or an explanation arrive, Streamlit would
     # otherwise build the boxes below anew, without the text the user is typing in them.
     with st.container():
@@ -458,7 +458,7 @@ def show_sentence(document, place, sentence):
 
 def show_add(letter, place, reason):
     with st.expander("Add your own sentence"):
-        key = f"add_{letter.version}"
+        key = f"add_{letter.text_id}"
         st.text_area("Your sentence", key=key, height=80,
                      help="Checked like the rest, so a claim your sources do not show is flagged.")
         with st.container(horizontal=True):
@@ -470,7 +470,7 @@ def show_add(letter, place, reason):
 
 
 def show_placement(draft, index, positions):
-    key = f"place_{draft.number}_{index}"
+    key = f"place_{draft.opening_id}_{index}"
     # 0 stands for no position, since a box holding None shows as not filled in.
     st.session_state[key] = position_of(draft.choices["bullets"][index], positions) or 0
     st.selectbox("Place under", [position_id or 0 for position_id in positions],
@@ -510,7 +510,7 @@ def show_headline(draft):
     options = suggested + [term for term in saved["terms"] if term not in suggested]
     if options:
         # Other options are another choice.
-        key = f"focus_{draft.number}_{'|'.join(options)}"
+        key = f"focus_{draft.opening_id}_{'|'.join(options)}"
         chosen = st.pills("Focus, from terms your sources support", options,
                           selection_mode="multi", default=saved["terms"] or options[:3], key=key)
     else:
@@ -521,12 +521,12 @@ def show_headline(draft):
     if saved["lapsed"]:
         st.warning("Your sources or title changed, so the headline you approved no longer applies.")
     with st.container(horizontal=True):
-        st.button("Approve for this job", key=f"approve_headline_{draft.number}", type="primary",
+        st.button("Approve for this job", key=f"approve_headline_{draft.opening_id}", type="primary",
                   disabled=not 0 < len(chosen) <= saved["max_terms"]
                   or set(chosen) == set(saved["terms"]),
                   on_click=approve_headline, args=(draft, chosen))
         if saved["headline"] or saved["lapsed"]:
-            st.button("Use my profile headline", key=f"remove_headline_{draft.number}",
+            st.button("Use my profile headline", key=f"remove_headline_{draft.opening_id}",
                       on_click=approve_headline, args=(draft, []))
     show_printed_headline(saved)
 
@@ -554,7 +554,7 @@ def show_left_out(draft):
             if line["employer"]:
                 st.caption(plain(line["employer"]))
             st.text(line["text"])
-            st.button("Add to the draft", key=f"add_line_{draft.version}_{number}",
+            st.button("Add to the draft", key=f"add_line_{draft.text_id}_{number}",
                       icon=":material/add:", on_click=add_line, args=(draft, line),
                       help="Adds it as a bullet under its employer, checked like the others.")
 
@@ -622,7 +622,7 @@ def show_selected(document, place, sentence, positions):
     else:
         st.caption("Your own words, not checked. An edit here changes this letter only.")
         edit_box(document, place, document.output["paragraphs"][index]["text"],
-                 f"edit_reason_{document.version}")
+                 f"edit_reason_{document.text_id}")
     if part == "bullet":
         show_placement(document, index, positions)
     elif part == "paragraph":

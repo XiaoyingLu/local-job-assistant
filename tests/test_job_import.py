@@ -4,22 +4,13 @@ import time
 
 import pytest
 import requests
-from fastapi.testclient import TestClient
-from backend.app import config, job_sites as sites_module
-from backend.app.main import app
+from backend.app import job_sites as sites_module
 from tests.job_sites import (
     ASHBY_API, ASHBY_ID, ASHBY_LINK, GREENHOUSE_API, GREENHOUSE_LINK, LEVER_API, LEVER_ID,
     LEVER_LINK, FakeSites, ashby, greenhouse, lever,
 )
 
 TEXT = "Paste the text of the posting"
-
-
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(config.settings, "database_path", str(tmp_path / "t.sqlite3"))
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 @pytest.fixture
@@ -327,3 +318,25 @@ def test_a_posting_saved_before_is_reported_however_its_link_is_written(client, 
 def test_another_posting_is_not_a_duplicate(client, sites, saved, pasted):
     save(client, saved)
     assert read(client, pasted).json()["saved_job"] is None
+
+
+@pytest.mark.parametrize("content, text", [
+    ("<dl><dt>Requirements</dt><dd>SQL</dd><dd>Python</dd></dl>", "Requirements\nSQL\nPython"),
+    ("<header>About us</header><main>The role</main><aside>Benefits</aside><footer>Apply</footer>",
+     "About us\nThe role\nBenefits\nApply"),
+    ("<figure>Our harbour<figcaption>In spring</figcaption></figure><address>Quay 1</address>",
+     "Our harbour\nIn spring\nQuay 1"),
+    ("<p>Needs</p><pre>- SQL\n- Python\r\n\n<b>Nice</b> to have</pre>and\nmore",
+     "Needs\n- SQL\n- Python\nNice to have\nand more")])
+def test_every_block_of_a_description_is_on_lines_of_its_own(client, sites, content, text):
+    opening = "We look after ferries and their timetables."
+    assert described(client, sites, f"<p>{opening}</p>{content}") == f"{opening}\n{text}"
+
+
+@pytest.mark.parametrize("link", [
+    GREENHOUSE_LINK.removeprefix("https://"), "ftp" + GREENHOUSE_LINK.removeprefix("https"),
+    GREENHOUSE_LINK.replace("jobs/", "jobs /")])
+def test_a_link_that_is_no_full_web_address_is_refused_for_that_reason(client, sites, link):
+    message = refusal(read(client, link), 400)
+    assert "must start with https://" in message and "own page" not in message
+    assert TEXT in message

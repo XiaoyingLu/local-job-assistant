@@ -20,6 +20,10 @@ _Avoid_: Proven, documented
 One saved job together with its status, dates, notes, drafts and sent files.
 _Avoid_: Tracker entry, submission
 
+**Saved work**:
+A job's analysis, resume draft and letter, at most one of each, with the user's edits and choices. A new one replaces the old.
+_Avoid_: History, session, versions
+
 **Sent file**:
 The exact resume or letter the user says they sent. It is a record, not a source: no claim may be based on it.
 _Avoid_: Attachment, exported file, final version

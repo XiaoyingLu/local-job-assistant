@@ -150,8 +150,8 @@ def test_deleting_a_job_with_sent_files_warns_and_asks_first(backend):
     send(backend, job_id, docx("Two."))
     page = open_page()
     click(page, "Delete selected job")
-    [warning] = [w.value for w in page.tabs[3].warning if "2 sent files" in w.value]
-    assert warning.startswith("This deletes the job") and warning.count("cannot be undone") == 1
+    assert (f"This deletes job #{job_id} with its link, status, dates, notes and 2 sent files. "
+            "This cannot be undone.") in [w.value for w in page.tabs[3].warning]
     assert len(backend.get("/jobs").json()) == 1
     click(page, "Delete this job")
     assert backend.get("/jobs").json() == []

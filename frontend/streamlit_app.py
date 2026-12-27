@@ -1,12 +1,11 @@
 import os
-import re
 from concurrent.futures import Future, ThreadPoolExecutor
 import requests
 import streamlit as st
 import applications
+import built_files
 import job_import
 import saved_work
-import sent_files
 import side_panel
 from api_client import API, show_error
 
@@ -69,7 +68,7 @@ def wait_for_judge(future: Future, waiting):
 
 def judge_in_background(document):
     """Ask for the judge flags of a draft or letter, and add and save them once they arrive. It
-    keeps its version, so what the user is typing stays. A change of the text or another job
+    keeps its text id, so what the user is typing stays. A change of the text or another job
     drops the waiting answer, see saved_work.Document.text_changed."""
     waiting = saved_work.count_judge(all_sentences(document.output), "checking")
     if waiting:
@@ -233,7 +232,7 @@ def choose_letter_facts(job_id, reason):
                                          timeout=LLM_TIMEOUT)
             if response.ok:
                 st.session_state.setdefault("letter_facts", {})[job_id] = {
-                    **response.json(), "number": next(saved_work.numbers)}
+                    **response.json(), "id": next(saved_work.unique_ids)}
             else:
                 show_error(response)
         except requests.RequestException as exc:
@@ -252,7 +251,7 @@ def choose_letter_facts(job_id, reason):
             st.markdown(f"**{title}**")
             for index, fact in enumerate(suggestion["facts"]):
                 if fact["suggested"] == suggested and fact_checkbox(
-                        fact, f"letter_fact_{suggestion['number']}_{index}"):
+                        fact, f"letter_fact_{suggestion['id']}_{index}"):
                     kept.append(fact)
     if suggestion["gaps"]:
         with st.expander("Requirements your sources do not show"):
@@ -271,7 +270,7 @@ def choose_letter_facts(job_id, reason):
 
 def letter_line(letter, choice, label, usual):
     """The greeting or closing of a letter, saved with it."""
-    key = f"letter_{choice}_{letter.number}"
+    key = f"letter_{choice}_{letter.opening_id}"
     st.session_state[key] = letter.choices.get(choice, usual)
     return st.text_input(label, key=key, on_change=side_panel.choose_from,
                          args=(letter, choice, key))
@@ -891,7 +890,7 @@ with draft_tab:
         selected_keywords = []
         if keywords:
             st.markdown("### Supported keywords")
-            chosen, key = draft.choices["keywords"], f"keywords_{draft.number}"
+            chosen, key = draft.choices["keywords"], f"keywords_{draft.opening_id}"
             st.session_state[key] = [k for k in keywords if chosen is None or k in chosen]
             selected_keywords = st.multiselect(
                 "Keywords to list under Skills in the export", keywords, key=key,
@@ -919,38 +918,17 @@ with draft_tab:
             st.caption("Add positions in the Master resume tab to include your work history.")
         side_panel.headline_notice(draft)
         side_panel.export_warning(draft)
-        if st.button("Build DOCX"):
-            payload = {
+        built_files.build_and_offer(
+            draft, "export", {
                 "summary": draft.output["summary"] if draft.choices["summary"] else "",
                 "bullets": accepted_bullets,
                 "keywords": selected_keywords,
                 "template": template,
                 "include_contact": include_contact,
-            }
-            try:
-                response = requests.post(
-                    f"{API}/jobs/{draft.job_id}/export", json=payload, timeout=60
-                )
-                if response.ok:
-                    disposition = response.headers.get("content-disposition", "")
-                    match = re.search(r'filename="([^"]+)"', disposition)
-                    draft.file = (
-                        match.group(1) if match else "tailored-resume.docx",
-                        response.content, draft.job_id,
-                    )
-                else:
-                    show_error(response)
-            except requests.RequestException as exc:
-                st.error(str(exc))
-        if draft.file:
-            st.download_button(
-                "Download DOCX", data=draft.file[1], file_name=draft.file[0],
-                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                type="primary",
-            )
-            sent_files.mark_button("resume", *draft.file)
+            }, profile, positions,
+            name="resume", build_label="Build DOCX", download_label="Download DOCX")
 
-        eval_case_form(draft.job_id, f"eval_case_{draft.number}",
+        eval_case_form(draft.job_id, f"eval_case_{draft.opening_id}",
                        draft=side_panel.draft_with_choices(draft))
 
 with letter_tab:
@@ -983,7 +961,7 @@ with letter_tab:
                   help="Runs the evidence checks again, e.g. after changing your resume or "
                        "records elsewhere. Does not call the drafting model.")
 
-        eval_case_form(letter.job_id, f"eval_letter_{letter.number}", letter=letter.output)
+        eval_case_form(letter.job_id, f"eval_letter_{letter.opening_id}", letter=letter.output)
 
         st.markdown("### Export")
         g_col, c_col, i_col = st.columns([2, 2, 1])
@@ -995,30 +973,10 @@ with letter_tab:
             letter_contact = st.checkbox("Include contact details", value=True,
                                          key="letter_contact")
         side_panel.export_warning(letter)
-        if st.button("Build cover letter DOCX"):
-            try:
-                response = requests.post(
-                    f"{API}/jobs/{letter.job_id}/cover-letter/export",
-                    json={"paragraphs": [p["text"] for p in letter.output["paragraphs"]],
-                          "greeting": greeting, "closing": closing,
-                          "include_contact": letter_contact},
-                    timeout=60,
-                )
-                if response.ok:
-                    disposition = response.headers.get("content-disposition", "")
-                    match = re.search(r'filename="([^"]+)"', disposition)
-                    letter.file = (
-                        match.group(1) if match else "cover-letter.docx", response.content,
-                        letter.job_id,
-                    )
-                else:
-                    show_error(response)
-            except requests.RequestException as exc:
-                st.error(str(exc))
-        if letter.file:
-            st.download_button(
-                "Download cover letter", data=letter.file[1], file_name=letter.file[0],
-                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                type="primary",
-            )
-            sent_files.mark_button("letter", *letter.file)
+        built_files.build_and_offer(
+            letter, "cover-letter/export", {
+                "paragraphs": [p["text"] for p in letter.output["paragraphs"]],
+                "greeting": greeting, "closing": closing, "include_contact": letter_contact,
+            }, profile,
+            name="letter", build_label="Build cover letter DOCX",
+            download_label="Download cover letter")

@@ -10,13 +10,13 @@ DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 NO_ANSWER = "The backend did not answer: "
 
 
-def mark_button(name, filename, content, job_id):
-    """Mark a built file as sent: these very bytes, for the job they were built for. name is
-    "resume" or "letter"."""
+def mark_button(name, built):
+    """Mark a built_files.BuiltFile as sent: these very bytes, for the job they were built for.
+    name is "resume" or "letter"."""
     st.button(f"Mark {name} as sent", key=f"mark_{name}_sent", on_click=keep,
-              args=(name, job_id, filename, content),
+              args=(name, built.job_id, built.filename, built.content),
               help="Keeps this exact file with its job, and sets a saved job to Applied.")
-    st.caption(f"Built for job #{job_id}. Nothing is kept until you mark it as sent.")
+    st.caption(f"Built for job #{built.job_id}. Nothing is kept until you mark it as sent.")
     show_result(name)
 
 
@@ -111,8 +111,7 @@ def delete(file):
     tell("upload", problem, "File deleted. The status and dates are unchanged.")
 
 
-def deletion_warning(job_id):
-    """What deleting this job deletes of its sent files, or "" when it has none."""
+def counted(job_id):
+    """The number of sent files of this job in words, or "" when it has none."""
     count = len(load(job_id))
-    return (f"Deleting this job also deletes its {count} sent file{'s' if count > 1 else ''}. "
-            "This cannot be undone.") if count else ""
+    return f"{count} sent file{'s' if count > 1 else ''}" if count else ""

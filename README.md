@@ -25,6 +25,8 @@ pip install -r requirements.txt
 cp .env.example .env
 uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
 ```
+After updating from an earlier version, run `pip install -r requirements.txt` again: the pages now need Streamlit 1.69 or later.
+
 In a second terminal:
 ```bash
 streamlit run frontend/streamlit_app.py
@@ -114,7 +116,7 @@ Each job keeps one analysis, one resume draft and one letter. Selecting a job sh
 - **The page saves every later change**: edits, results of the judge, ticked bullets and summary, chosen positions and keywords, and a letter's greeting and closing. `PUT /jobs/{id}/draft` takes `{"draft": {...}, "choices": {...}, "version": 3}`, and `PUT /jobs/{id}/cover-letter` the same with `letter`. Both return the new `version`. If a newer version is saved, for example from another window, the request is refused with 409, and the page shows the newer one.
 - `GET /jobs/{id}/saved-work` returns `analysis`, `draft` and `letter`, each `null` if there is none. The draft and letter are as they were saved. The page re-checks them when it opens them, so their flags match your sources as they are now. This does not call the drafting model, and only sentences without a stored answer are judged again.
 - The keyword overlap (`baseline_match`) is not saved. It is worked out from your latest resume each time.
-- Not saved: facts suggested for a letter that is not written yet, export options and built files.
+- Not saved: facts suggested for a letter that is not written yet, export options and built files. A built file is offered only while nothing on the page that goes into it has changed.
 
 ### Sent files
 Building a DOCX keeps nothing. After you build one, "Mark resume as sent" or "Mark letter as sent" keeps that exact file with the job it was built for. If you edited the file elsewhere, add the one you sent in the "Applications" tab. There you can also download the kept files and delete one added by mistake.
@@ -122,7 +124,7 @@ Building a DOCX keeps nothing. After you build one, "Mark resume as sent" or "Ma
 - A sent file never changes, also when the draft, your resume, records or profile do. It is a record, not a source: no draft, check or judge request reads it.
 - Keeping a file moves a `saved` job to `applied`, with today's date unless it already has one. It changes no other status and no date that is set. Deleting a sent file changes neither.
 - Only DOCX and PDF files of at most 10 MB are accepted. The content is checked as well as the name.
-- Deleting a job deletes its sent files; the warning before it counts them.
+- Deleting a job deletes its sent files; the warning before it says how many.
 
 API: `POST /jobs/{id}/sent-files` takes the file as the form field `file` and returns its `id`, `job_id`, `filename`, `size` in bytes and `added_on`. The same file under the same name is kept once. `GET /jobs/{id}/sent-files` lists them without their content, `GET /jobs/{id}/sent-files/{file_id}` downloads one and `DELETE /jobs/{id}/sent-files/{file_id}` deletes it. A file of another type is refused with 400 and one that is too large with 413.
 

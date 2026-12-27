@@ -4,32 +4,12 @@ from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from backend.app import config
 from backend.app.main import app
+from tests.example_job import JOB
 
-JOB = {"title": "Search Engineer", "company": "Example Co",
-       "description": "Design retrieval pipelines in Python and mentor engineers."}
 STATUSES = ["saved", "applied", "interviewing", "offer", "rejected", "withdrawn"]
 NEW = {"status": "saved", "link": "", "location": "", "notes": "", "date_applied": None,
        "follow_up_date": None, "follow_up_due": False}
-
-
-@pytest.fixture
-def database(tmp_path, monkeypatch):
-    path = tmp_path / "t.sqlite3"
-    monkeypatch.setattr(config.settings, "database_path", str(path))
-    return path
-
-
-@pytest.fixture
-def client(database):
-    with TestClient(app) as test_client:
-        yield test_client
-
-
-@pytest.fixture
-def job_id(client):
-    return client.post("/jobs", json=JOB).json()["id"]
 
 
 def shown(job, keys):

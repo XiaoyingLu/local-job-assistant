@@ -3,8 +3,11 @@ import unicodedata
 from html.parser import HTMLParser
 
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
-BLOCKS = HEADINGS | {"p", "div", "li", "ul", "ol", "br", "hr", "table", "tr", "article",
-                     "section", "blockquote"}
+BLOCKS = HEADINGS | {
+    "address", "article", "aside", "blockquote", "br", "caption", "center", "dd", "details", "dir",
+    "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "header", "hgroup",
+    "hr", "legend", "li", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary",
+    "table", "tbody", "tfoot", "thead", "tr", "ul"}
 SKIPPED = {"script", "style", "iframe"}
 
 
@@ -21,6 +24,7 @@ class TextReader(HTMLParser):
         self.lines, self.line = [], []
         self.item_starts = False  # the next text is the first of a list item
         self.skipping = None
+        self.preformatted = 0  # how many <pre> are open; their line breaks count
 
     def end_line(self):
         text = clean_line("".join(self.line))
@@ -42,6 +46,8 @@ class TextReader(HTMLParser):
                 self.lines.append("")
             if tag == "li":
                 self.item_starts = True
+            elif tag == "pre":
+                self.preformatted += 1
 
     def handle_endtag(self, tag):
         if self.skipping:
@@ -51,10 +57,16 @@ class TextReader(HTMLParser):
             self.end_line()
             if tag == "li":
                 self.item_starts = False
+            elif tag == "pre":
+                self.preformatted = max(0, self.preformatted - 1)
 
     def handle_data(self, data):
-        if not self.skipping:
-            self.line.append(data)
+        if self.skipping:
+            return
+        for part in data.splitlines(keepends=True) if self.preformatted else [data]:
+            self.line.append(part)
+            if self.preformatted and part.endswith(("\n", "\r")):
+                self.end_line()
 
 
 def plain_text(html: str) -> str:

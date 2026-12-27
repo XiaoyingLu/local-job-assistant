@@ -11,33 +11,14 @@ from docx import Document
 from fastapi.testclient import TestClient
 from backend.app import config, ollama_client, services
 from backend.app.main import app
+from tests.example_job import JOB
 from tests.test_judge import Granite
 from tests.test_letter_facts import Letters, ticked
 
-JOB = {"title": "Search Engineer", "company": "Example Co",
-       "description": "Design retrieval pipelines in Python and mentor engineers."}
 TODAY = date.today().isoformat()
 DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 MB = 1024 * 1024
 CLAIM = "Ran 40 Kubernetes clusters for Example Hosting."  # in no source
-
-
-@pytest.fixture
-def database(tmp_path, monkeypatch):
-    path = tmp_path / "t.sqlite3"
-    monkeypatch.setattr(config.settings, "database_path", str(path))
-    return path
-
-
-@pytest.fixture
-def client(database):
-    with TestClient(app) as test_client:
-        yield test_client
-
-
-@pytest.fixture
-def job_id(client):
-    return client.post("/jobs", json=JOB).json()["id"]
 
 
 def build(client, job_id):

@@ -20,8 +20,9 @@ SAVE_PATHS = {"draft": "draft", "letter": "cover-letter"}
 RECHECK_PATHS = {"draft": "recheck", "letter": "cover-letter/recheck"}
 WORK_LABELS = {"analysis": "analysis", "draft": "resume draft", "letter": "letter"}
 UNANSWERED = ("checking", "not_checked")  # statuses of the judge that say nothing yet
-# Never the same twice, so that a widget with a new one in its key starts afresh.
-numbers = itertools.count(1)
+# Given to openings and texts of documents. Never the same twice, so that a widget with a new
+# one in its key starts afresh.
+unique_ids = itertools.count(1)
 
 
 def attention(sentences):
@@ -46,12 +47,13 @@ class Document:
         self.name = name
         self.job_id = job_id
         self.output = saved[name]
-        self.saved_version = saved["version"]
+        self.backend_version = saved["version"]
         self.choices = saved["choices"] or self.first_choices()
         self.unsaved = False
         self.error = None  # to be shown by the next page run
         self.selected = None  # the place of the sentence in the panel
-        self.number = next(numbers)  # stays while the user edits
+        self.opening_id = next(unique_ids)  # stays the same while it is open
+        self.file = None  # a built_files.BuiltFile
         self.text_changed()
 
     def first_choices(self):
@@ -62,10 +64,9 @@ class Document:
                 "bullets": [first_choice(item) for item in self.output["suggested_bullets"]]}
 
     def text_changed(self):
-        """The judge is asked again, and a file built before is out of date."""
-        self.version = next(numbers)
+        """The judge is asked again, and the boxes in the panel start afresh."""
+        self.text_id = next(unique_ids)
         self.judging = None  # the waiting answer of the judge
-        self.file = None
 
     def show(self, output):
         """Take a newly checked output. A bullet is unticked when it becomes flagged, and ticked
@@ -127,7 +128,7 @@ class Document:
             response = requests.put(
                 f"{API}/jobs/{self.job_id}/{SAVE_PATHS[self.name]}", timeout=20, json={
                     self.name: self.output, "choices": self.choices,
-                    "version": self.saved_version})
+                    "version": self.backend_version})
         except requests.RequestException as exc:
             self.error = f"{failed} {exc}"
             return
@@ -136,9 +137,9 @@ class Document:
             return
         self.unsaved = False
         if response.ok:
-            self.saved_version = response.json()["version"]
+            self.backend_version = response.json()["version"]
             return
-        self.saved_version = None
+        self.backend_version = None
         self.error = (
             f"This {self.name} was changed or replaced in another window. You now see the newest "
             "version. Your last change here was not saved." if response.status_code == 409
@@ -158,12 +159,16 @@ def open_job(job_id):
     run and after something is generated: what is open and still the newest stays as it is."""
     for document in documents().values():
         if document.unsaved:
+            document.error = None  # that it was not saved, which may be over now
             document.save()
         if document.unsaved and document.job_id != job_id:
             st.error(f"Job #{document.job_id}: {document.error} "
                      "No other job can be opened until it is.")
             return None
         if document.job_id != job_id:
+            if document.error:  # from a click just before the other job was opened
+                st.error(f"Your last action on the {document.name} of job #{document.job_id} "
+                         f"failed: {document.error}")
             del st.session_state[document.name]
     if job_id is None:
         return None
@@ -178,7 +183,7 @@ def open_job(job_id):
         shown = st.session_state.get(name)
         if not work[name]:
             st.session_state.pop(name, None)
-        elif not shown or shown.saved_version != work[name]["version"]:
+        elif not shown or shown.backend_version != work[name]["version"]:
             st.session_state[name] = reopen(name, job_id, work[name], shown and shown.error)
     return work
 
@@ -232,9 +237,9 @@ def agreed_to_delete(job_id, work, clicked):
     key = f"delete_job_{job_id}"
     if not clicked and not st.session_state.get(key):
         return False  # without asking the backend about sent files on every page run
-    kept = [label for name, label in WORK_LABELS.items() if work[name]]
-    also = f", its saved {', '.join(kept)}" if kept else ""
-    files = sent_files.deletion_warning(job_id) or "This cannot be undone."
-    return agreed(key, clicked,
-                  f"This deletes the job with its status, dates and notes{also}. {files}",
-                  "Delete this job", "Keep this job")
+    lost = ["link", "status", "dates", "notes",
+            *(label for name, label in WORK_LABELS.items() if work[name])]
+    if files := sent_files.counted(job_id):
+        lost.append(files)
+    return agreed(key, clicked, f"This deletes job #{job_id} with its {', '.join(lost[:-1])} and "
+                  f"{lost[-1]}. This cannot be undone.", "Delete this job", "Keep this job")

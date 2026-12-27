@@ -91,10 +91,20 @@ def parse_link(link: str) -> PostingLink | None:
                        eu=".eu." in parts.hostname)
 
 
+def is_web_address(link: str) -> bool:
+    try:
+        return bool(web_address(link))
+    except ValueError:
+        return False
+
+
 def read_posting(link: str) -> dict:
     """The job fields a posting's link gives, for the user to review. Raises ImportProblem."""
     posting = parse_link(link)
     if not posting:
+        if not is_web_address(link):
+            raise ImportProblem(400, "This is not a full web address: it must start with https:// "
+                                     "and have no spaces.")
         raise ImportProblem(400, "Only links to one posting on Greenhouse, Lever or Ashby can be "
                                  "read, not a board or a company's own page.")
     answer = fetch(posting)
