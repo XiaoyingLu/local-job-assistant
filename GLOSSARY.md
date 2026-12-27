@@ -32,21 +32,17 @@ _Avoid_: Attachment, exported file, final version
 One thing a posting asks the applicant to have, be or be able to do that can be checked by itself, in the posting's own words. "SQL and Tableau" are two; "Python or R" is one.
 _Avoid_: Criterion, keyword
 
-**Shown**:
-The result for a requirement that a source line backs as a whole.
-_Avoid_: Met, matched
+**Checklist**:
+The requirements of one job's posting, each with source lines that may help and the user's own mark. The app does not say whether a requirement is met.
+_Avoid_: Fit view, match, score
 
-**Related**:
-The result for a requirement that a source line comes close to without showing all of it, such as at a lower level, with another tool or only in study.
-_Avoid_: Partial match
+**Line that may help**:
+A source line the app suggests for a requirement. It is a suggestion, which can be wrong; having none does not mean that the user lacks something.
+_Avoid_: Evidence, proof, match
 
-**Not shown**:
-The result for a requirement that no source line backs. It does not say that the user lacks it.
-_Avoid_: Gap, missing, unmet
-
-**For you to check**:
-The result for a requirement that a source line rarely settles, such as a number of years, a work permit, a location or an attitude.
-_Avoid_: Unknown, unclear
+**Mark**:
+The user's own answer to one requirement: yes, partly or no. It is not a source: no claim may be based on it.
+_Avoid_: Result, rating
 
 **Target role**:
 The job title being applied for. It is never by itself a description of the user.
