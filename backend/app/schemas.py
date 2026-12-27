@@ -1,17 +1,58 @@
-from typing import Literal
-from pydantic import BaseModel, Field, ConfigDict
+from datetime import date
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+from pydantic import (
+    AfterValidator, BaseModel, Field, ConfigDict, StringConstraints, model_validator
+)
 
 KindOfRole = Literal["solutions_engineer", "data_analyst", "software_engineer", "other"]
+ApplicationStatus = Literal["saved", "applied", "interviewing", "offer", "rejected", "withdrawn"]
+
+def web_address(link: str) -> str:
+    """The link, if it is empty or safe to open from the page: no "javascript:" or "file:"."""
+    if link:
+        parts = urlsplit(link)
+        if parts.scheme not in ("http", "https") or not parts.hostname or not all(
+                c.isprintable() and not c.isspace() for c in link):
+            raise ValueError("Enter a full web address that starts with http:// or https://")
+    return link
+
+DESCRIPTION_MIN = 30
+LOCATION_MAX = 160
+Link = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000),
+                 AfterValidator(web_address)]
+Location = Annotated[str, StringConstraints(strip_whitespace=True, max_length=LOCATION_MAX)]
+
+class JobLink(BaseModel):
+    """The link of a posting to import. What it may be is checked where it is read."""
+    link: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
 
 class JobCreate(BaseModel):
     title: str = "Target role"
     company: str = ""
-    description: str = Field(min_length=30)
+    description: str = Field(min_length=DESCRIPTION_MIN)
+    link: Link = ""
+    location: Location = ""
     # May be left out when saving; drafting asks for it.
     kind_of_role: KindOfRole | None = None
 
 class JobUpdate(BaseModel):
-    kind_of_role: KindOfRole
+    """The fields to change; one that is left out stays as it is. The defaults are never
+    saved. "" clears a text and null clears a date."""
+    model_config = ConfigDict(str_strip_whitespace=True)
+    kind_of_role: KindOfRole = "other"
+    status: ApplicationStatus = "saved"
+    link: Link = ""
+    location: Location = ""
+    notes: str = Field(default="", max_length=20000)
+    date_applied: date | None = None
+    follow_up_date: date | None = None
+
+    @model_validator(mode="after")
+    def names_a_field(self):
+        if not self.model_fields_set:
+            raise ValueError("Give at least one field to change")
+        return self
 
 class HeadlineInput(BaseModel):
     """The focus terms the user approves for one job; none removes them."""
@@ -127,6 +168,16 @@ class DraftRecheck(BaseModel):
 class LetterRecheck(BaseModel):
     letter: dict
 
+class DraftSave(DraftRecheck):
+    """A draft as the page shows it, with what the user chose for it."""
+    choices: dict | None = None
+    version: int  # the saved version that this changes
+
+class LetterSave(LetterRecheck):
+    """As DraftSave, for a letter."""
+    choices: dict | None = None
+    version: int
+
 class LetterInput(BaseModel):
     """What the user chose for a new letter."""
     model_config = ConfigDict(str_strip_whitespace=True)
@@ -136,6 +187,8 @@ class LetterInput(BaseModel):
     # The reason for changing role in this letter. The saved one is only offered, so a letter
     # sent without a reason gives none.
     reason: str = Field(default="", max_length=2000)
+    # The gaps found when the facts were suggested, to keep with the letter.
+    gaps: list[str] = Field(default_factory=list, max_length=100)
 
 class LetterExport(BaseModel):
     paragraphs: list[str] = Field(min_length=1)

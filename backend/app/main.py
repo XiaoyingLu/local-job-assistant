@@ -5,11 +5,11 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Response
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
-    ChangeReasonInput, DraftRecheck, EvalCaseCapture, HeadlineInput, JobCreate, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
-    ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, PositionInput, WordConfirmationInput
+    ChangeReasonInput, DraftRecheck, DraftSave, EvalCaseCapture, HeadlineInput, JobCreate, JobLink, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
+    ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, LetterSave, PositionInput, WordConfirmationInput
 )
 from datetime import date
-from backend.app import revisions, sentence_checks, short_letters
+from backend.app import revisions, saved_work, sent_files, sentence_checks, short_letters
 from backend.app.change_reason import with_reason, without_reason
 from backend.app.config import settings
 from backend.app.confirmations import (
@@ -20,6 +20,7 @@ from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
 from backend.app.eval_capture import build_eval_case, write_case
 from backend.app.headline import MAX_APPROVED, FocusTerms, headline, held_title
+from backend.app.job_sites import ImportProblem, find_saved, read_posting
 from backend.app.left_out import add_line, left_out_lines
 from backend.app.judge import CONFIRMED, FLAGGED, add_statuses, explain
 from backend.app.matching import canonical
@@ -31,6 +32,7 @@ from backend.app.source_facts import SourceFact, source_facts
 from backend.app.ollama_client import generate
 
 app = FastAPI(title="Local AI Job Assistant", version="0.2.0")
+app.include_router(sent_files.router)
 
 @app.on_event("startup")
 def startup():
@@ -289,26 +291,45 @@ def delete_position(position_id: int):
 def create_job(job: JobCreate):
     with connect() as conn:
         cur = conn.execute(
-            "INSERT INTO jobs(title, company, description, kind_of_role) VALUES (?, ?, ?, ?)",
-            (job.title, job.company, job.description, job.kind_of_role)
+            "INSERT INTO jobs(title, company, description, kind_of_role, link, location) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (job.title, job.company, job.description, job.kind_of_role, job.link, job.location)
         )
     return {"id": cur.lastrowid, "title": job.title, "company": job.company,
             "kind_of_role": job.kind_of_role}
+
+@app.post("/jobs/import")
+def import_job(posting: JobLink):
+    """Read a posting from its link and propose the job's fields; saves nothing."""
+    try:
+        proposal = read_posting(posting.link)
+    except ImportProblem as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    return {**proposal, "saved_job": find_saved(posting.link, list_jobs())}
 
 @app.get("/jobs")
 def list_jobs():
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id,title,company,kind_of_role,created_at FROM jobs ORDER BY id DESC"
+            "SELECT id,title,company,kind_of_role,created_at,status,link,location,notes,"
+            "date_applied,follow_up_date FROM jobs ORDER BY id DESC"
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [serialize_job(row) for row in rows]
+
+def serialize_job(row) -> dict:
+    """A job, with whether its follow-up is due."""
+    job = dict(row)
+    follow_up = job["follow_up_date"]
+    job["follow_up_due"] = (job["status"] in ("applied", "interviewing") and bool(follow_up)
+                            and date.fromisoformat(follow_up) <= date.today())
+    return job
 
 def fetch_job(job_id: int):
     with connect() as conn:
         row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Job not found")
-    return dict(row)
+    return serialize_job(row)
 
 def require_kind(job: dict) -> None:
     if not job["kind_of_role"]:
@@ -344,10 +365,13 @@ def get_job(job_id: int):
 
 @app.patch("/jobs/{job_id}")
 def update_job(job_id: int, update: JobUpdate):
-    """Set or change the job's kind of role."""
+    """Change the fields given: the kind of role, or what is kept about the application."""
+    changes = update.model_dump(mode="json", exclude_unset=True)
     with connect() as conn:
+        # The names are those of JobUpdate, never the caller's own.
         cur = conn.execute(
-            "UPDATE jobs SET kind_of_role=? WHERE id=?", (update.kind_of_role, job_id)
+            f"UPDATE jobs SET {', '.join(f'{field}=?' for field in changes)} WHERE id=?",
+            (*changes.values(), job_id)
         )
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Job not found")
@@ -462,15 +486,58 @@ def job_analysis(job_id: int):
     job = fetch_job(job_id)
     try:
         result = analyze_job(job["description"])
-        with connect() as conn:
-            resume = conn.execute(
-                "SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-        if resume:
-            result["baseline_match"] = baseline_match(job["description"], resume["raw_text"])
-        return result
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+    save_new(job_id, saved_work.ANALYSIS, result)
+    return with_overlap(job, result)
+
+def with_overlap(job: dict, analysis: dict) -> dict:
+    """An analysis with the keyword overlap with the resume as it is now."""
+    with connect() as conn:
+        resume = conn.execute("SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1").fetchone()
+    if not resume:
+        return analysis
+    return {**analysis, "baseline_match": baseline_match(job["description"], resume["raw_text"])}
+
+def save_new(job_id: int, name: str, output: dict) -> dict:
+    """Save what was generated for a job, before answering: the page may be gone by then."""
+    try:
+        saved_work.keep_new(job_id, name, output)
+    except saved_work.JobGone as exc:
+        raise HTTPException(status_code=404, detail="Job not found") from exc
+    return output
+
+@app.get("/jobs/{job_id}/saved-work")
+def get_saved_work(job_id: int):
+    """The job's analysis, draft and letter. The draft and letter are as they were saved, so
+    re-check them before showing them."""
+    job = fetch_job(job_id)
+    work = saved_work.load(job_id)
+    if work["analysis"]:
+        work["analysis"] = with_overlap(job, work["analysis"])
+    return work
+
+@app.put("/jobs/{job_id}/draft")
+def save_draft(job_id: int, request: DraftSave):
+    """Save the user's edits and choices."""
+    require_bullets(request.draft)
+    return save_changed(job_id, saved_work.DRAFT, request.draft, request)
+
+@app.put("/jobs/{job_id}/cover-letter")
+def save_letter(job_id: int, request: LetterSave):
+    split_letter(request.letter)
+    return save_changed(job_id, saved_work.LETTER, request.letter, request)
+
+def save_changed(job_id: int, name: str, output: dict, request: DraftSave | LetterSave) -> dict:
+    fetch_job(job_id)
+    try:
+        return {"version": saved_work.keep_changed(
+            job_id, name, output, request.choices, request.version)}
+    except saved_work.NothingSaved as exc:
+        raise HTTPException(status_code=404, detail=f"This job has no saved {name}") from exc
+    except saved_work.NewerSaved as exc:
+        raise HTTPException(status_code=409, detail=f"A newer version of this {name} is saved"
+                            ) from exc
 
 @app.post("/jobs/{job_id}/tailor")
 def tailor(job_id: int):
@@ -486,7 +553,8 @@ def tailor(job_id: int):
         raise HTTPException(status_code=502, detail=str(exc))
     draft["retrieval"] = retrieval
     suggest_positions(draft, evidence, load_positions())
-    return with_judge(with_suggestions(job, draft), resume_text, evidence, confirmed)
+    return save_new(job_id, saved_work.DRAFT, with_judge(
+        with_suggestions(job, draft), resume_text, evidence, confirmed))
 
 def with_suggestions(job: dict, draft: dict) -> dict:
     """A checked draft with focus terms for its headline and the resume lines it leaves out."""
@@ -505,9 +573,12 @@ def recheck_draft(job_id: int, request: DraftRecheck):
     job = fetch_job(job_id)
     return check_draft(job, request.draft, load_confirmations())
 
-def check_draft(job: dict, draft: dict, confirmed, ask_judge: bool = False) -> dict:
+def require_bullets(draft: dict) -> None:
     if not isinstance(draft.get("suggested_bullets"), list):
         raise HTTPException(status_code=400, detail="Draft has no suggested_bullets")
+
+def check_draft(job: dict, draft: dict, confirmed, ask_judge: bool = False) -> dict:
+    require_bullets(draft)
     resume_text, evidence, _ = load_sources(
         job["description"], set(draft.get("evidence_index") or {})
     )
@@ -867,7 +938,10 @@ def cover_letter(job_id: int, request: LetterInput | None = None):
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
-    return with_reason(with_judge(letter, resume_text, evidence, confirmed), request.reason)
+    if request.gaps:
+        letter["gaps"] = request.gaps
+    return save_new(job_id, saved_work.LETTER, with_reason(
+        with_judge(letter, resume_text, evidence, confirmed), request.reason))
 
 @app.post("/jobs/{job_id}/cover-letter/recheck")
 def recheck_cover_letter(job_id: int, request: LetterRecheck):

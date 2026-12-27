@@ -25,6 +25,8 @@ pip install -r requirements.txt
 cp .env.example .env
 uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
 ```
+After updating from an earlier version, run `pip install -r requirements.txt` again: the pages now need Streamlit 1.69 or later.
+
 In a second terminal:
 ```bash
 streamlit run frontend/streamlit_app.py
@@ -33,7 +35,11 @@ streamlit run frontend/streamlit_app.py
 ## MVP features
 - Import PDF, DOCX or TXT resume, including scanned PDFs (OCR with Tesseract, optional)
 - Store resume and job descriptions locally in SQLite
+- Keep a status, dates, notes and a link with each job, and see which follow-ups are due
+- Keep each job's analysis, resume draft and letter, with your edits and choices, also after a refresh or restart
+- Keep the exact resume and letter you sent with each job
 - Maintain a structured experience knowledge base with project, role, dates, skills, evidence notes and verification status
+- Fill in a job from the link of its posting on Greenhouse, Lever or Ashby (see [Importing a posting](#importing-a-posting))
 - Create, edit and delete experience records from Streamlit
 - Analyze job requirements with Ollama
 - Generate resume suggestions using the master resume and experience evidence
@@ -53,10 +59,13 @@ streamlit run frontend/streamlit_app.py
 - `DELETE /experience/{id}` — delete an evidence record
 
 ## Jobs API
-- `POST /jobs` / `GET /jobs` — save and list job descriptions
+- `POST /jobs` / `GET /jobs` — save and list job descriptions; `link` and `location` are optional
+- `POST /jobs/import` — read a posting from its link; saves nothing (see [Importing a posting](#importing-a-posting))
 - `GET /jobs/{id}` — get one job, including its description
-- `PATCH /jobs/{id}` — set or change the kind of role: `{"kind_of_role": "data_analyst"}`
-- `DELETE /jobs/{id}` — delete a job
+- `PATCH /jobs/{id}` — change the kind of role or the details of the application, for example `{"status": "applied"}` (see [Applications](#applications))
+- `DELETE /jobs/{id}` — delete a job with its saved work and sent files
+- `GET /jobs/{id}/saved-work`, `PUT /jobs/{id}/draft` and `PUT /jobs/{id}/cover-letter` — the job's analysis, draft and letter (see [Saved work](#saved-work))
+- `POST /jobs/{id}/sent-files` / `GET /jobs/{id}/sent-files` — keep a file as sent, and list the kept ones (see [Sent files](#sent-files))
 - `POST /jobs/{id}/analyze` — extract requirements with Ollama
 - `POST /jobs/{id}/tailor` — generate a tailored draft from verified evidence
 - `POST /jobs/{id}/judge` — ask the judge model about a draft's sentences (see [Judge](#judge))
@@ -64,6 +73,60 @@ streamlit run frontend/streamlit_app.py
 - `GET /jobs/{id}/headline` / `PUT /jobs/{id}/headline` — the headline approved for this job (see [Headline focus and left-out lines](#headline-focus-and-left-out-lines))
 - `POST /jobs/{id}/revise` — change one sentence of a draft or letter (see [Reviewing a draft in the side panel](#reviewing-a-draft-in-the-side-panel))
 - `POST /jobs/{id}/export` — build a DOCX from reviewed content (see below)
+
+### Importing a posting
+In the "Job description" tab, paste the link of one posting on Greenhouse, Lever or Ashby and press "Import posting". The title, company, location, link and description are filled into the form. Review them, choose the kind of role, which is never guessed, and save. For every other site, including a company page that embeds one of these boards, paste the text.
+
+**When the app contacts these sites.** Only when you press that button, and only the site the link belongs to: `boards-api.greenhouse.io`, `api.lever.co`, `api.eu.lever.co` or `api.ashbyhq.com`. These are the app's only requests to the internet, apart from those to Ollama if you run it on another machine. The request names the board and, except for Ashby, the posting. It sends nothing about you: no resume, profile, saved job, cookie or password, and not the tracking codes in the link you pasted. As with any website, the site sees your internet address.
+
+`POST /jobs/import` with `{"link": "..."}` returns the fields of `POST /jobs` other than the kind of role, and:
+
+| Field | Meaning |
+|---|---|
+| `check_company` | The site gives no company name, as Lever and Ashby never do, so it was guessed from the link. The page asks you to check it, since your letter's opening uses it. |
+| `location_shortened` | The location was cut to the 160 characters a job can keep. |
+| `saved_job` | A job you already saved with a link to the same posting, or `null`. You can open that job or save this one anyway. Links written differently (`/apply`, tracking codes, the old Greenhouse address) are recognised, also those you typed yourself. |
+
+A failed import returns the reason in `detail`: 400 for an unsupported link, 404 for a posting that was not found, 502 for a site that could not be reached or understood.
+
+- The pasted address itself is never requested: the board and posting id are checked and put into an address on one of the four hosts (`backend/app/job_sites.py`). Redirects are not followed.
+- A request may take 30 seconds. An answer may be 2 MB after decompression, or 32 MB from Ashby, which only gives its whole board at once.
+- Proxy settings in environment variables are not used.
+- The description becomes plain text with each heading and list item on its own line (`backend/app/posting_text.py`).
+
+### Applications
+The "Applications" tab lists your jobs, which you can filter by status. Below the list you select a job and keep its status, dates, notes, location and link; each change is saved at once. The selected job is the same in all tabs.
+
+`PATCH /jobs/{id}` changes the fields you send and leaves the others as they are:
+
+| Field | Value |
+|---|---|
+| `status` | `saved` (every new job), `applied`, `interviewing`, `offer`, `rejected` or `withdrawn`; any can follow any other |
+| `date_applied`, `follow_up_date` | A date such as `"2026-04-15"`; `null` clears it |
+| `link` | A full address starting with `http://` or `https://`; `""` clears it. Anything else is refused, since the page lets you open it with a click. |
+| `location`, `notes` | Text; `""` clears it |
+| `kind_of_role` | See [Kind of role](#kind-of-role) |
+
+Jobs are returned with `follow_up_due`: true when the follow-up date is today or earlier and the status is `applied` or `interviewing`. The list marks these; there are no notifications.
+
+### Saved work
+Each job keeps one analysis, one resume draft and one letter. Selecting a job shows its own work and no other's. There is no version history: a new draft or letter replaces the saved one, and the page asks first. Deleting a job deletes its saved work too; the page says what will be deleted and asks first.
+
+- **The backend saves what it generates before it answers** (`analyze`, `tailor` and `cover-letter`), so closing the page meanwhile loses nothing.
+- **The page saves every later change**: edits, results of the judge, ticked bullets and summary, chosen positions and keywords, and a letter's greeting and closing. `PUT /jobs/{id}/draft` takes `{"draft": {...}, "choices": {...}, "version": 3}`, and `PUT /jobs/{id}/cover-letter` the same with `letter`. Both return the new `version`. If a newer version is saved, for example from another window, the request is refused with 409, and the page shows the newer one.
+- `GET /jobs/{id}/saved-work` returns `analysis`, `draft` and `letter`, each `null` if there is none. The draft and letter are as they were saved. The page re-checks them when it opens them, so their flags match your sources as they are now. This does not call the drafting model, and only sentences without a stored answer are judged again.
+- The keyword overlap (`baseline_match`) is not saved. It is worked out from your latest resume each time.
+- Not saved: facts suggested for a letter that is not written yet, export options and built files. A built file is offered only while nothing on the page that goes into it has changed.
+
+### Sent files
+Building a DOCX keeps nothing. After you build one, "Mark resume as sent" or "Mark letter as sent" keeps that exact file with the job it was built for. If you edited the file elsewhere, add the one you sent in the "Applications" tab. There you can also download the kept files and delete one added by mistake.
+
+- A sent file never changes, also when the draft, your resume, records or profile do. It is a record, not a source: no draft, check or judge request reads it.
+- Keeping a file moves a `saved` job to `applied`, with today's date unless it already has one. It changes no other status and no date that is set. Deleting a sent file changes neither.
+- Only DOCX and PDF files of at most 10 MB are accepted. The content is checked as well as the name.
+- Deleting a job deletes its sent files; the warning before it says how many.
+
+API: `POST /jobs/{id}/sent-files` takes the file as the form field `file` and returns its `id`, `job_id`, `filename`, `size` in bytes and `added_on`. The same file under the same name is kept once. `GET /jobs/{id}/sent-files` lists them without their content, `GET /jobs/{id}/sent-files/{file_id}` downloads one and `DELETE /jobs/{id}/sent-files/{file_id}` deletes it. A file of another type is refused with 400 and one that is too large with 413.
 
 ### Kind of role
 Each job has a kind of role: `solutions_engineer`, `data_analyst`, `software_engineer` or `other`. Choose it when saving the job or later. It may be left out when saving (`kind_of_role` is then `null`, as for jobs saved by earlier versions), but drafting a resume or letter returns 400 until you choose one: the app never guesses.
@@ -122,7 +185,7 @@ You can write your reason once per kind of role and have it offered for each new
 A letter takes two steps (`backend/app/short_letters.py`):
 
 1. **Choose the facts.** `POST /jobs/{id}/cover-letter/facts` asks the model for 4 to 6 source facts from at most two employers, plus up to two relevant study facts. It returns every usable fact, the suggested ones first and marked `suggested`, and the `gaps` your sources do not show. If the model picks too many facts or employers, the extra ones are not ticked; if it picks fewer than 4, the facts sharing the most words with the posting are added; if its employers have fewer than 4 between them, another employer replaces one. `min` and `max` give the number you must keep.
-2. **Write the letter.** `POST /jobs/{id}/cover-letter` with `{"facts": [{"record_id": null, "text": "...", "employer": "..."}, ...]}` writes it from those facts and the posting. No other fact is sent to the model. You may choose from more than two employers, but must keep 4 to 6 facts (400 otherwise). A fact whose source changed since step 1 is refused with 409.
+2. **Write the letter.** `POST /jobs/{id}/cover-letter` with `{"facts": [{"record_id": null, "text": "...", "employer": "..."}, ...]}` writes it from those facts and the posting. Send the `gaps` of step 1 along to keep them with the letter. No other fact is sent to the model. You may choose from more than two employers, but must keep 4 to 6 facts (400 otherwise). A fact whose source changed since step 1 is refused with 409.
 
 - **Usable facts** are the resume lines and verified records that describe a piece of work or study. All verified records are listed, whatever retrieval would select. Headings, titles, skills, certificates, the summary and lines under five words that name no action are left out, and a record that repeats a resume line is listed once.
 - **Study, volunteering and hobby work** (`study: true`) comes on top of the 4 to 6 facts and gets its own paragraph.
@@ -196,7 +259,7 @@ A local model, Granite Guardian 4.1 8B, also judges each sentence as a whole (`b
 
 Install it with `ollama pull granite4.1-guardian:8b-q4_K_M` (Ollama 0.12.11 or later). `OLLAMA_JUDGE_MODEL` names the model; the cut-off below was chosen for this one. Leave it empty to turn the judge off.
 
-Drafting and re-checking do not wait for it. They return every sentence with `judge` set to `checking`, or to its result if the answer is already stored. `POST /jobs/{id}/judge` with `{"draft": ...}` or `{"letter": ...}` then checks the draft again, asks the model about the remaining sentences, and returns the draft with every sentence `flagged`, `not_flagged` or `not_checked`. The app makes this request in the background and adds the results to the page, keeping your edits. A flagged sentence is highlighted as a whole.
+Drafting and re-checking do not wait for it. They return every sentence with `judge` set to `checking`, or to its result if the answer is already stored. `POST /jobs/{id}/judge` with `{"draft": ...}` or `{"letter": ...}` then checks the draft again, asks the model about the remaining sentences, and returns the draft with every sentence `flagged`, `not_flagged` or `not_checked`. The app makes this request in the background, adds the results to the page, keeping your edits, and saves them. A result that arrives after the text changed, or after you selected another job, is dropped; its answers are stored, so they are used when the draft is checked again. A flagged sentence is highlighted as a whole.
 
 - A sentence is flagged when the model gives "yes, this claims something the sources do not back" a probability of at least 0.02. The model runs at temperature 0.
 - A bullet is judged by the resume line it rewrites and the records it cites, or by all sources if it has neither. Summary and letter sentences are judged by the resume and all records supplied to the draft. If that flags one, the judge is asked again with only its closest source (one record or resume line), and the flag stays only if it flags the sentence again: with all sources at once it often flags sentences that repeat one of them. There is no second look for a sentence without a source, or one that leaves out the label of study, volunteering or hobby work, since the judge does not notice that from the source alone. Evidence notes are not shown, since the other checks do not read them either.
@@ -467,7 +530,7 @@ After: 21 words flagged, 14 real, 4 false and 3 unlabelled. 13 of 16 paragraphs 
 - Generated content must be reviewed; the model can still make mistakes.
 - The checks look for specific words and numbers, added outcome clauses and upgraded main-clause verbs. Embellishment in other forms, such as an inflated object ("coordinated the company-wide transition" where the source mentions one team) or a verb in a subordinate clause ("a project where my role was to lead …"), is not flagged.
 - Reasoning models such as qwen3 can take minutes per request. Raise `OLLAMA_TIMEOUT` (seconds, default 600) if requests time out.
-- The experience library is local SQLite data. Back up the database file if you need to preserve it.
+- The experience library, your applications, with their drafts and letters, and the files you sent are local SQLite data. The sent files are stored inside the database file, not as separate files. Back up that file (`DATABASE_PATH`, by default `data/job_assistant.sqlite3`) if you need to preserve them, and keep the backup as private as the files themselves: it holds your contact details and sent letters in readable form.
 
 ## Next milestones
 1. Capture real cases for more jobs (`python -m evals.capture`), label them, and keep tuning with `--recheck`: so far three real jobs are covered, all software engineering and all with one resume. Other kinds of roles and other resumes are untested.

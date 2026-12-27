@@ -105,6 +105,23 @@ def init_db():
             title TEXT NOT NULL,  -- the held title it was approved with
             terms TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS saved_work (
+            job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,  -- analysis, draft or letter
+            output TEXT NOT NULL,
+            choices TEXT,  -- what the user chose for a draft or letter; NULL while it is new
+            version INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (job_id, name)
+        );
+        CREATE TABLE IF NOT EXISTS sent_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            filename TEXT NOT NULL,
+            content BLOB NOT NULL,
+            added_on TEXT NOT NULL  -- YYYY-MM-DD
+        );
+        CREATE INDEX IF NOT EXISTS sent_files_by_job ON sent_files(job_id);
         CREATE TABLE IF NOT EXISTS judge_answers (
             sentence TEXT NOT NULL,
             source_hash TEXT NOT NULL,
@@ -133,4 +150,12 @@ def init_db():
         })
         # Jobs saved before this column have no kind of role until the user picks one.
         add_missing_columns(conn, "jobs", {"kind_of_role": "TEXT"})
+        add_missing_columns(conn, "jobs", {
+            "status": "TEXT NOT NULL DEFAULT 'saved'",
+            "link": "TEXT NOT NULL DEFAULT ''",
+            "location": "TEXT NOT NULL DEFAULT ''",
+            "notes": "TEXT NOT NULL DEFAULT ''",
+            "date_applied": "TEXT",  # dates are YYYY-MM-DD, NULL for none
+            "follow_up_date": "TEXT",
+        })
         # Normalize legacy comma-separated skills into JSON-compatible text on read.

@@ -1,8 +1,11 @@
 import os
-import re
 from concurrent.futures import Future, ThreadPoolExecutor
 import requests
 import streamlit as st
+import applications
+import built_files
+import job_import
+import saved_work
 import side_panel
 from api_client import API, show_error
 
@@ -63,36 +66,33 @@ def wait_for_judge(future: Future, waiting):
             "You can already review and edit; its flags will be added here.")
 
 
-def judge_in_background(name):
-    """Ask for the judge flags of the draft or letter in the session (name) and add them
-    once they arrive. Returns it. It keeps its version, so unsaved edits and choices stay."""
-    output = st.session_state[name]
-    version = st.session_state.get(f"{name}_version", 0)
-    waiting = side_panel.count_judge(all_sentences(output), "checking")
+def judge_in_background(document):
+    """Ask for the judge flags of a draft or letter, and add and save them once they arrive. It
+    keeps its text id, so what the user is typing stays. A change of the text or another job
+    drops the waiting answer, see saved_work.Document.text_changed."""
+    waiting = saved_work.count_judge(all_sentences(document.output), "checking")
     if waiting:
-        judging = st.session_state.get("judging_" + name)
-        if not judging or judging[0] != version:
-            judging = (version, judge_threads().submit(
-                request_judging, st.session_state[f"{name}_job_id"], {name: output}))
-            st.session_state["judging_" + name] = judging
-        if not judging[1].done():
-            wait_for_judge(judging[1], waiting)
-            return output
-        judged = judging[1].result()
+        if not document.judging:
+            document.judging = judge_threads().submit(
+                request_judging, document.job_id, {document.name: document.output})
+        if not document.judging.done():
+            wait_for_judge(document.judging, waiting)
+            return
+        judged = document.judging.result()
         if judged is None:
-            for sentence in all_sentences(output):
+            # Not saved: when the document is opened again, the judge is asked again.
+            for sentence in all_sentences(document.output):
                 if sentence.get("judge") == "checking":
                     sentence["judge"] = "not_checked"
-            side_panel.keep_result(name, output)
+            document.show(document.output)
         else:
-            side_panel.keep_result(name, judged)
-            output = judged
-    unchecked = side_panel.count_judge(all_sentences(output), "not_checked")
+            document.show(judged)
+            document.save()
+    unchecked = saved_work.count_judge(all_sentences(document.output), "not_checked")
     if unchecked:
         st.warning(f"Not fully checked: {unchecked} sentence(s) have no answer from the judge "
                    "model. It is turned off, not installed, or Ollama is not running. See "
                    "“Judge” in the README, then re-check.")
-    return output
 
 
 def split_words(value):
@@ -195,24 +195,20 @@ def reason_box(job):
 
 
 def write_letter(job_id, reason, facts, gaps):
-    """Ask for a letter from these facts with the user's reason for changing role, and keep it
-    in the session."""
+    """Ask for a letter from these facts with the user's reason for changing role, and open
+    it."""
     try:
         with st.spinner("Writing with your local Ollama model..."):
             response = requests.post(
                 f"{API}/jobs/{job_id}/cover-letter", timeout=LLM_TIMEOUT,
-                json={"facts": facts, "reason": reason})
+                json={"facts": facts, "reason": reason, "gaps": gaps})
     except requests.RequestException as exc:
         st.error(str(exc))
         return
     if not response.ok:
         show_error(response)
         return
-    letter = response.json()
-    if gaps:  # found when the facts were suggested
-        letter["gaps"] = gaps
-    side_panel.show_new("letter", letter)
-    st.session_state["letter_job_id"] = job_id
+    saved_work.open_job(job_id)
     st.session_state["letters_written"] = st.session_state.get("letters_written", 0) + 1
 
 
@@ -235,17 +231,15 @@ def choose_letter_facts(job_id, reason):
                 response = requests.post(f"{API}/jobs/{job_id}/cover-letter/facts",
                                          timeout=LLM_TIMEOUT)
             if response.ok:
-                st.session_state["letter_facts"] = {**response.json(), "job_id": job_id}
-                st.session_state["letter_facts_version"] = (
-                    st.session_state.get("letter_facts_version", 0) + 1)
+                st.session_state.setdefault("letter_facts", {})[job_id] = {
+                    **response.json(), "id": next(saved_work.unique_ids)}
             else:
                 show_error(response)
         except requests.RequestException as exc:
             st.error(str(exc))
-    suggestion = st.session_state.get("letter_facts")
-    if not suggestion or suggestion["job_id"] != job_id:
+    suggestion = st.session_state.get("letter_facts", {}).get(job_id)
+    if not suggestion:
         return
-    version = st.session_state["letter_facts_version"]
     least, most = suggestion["min"], suggestion["max"]
     st.caption(f"Tick {least} to {most} facts. Study and unpaid work comes on top. "
                "The letter is written from the ticked facts only.")
@@ -257,7 +251,7 @@ def choose_letter_facts(job_id, reason):
             st.markdown(f"**{title}**")
             for index, fact in enumerate(suggestion["facts"]):
                 if fact["suggested"] == suggested and fact_checkbox(
-                        fact, f"letter_fact_{version}_{index}"):
+                        fact, f"letter_fact_{suggestion['id']}_{index}"):
                     kept.append(fact)
     if suggestion["gaps"]:
         with st.expander("Requirements your sources do not show"):
@@ -267,10 +261,19 @@ def choose_letter_facts(job_id, reason):
     enough = least <= count <= most
     st.caption(f"{count} fact(s) ticked, plus {len(kept) - count} from study or unpaid work."
                + ("" if enough else f" Tick {least} to {most} to write the letter."))
-    if st.button("Write letter from ticked facts", type="primary", disabled=not enough):
+    clicked = st.button("Write letter from ticked facts", type="primary", disabled=not enough)
+    if saved_work.agreed_to_replace("letter", job_id, clicked) and enough:
         write_letter(job_id, reason, [
             {key: fact[key] for key in ("record_id", "text", "employer")} for fact in kept
         ], suggestion["gaps"])
+
+
+def letter_line(letter, choice, label, usual):
+    """The greeting or closing of a letter, saved with it."""
+    key = f"letter_{choice}_{letter.opening_id}"
+    st.session_state[key] = letter.choices.get(choice, usual)
+    return st.text_input(label, key=key, on_change=side_panel.choose_from,
+                         args=(letter, choice, key))
 
 
 def save_kind(job_id, key, current):
@@ -307,7 +310,8 @@ def ready_to_draft(job, place):
         return False
     if job.get("kind_of_role"):
         return True
-    st.info(f"Choose the kind of role for job #{job['id']} ({job['title']}) before drafting.")
+    st.info(f"Choose the kind of role for job #{job['id']} "
+            f"({job_import.as_text(job['title'])}) before drafting.")
     kind_picker(job, place)
     return False
 
@@ -325,10 +329,17 @@ with st.sidebar:
         except requests.RequestException as exc:
             st.error(str(exc))
 
-resume_tab, experience_tab, job_tab, draft_tab, letter_tab = st.tabs(
-    ["1. Master resume", "2. Experience library", "3. Job description", "4. Tailored draft",
-     "5. Cover letter"]
+jobs = applications.load_jobs()
+selected_job = applications.find_selected(jobs)
+
+saved_work_problems = st.container()  # above the tabs, so that all of them show it
+applications_tab, resume_tab, experience_tab, job_tab, draft_tab, letter_tab = st.tabs(
+    ["1. Applications", "2. Master resume", "3. Experience library", "4. Job description",
+     "5. Tailored draft", "6. Cover letter"]
 )
+
+with applications_tab:
+    applications.show_tab(jobs)
 
 with resume_tab:
     st.subheader("Import your master resume")
@@ -738,62 +749,73 @@ with experience_tab:
                 else:
                     show_error(response)
 
+# After the tabs above, which can change the sources that the saved work is checked against.
+work = None
+if jobs is not None:
+    with saved_work_problems:
+        work = saved_work.open_job(st.session_state["job_id"])
+opened = saved_work.documents(st.session_state.get("job_id"))
+
 with job_tab:
     st.subheader("Add a target opportunity")
+    job_import.show(jobs)
     with st.form("job_form"):
-        title = st.text_input("Job title", "Applied AI Engineer")
-        company = st.text_input("Company (optional)")
-        kind = st.selectbox("Kind of role", list(KIND_LABELS), index=None,
+        title = st.text_input("Job title", key="new_job_title")
+        company = st.text_input("Company (optional)", key="new_job_company")
+        location = st.text_input("Location (optional)", key="new_job_location", max_chars=160)
+        link = st.text_input("Link (optional)", key="new_job_link", max_chars=2000,
+                             placeholder="https://")
+        kind = st.selectbox("Kind of role", list(KIND_LABELS), index=None, key="new_job_kind",
                             format_func=KIND_LABELS.get, placeholder="Choose the kind of role",
                             help="You are asked for this before drafting if you leave it empty.")
-        description = st.text_area("Paste the full job description", height=280)
+        description = st.text_area("Paste the full job description", key="new_job_description",
+                                   height=280)
         save = st.form_submit_button("Save job description")
     if save:
         try:
             response = requests.post(
                 f"{API}/jobs",
                 json={"title": title, "company": company, "description": description,
-                      "kind_of_role": kind},
+                      "kind_of_role": kind, "location": location, "link": link},
                 timeout=20
             )
             if response.ok:
                 st.session_state["job_id"] = response.json()["id"]
-                st.success(f"Saved job #{response.json()['id']}")
+                st.session_state["job_just_saved"] = response.json()["id"]
+                job_import.clear_form_on_next_run()
+                st.rerun()  # the job lists above were drawn without it
             else:
-                show_error(response)
+                job_import.show_refusal(response)
         except requests.RequestException as exc:
             st.error(str(exc))
-    jobs, selected_job = [], None
+    if just_saved := st.session_state.pop("job_just_saved", None):
+        st.success(f"Saved job #{just_saved}")
+    if jobs is None:
+        st.info("Start the backend to load saved jobs.")
     try:
-        jobs = api_get("/jobs")
         if jobs:
-            labels = {
-                f"#{j['id']} — {j['title']} ({j['company']})": j["id"] for j in jobs
-            }
-            selected = st.selectbox("Saved jobs", list(labels))
-            st.session_state["job_id"] = labels[selected]
-            selected_job = next(j for j in jobs if j["id"] == labels[selected])
+            applications.job_picker(jobs, "Saved jobs", "description")
             kind_picker(selected_job, "job")
-            if st.button("Delete selected job"):
+            delete = st.button("Delete selected job", disabled=not work)
+            if work and saved_work.agreed_to_delete(selected_job["id"], work, delete):
                 response = requests.delete(
                     f"{API}/jobs/{st.session_state['job_id']}", timeout=20
                 )
                 if response.status_code == 204:
-                    for key in ("job_id", "analysis"):
-                        st.session_state.pop(key, None)
+                    st.session_state.pop("job_id", None)
                     st.success("Job deleted.")
                     st.rerun()
                 else:
                     show_error(response)
-            if st.button("Analyze requirements"):
+            if st.button("Analyze requirements", disabled=not work):
                 response = requests.post(
                     f"{API}/jobs/{st.session_state['job_id']}/analyze", timeout=LLM_TIMEOUT
                 )
                 if response.ok:
-                    st.session_state["analysis"] = response.json()
+                    work["analysis"] = response.json()
                 else:
                     show_error(response)
-            analysis = st.session_state.get("analysis")
+            analysis = work and work["analysis"]
             if analysis:
                 if analysis.get("role_summary"):
                     st.markdown("**Role summary**")
@@ -824,65 +846,63 @@ with job_tab:
                     gaps = baseline.get("potential_gaps", [])
                     if gaps:
                         st.caption("Missing keywords: " + ", ".join(gaps[:20]))
-    except requests.RequestException:
-        st.info("Start the backend to load saved jobs.")
+    except requests.RequestException as exc:
+        st.error(str(exc))
 
 with draft_tab:
     st.subheader("Generate a tailored draft")
-    can_draft = ready_to_draft(selected_job, "draft")
-    if st.button("Generate draft", type="primary", disabled=not can_draft):
+    can_draft = ready_to_draft(selected_job, "draft") and work is not None
+    clicked = st.button("Generate draft", type="primary", disabled=not can_draft)
+    if can_draft and saved_work.agreed_to_replace("draft", selected_job["id"], clicked):
         try:
             with st.spinner("Generating with your local Ollama model..."):
                 response = requests.post(
                     f"{API}/jobs/{st.session_state['job_id']}/tailor", timeout=LLM_TIMEOUT
                 )
             if response.ok:
-                side_panel.show_new("draft", response.json())
-                st.session_state["draft_job_id"] = st.session_state["job_id"]
+                saved_work.open_job(selected_job["id"])
+                opened = saved_work.documents(selected_job["id"])
             else:
                 show_error(response)
         except requests.RequestException as exc:
             st.error(str(exc))
-    draft = st.session_state.get("draft")
-    if draft:
-        draft_job_id = st.session_state.get("draft_job_id")
-        if draft_job_id != st.session_state.get("job_id"):
-            st.info(f"This draft was generated for job #{draft_job_id}. Generate again for the selected job.")
+    if draft := opened.get("draft"):
         st.warning("Review every statement. The model can still make mistakes.")
         with st.container():  # see side_panel.show_sentence
-            draft = judge_in_background("draft")
-        retrieval_caption(draft.get("retrieval") or {})
+            judge_in_background(draft)
+        retrieval_caption(draft.output.get("retrieval") or {})
         try:
             draft_positions = api_get("/positions")
         except requests.RequestException:
             draft_positions = []
         position_labels = {None: "Selected highlights"}
         position_labels.update({p["id"]: f"{p['title']}, {p['company']}" for p in draft_positions})
-        include_summary = side_panel.review("draft", position_labels)
-        summary, accepted_bullets = draft["summary"], side_panel.chosen_bullets(draft)
+        side_panel.review(draft, position_labels)
+        accepted_bullets = side_panel.chosen_bullets(draft)
 
-        gaps = draft.get("gaps", [])
+        gaps = draft.output.get("gaps", [])
         if gaps:
             st.markdown("### Gaps to investigate")
             for gap in gaps:
                 st.warning(gap)
 
-        keywords = draft.get("keywords_to_consider", [])
+        keywords = draft.output.get("keywords_to_consider", [])
         selected_keywords = []
         if keywords:
             st.markdown("### Supported keywords")
+            chosen, key = draft.choices["keywords"], f"keywords_{draft.opening_id}"
+            st.session_state[key] = [k for k in keywords if chosen is None or k in chosen]
             selected_keywords = st.multiselect(
-                "Keywords to list under Skills in the export",
-                keywords, default=keywords,
-                key=f"keywords_{st.session_state['draft_number']}"
+                "Keywords to list under Skills in the export", keywords, key=key,
+                on_change=side_panel.choose_from, args=(draft, "keywords", key)
             )
 
-        st.button("Re-check the draft", on_click=side_panel.recheck, args=("draft",),
+        st.button("Re-check the draft", on_click=draft.recheck,
                   help="Runs the evidence checks again, e.g. after changing your resume or "
                        "records elsewhere. Does not call the drafting model.")
 
         st.markdown("### Export")
-        total = len(draft.get("suggested_bullets", []))
+        total = len(draft.output["suggested_bullets"])
         st.caption(f"{len(accepted_bullets)} of {total} bullet(s) selected.")
         template_labels = {
             "classic": "Classic: contact, summary, experience, skills, education",
@@ -896,40 +916,19 @@ with draft_tab:
             include_contact = st.checkbox("Include contact details", value=True)
         if template != "highlights" and not draft_positions:
             st.caption("Add positions in the Master resume tab to include your work history.")
-        side_panel.headline_notice()
-        side_panel.export_warning("draft", draft, include_summary)
-        if st.button("Build DOCX", disabled=not draft_job_id):
-            payload = {
-                "summary": summary if include_summary else "",
+        side_panel.headline_notice(draft)
+        side_panel.export_warning(draft)
+        built_files.build_and_offer(
+            draft, "export", {
+                "summary": draft.output["summary"] if draft.choices["summary"] else "",
                 "bullets": accepted_bullets,
                 "keywords": selected_keywords,
                 "template": template,
                 "include_contact": include_contact,
-            }
-            try:
-                response = requests.post(
-                    f"{API}/jobs/{draft_job_id}/export", json=payload, timeout=60
-                )
-                if response.ok:
-                    disposition = response.headers.get("content-disposition", "")
-                    match = re.search(r'filename="([^"]+)"', disposition)
-                    st.session_state["export_file"] = (
-                        match.group(1) if match else "tailored-resume.docx",
-                        response.content,
-                    )
-                else:
-                    show_error(response)
-            except requests.RequestException as exc:
-                st.error(str(exc))
-        export_file = st.session_state.get("export_file")
-        if export_file:
-            st.download_button(
-                "Download DOCX", data=export_file[1], file_name=export_file[0],
-                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                type="primary",
-            )
+            }, profile, positions,
+            name="resume", build_label="Build DOCX", download_label="Download DOCX")
 
-        eval_case_form(draft_job_id, f"eval_case_{st.session_state['draft_number']}",
+        eval_case_form(draft.job_id, f"eval_case_{draft.opening_id}",
                        draft=side_panel.draft_with_choices(draft))
 
 with letter_tab:
@@ -940,66 +939,44 @@ with letter_tab:
     )
     can_write = ready_to_draft(selected_job, "letter")
     reason = reason_box(selected_job) if can_write else None
-    if reason is not None:
+    if reason is not None and work is not None:
         choose_letter_facts(selected_job["id"], reason)
-    letter = st.session_state.get("letter")
-    if letter:
-        letter_job_id = st.session_state.get("letter_job_id")
-        if letter_job_id != st.session_state.get("job_id"):
-            st.info(f"This letter was written for job #{letter_job_id}. Generate again for the selected job.")
+        opened = saved_work.documents(selected_job["id"])  # with a letter just written
+    if letter := opened.get("letter"):
         st.warning("Review every statement. The model can still make mistakes.")
         with st.container():  # see side_panel.show_sentence
-            letter = judge_in_background("letter")
-        length = letter["length"]
+            judge_in_background(letter)
+        length = letter.output["length"]
         words = (f"{length['words']} words without the opening, the closing and your reason for "
                  f"changing role; the target is {length['min']}–{length['max']} words.")
         (st.info if length["long"] else st.caption)(words)
-        side_panel.review("letter")
+        side_panel.review(letter)
 
-        if letter.get("gaps"):
+        if letter.output.get("gaps"):
             st.markdown("### Gaps to investigate")
-            for gap in letter["gaps"]:
+            for gap in letter.output["gaps"]:
                 st.warning(gap)
 
-        st.button("Re-check the letter", on_click=side_panel.recheck, args=("letter",),
+        st.button("Re-check the letter", on_click=letter.recheck,
                   help="Runs the evidence checks again, e.g. after changing your resume or "
                        "records elsewhere. Does not call the drafting model.")
 
-        eval_case_form(letter_job_id, f"eval_letter_{st.session_state['letter_number']}",
-                       letter=letter)
+        eval_case_form(letter.job_id, f"eval_letter_{letter.opening_id}", letter=letter.output)
 
         st.markdown("### Export")
         g_col, c_col, i_col = st.columns([2, 2, 1])
         with g_col:
-            greeting = st.text_input("Greeting", "Dear Hiring Manager,")
+            greeting = letter_line(letter, "greeting", "Greeting", "Dear Hiring Manager,")
         with c_col:
-            closing = st.text_input("Closing", "Sincerely,")
+            closing = letter_line(letter, "closing", "Closing", "Sincerely,")
         with i_col:
             letter_contact = st.checkbox("Include contact details", value=True,
                                          key="letter_contact")
-        side_panel.export_warning("letter", letter)
-        if st.button("Build cover letter DOCX", disabled=not letter_job_id):
-            try:
-                response = requests.post(
-                    f"{API}/jobs/{letter_job_id}/cover-letter/export",
-                    json={"paragraphs": [p["text"] for p in letter["paragraphs"]], "greeting": greeting,
-                          "closing": closing, "include_contact": letter_contact},
-                    timeout=60,
-                )
-                if response.ok:
-                    disposition = response.headers.get("content-disposition", "")
-                    match = re.search(r'filename="([^"]+)"', disposition)
-                    st.session_state["letter_file"] = (
-                        match.group(1) if match else "cover-letter.docx", response.content,
-                    )
-                else:
-                    show_error(response)
-            except requests.RequestException as exc:
-                st.error(str(exc))
-        letter_file = st.session_state.get("letter_file")
-        if letter_file:
-            st.download_button(
-                "Download cover letter", data=letter_file[1], file_name=letter_file[0],
-                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                type="primary",
-            )
+        side_panel.export_warning(letter)
+        built_files.build_and_offer(
+            letter, "cover-letter/export", {
+                "paragraphs": [p["text"] for p in letter.output["paragraphs"]],
+                "greeting": greeting, "closing": closing, "include_contact": letter_contact,
+            }, profile,
+            name="letter", build_label="Build cover letter DOCX",
+            download_label="Download cover letter")
