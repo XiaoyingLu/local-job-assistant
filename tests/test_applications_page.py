@@ -101,6 +101,7 @@ def test_deleting_the_selected_job_selects_another(backend):
     page = open_page()
     change(page, "selectbox", HERE, first)
     widget(page, "button", "Delete selected job").click().run()
+    widget(page, "button", "Delete this job").click().run()
     assert not page.exception
     assert_selected(page, second)
 
