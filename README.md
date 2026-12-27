@@ -37,6 +37,7 @@ streamlit run frontend/streamlit_app.py
 - Keep each job's analysis, resume draft and letter, with your edits and choices, also after a refresh or restart
 - Keep the exact resume and letter you sent with each job
 - Maintain a structured experience knowledge base with project, role, dates, skills, evidence notes and verification status
+- Fill in a job from the link of its posting on Greenhouse, Lever or Ashby (see [Importing a posting](#importing-a-posting))
 - Create, edit and delete experience records from Streamlit
 - Analyze job requirements with Ollama
 - Generate resume suggestions using the master resume and experience evidence
@@ -56,7 +57,8 @@ streamlit run frontend/streamlit_app.py
 - `DELETE /experience/{id}` — delete an evidence record
 
 ## Jobs API
-- `POST /jobs` / `GET /jobs` — save and list job descriptions
+- `POST /jobs` / `GET /jobs` — save and list job descriptions; `link` and `location` are optional
+- `POST /jobs/import` — read a posting from its link; saves nothing (see [Importing a posting](#importing-a-posting))
 - `GET /jobs/{id}` — get one job, including its description
 - `PATCH /jobs/{id}` — change the kind of role or the details of the application, for example `{"status": "applied"}` (see [Applications](#applications))
 - `DELETE /jobs/{id}` — delete a job with its saved work and sent files
@@ -69,6 +71,26 @@ streamlit run frontend/streamlit_app.py
 - `GET /jobs/{id}/headline` / `PUT /jobs/{id}/headline` — the headline approved for this job (see [Headline focus and left-out lines](#headline-focus-and-left-out-lines))
 - `POST /jobs/{id}/revise` — change one sentence of a draft or letter (see [Reviewing a draft in the side panel](#reviewing-a-draft-in-the-side-panel))
 - `POST /jobs/{id}/export` — build a DOCX from reviewed content (see below)
+
+### Importing a posting
+In the "Job description" tab, paste the link of one posting on Greenhouse, Lever or Ashby and press "Import posting". The title, company, location, link and description are filled into the form. Review them, choose the kind of role, which is never guessed, and save. For every other site, including a company page that embeds one of these boards, paste the text.
+
+**When the app contacts these sites.** Only when you press that button, and only the site the link belongs to: `boards-api.greenhouse.io`, `api.lever.co`, `api.eu.lever.co` or `api.ashbyhq.com`. These are the app's only requests to the internet, apart from those to Ollama if you run it on another machine. The request names the board and, except for Ashby, the posting. It sends nothing about you: no resume, profile, saved job, cookie or password, and not the tracking codes in the link you pasted. As with any website, the site sees your internet address.
+
+`POST /jobs/import` with `{"link": "..."}` returns the fields of `POST /jobs` other than the kind of role, and:
+
+| Field | Meaning |
+|---|---|
+| `check_company` | The site gives no company name, as Lever and Ashby never do, so it was guessed from the link. The page asks you to check it, since your letter's opening uses it. |
+| `location_shortened` | The location was cut to the 160 characters a job can keep. |
+| `saved_job` | A job you already saved with a link to the same posting, or `null`. You can open that job or save this one anyway. Links written differently (`/apply`, tracking codes, the old Greenhouse address) are recognised, also those you typed yourself. |
+
+A failed import returns the reason in `detail`: 400 for an unsupported link, 404 for a posting that was not found, 502 for a site that could not be reached or understood.
+
+- The pasted address itself is never requested: the board and posting id are checked and put into an address on one of the four hosts (`backend/app/job_sites.py`). Redirects are not followed.
+- A request may take 30 seconds. An answer may be 2 MB after decompression, or 32 MB from Ashby, which only gives its whole board at once.
+- Proxy settings in environment variables are not used.
+- The description becomes plain text with each heading and list item on its own line (`backend/app/posting_text.py`).
 
 ### Applications
 The "Applications" tab lists your jobs, which you can filter by status. Below the list you select a job and keep its status, dates, notes, location and link; each change is saved at once. The selected job is the same in all tabs.

@@ -177,6 +177,19 @@ def test_an_analysis_is_kept_for_the_job_it_was_made_for(world):
     assert SUMMARY in shown(open_page(first).markdown)
 
 
+def test_opening_a_job_that_was_already_imported_shows_its_own_work(world):
+    first, second = world.draft(SQL), world.draft(PRINTERS)
+    page = open_page(second)
+    # As after importing the link of the first job again.
+    page.session_state["import_notice"] = {
+        "check_company": False, "location_shortened": False,
+        "saved_job": {"id": first, "title": "Data Analyst", "company": "Contoso"}}
+    page.run()
+    press(page, f"Open job #{first}")
+    assert document(page) == SQL
+    assert widget(page, "selectbox", "Saved jobs").value == first
+
+
 # --- Restoring a draft or letter --------------------------------------------------------------------
 
 def test_edits_and_choices_are_there_after_switching_and_after_a_restart(world):
