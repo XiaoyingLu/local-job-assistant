@@ -39,6 +39,7 @@ streamlit run frontend/streamlit_app.py
 - Keep each job's analysis, resume draft and letter, with your edits and choices, also after a refresh or restart
 - Keep the exact resume and letter you sent with each job
 - Maintain a structured experience knowledge base with project, role, dates, skills, evidence notes and verification status
+- Watch the job boards of companies on Greenhouse, Lever and Ashby, and list their open postings (see [Finding postings](#finding-postings))
 - Fill in a job from the link of its posting on Greenhouse, Lever or Ashby (see [Importing a posting](#importing-a-posting))
 - Create, edit and delete experience records from Streamlit
 - Analyze job requirements with Ollama
@@ -75,10 +76,51 @@ streamlit run frontend/streamlit_app.py
 - `POST /jobs/{id}/revise` — change one sentence of a draft or letter (see [Reviewing a draft in the side panel](#reviewing-a-draft-in-the-side-panel))
 - `POST /jobs/{id}/export` — build a DOCX from reviewed content (see below)
 
+### Finding postings
+In the "Find jobs" tab, add a company with the link of its job board on Greenhouse, Lever or Ashby, or of any posting on that board. A company's own page cannot be watched, even if it shows such a board. Greenhouse gives the company's name; on the other sites it is guessed from the link, and you can change it.
+
+"Check for new postings" reads the boards of all companies on your watchlist, one after the other, and lists the open postings you have not decided on. Postings first seen in a company's latest successful check are marked new, except on its first check, and come first; then the latest date. No model is involved, and the order says nothing about how well a posting suits you.
+
+If a board cannot be read, the other companies are still checked. The postings of the last good check stay, with its time and the reason. Removing a company deletes its postings and your "Not interested" decisions about them from the app; saved jobs stay.
+
+A posting stays listed until you decide on it or it is taken down:
+
+- **Review and save** reads the full posting and fills in the form in the "Job description" tab, as an [import](#importing-a-posting) does. Nothing is saved until you save it there. If the site does not give the company's name, the one on your watchlist is used.
+- **Not interested** hides the posting for good, also if it closes and reopens. You can undo it under "Not interested" below the list. The same job posted again under a new id is a new posting.
+
+A posting you saved as a job is left out, however the job's link is written. If you delete that job, the posting is listed again while it is open.
+
+Under "Filters" you can hide postings by words in the title and by place, for all companies at once:
+
+| Filter | A posting passes if |
+|---|---|
+| Title includes | its title has at least one of the words or phrases |
+| Title excludes | its title has none of them |
+| Places | at least one of its places has one of the words or phrases, or the site gives no place |
+| Remote also counts | (option for "Places") it is remote, whatever its place |
+
+An empty filter hides nothing. Whole words are compared, ignoring case: "intern" does not find "Internal", and "C" does not find "C++". Accents count: "Zurich" does not find "Zürich". A change takes effect at once and only hides postings. The page shows how many are hidden, and you can look at them.
+
+**When the app contacts these sites.** Only when you add a company, which reads its board once, press "Check for new postings", which reads the boards of all companies, or press "Review and save", which imports that one posting. The addresses are those of [Importing a posting](#importing-a-posting), and a request for a board names only the board. It sends nothing about you: not your watchlist, filters, decisions, resume, profile, saved jobs, cookies or passwords. As with any website, the site sees your internet address.
+
+- `GET /watchlist` / `POST /watchlist` with `{"link": "..."}` — list the companies, or add one. Adding returns 400 for an unsupported link, 404 for a missing board, 409 for one already watched, and 502 for a site that could not be reached or understood
+- `PATCH /watchlist/{id}` with `{"name": "..."}` / `DELETE /watchlist/{id}` — rename or remove a company
+- `POST /watchlist/{id}/check` — read one company's board. If that fails, the answer is still 200, with the reason in `problem`
+- `GET /found-postings` — the open postings of all companies that you have not decided on, in the order of the page. `hidden` tells whether your filters hide the posting
+- `PUT /found-postings/{id}/not-interested` / `DELETE /found-postings/{id}/not-interested` — hide a posting, or undo that
+- `GET /not-interested` — the hidden postings, the latest decision first, with `open` false for closed ones
+- `GET /posting-filters` / `PATCH /posting-filters` with any of `title_includes`, `title_excludes`, `places` (lists of words or phrases) and `remote_counts` — read or change the filters
+
+The safety rules of an import apply (`backend/app/job_sites.py`, `backend/app/boards.py`). In addition:
+
+- Lever is read in pages of 50 postings, since its list includes the descriptions. Each page repeats the last posting of the one before, so that a change of the board in between is noticed; the board is then read again from the start, once. A board of more than 1,960 postings is refused, not cut off. All pages together, also of a second read, may take 90 seconds.
+- Descriptions are not stored. Kept for each posting: its id, title, places, whether it is remote, its date and when the app first saw it, also after it closes, so that a posting that reopens is not marked new.
+- "Remote" means that the site marks the posting as remote or one of its places says so. It says nothing about the country. Hybrid postings do not count, although Ashby marks many of them as remote too.
+
 ### Importing a posting
 In the "Job description" tab, paste the link of one posting on Greenhouse, Lever or Ashby and press "Import posting". The title, company, location, link and description are filled into the form. Review them, choose the kind of role, which is never guessed, and save. For every other site, including a company page that embeds one of these boards, paste the text.
 
-**When the app contacts these sites.** Only when you press that button, and only the site the link belongs to: `boards-api.greenhouse.io`, `api.lever.co`, `api.eu.lever.co` or `api.ashbyhq.com`. These are the app's only requests to the internet, apart from those to Ollama if you run it on another machine. The request names the board and, except for Ashby, the posting. It sends nothing about you: no resume, profile, saved job, cookie or password, and not the tracking codes in the link you pasted. As with any website, the site sees your internet address.
+**When the app contacts these sites.** For an import, only when you press that button or "Review and save" in the "Find jobs" tab, and only the site the link belongs to: `boards-api.greenhouse.io`, `api.lever.co`, `api.eu.lever.co` or `api.ashbyhq.com`. These imports and the boards of your watchlist (see [Finding postings](#finding-postings)) are the app's only requests to the internet, apart from those to Ollama if you run it on another machine. The request names the board and, except for Ashby, the posting. It sends nothing about you: no resume, profile, saved job, cookie or password, and not the tracking codes in the link you pasted. As with any website, the site sees your internet address.
 
 `POST /jobs/import` with `{"link": "..."}` returns the fields of `POST /jobs` other than the kind of role, and:
 
@@ -606,7 +648,7 @@ After: 21 words flagged, 14 real, 4 false and 3 unlabelled. 13 of 16 paragraphs 
 - Generated content must be reviewed; the model can still make mistakes.
 - The checks look for specific words and numbers, added outcome clauses and upgraded main-clause verbs. Embellishment in other forms, such as an inflated object ("coordinated the company-wide transition" where the source mentions one team) or a verb in a subordinate clause ("a project where my role was to lead …"), is not flagged.
 - Reasoning models such as qwen3 can take minutes per request. Raise `OLLAMA_TIMEOUT` (seconds, default 600) if requests time out.
-- The experience library, your applications, with their drafts and letters, and the files you sent are local SQLite data. The sent files are stored inside the database file, not as separate files. Back up that file (`DATABASE_PATH`, by default `data/job_assistant.sqlite3`) if you need to preserve them, and keep the backup as private as the files themselves: it holds your contact details and sent letters in readable form.
+- The watchlist and its filters, the experience library, your applications, with their drafts and letters, and the files you sent are local SQLite data. The sent files are stored inside the database file, not as separate files. Back up that file (`DATABASE_PATH`, by default `data/job_assistant.sqlite3`) if you need to preserve them, and keep the backup as private as the files themselves: it holds your contact details and sent letters in readable form.
 
 ## Next milestones
 1. Capture real cases for more jobs (`python -m evals.capture`), label them, and keep tuning with `--recheck`: so far three real jobs are covered, all software engineering and all with one resume. Other kinds of roles and other resumes are untested.

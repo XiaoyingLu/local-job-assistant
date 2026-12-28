@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
 from backend.app import config
 from backend.app.main import app
+from tests.pages import tab
 
 PAGE = str(Path(__file__).parents[1] / "frontend" / "streamlit_app.py")
 DESCRIPTION = "Design retrieval pipelines in Python and mentor engineers."
@@ -57,7 +58,7 @@ def change(page, kind, label, value):
 
 
 def listed(page):
-    return page.tabs[0].dataframe[0].value
+    return tab(page, "Applications").dataframe[0].value
 
 
 def assert_selected(page, job_id):
@@ -70,7 +71,6 @@ def test_the_newest_job_is_selected_at_first(backend):
     add_job(backend, "Data Analyst")
     newest = add_job(backend, "Search Engineer")
     page = open_page()
-    assert page.tabs[0].label == "1. Applications"
     assert_selected(page, newest)
 
 
@@ -87,7 +87,7 @@ def test_the_two_tabs_share_one_selection_in_both_directions(backend):
 def test_a_job_just_saved_is_selected_and_listed(backend):
     old = add_job(backend, "Analyst")
     page = open_page()
-    widget(page.tabs[3], "text_input", "Job title").set_value("Search Engineer")
+    widget(tab(page, "Job description"), "text_input", "Job title").set_value("Search Engineer")
     widget(page, "text_area", "Paste the full job description").set_value(DESCRIPTION)
     widget(page, "button", "Save job description").click().run()
     assert not page.exception
@@ -116,7 +116,7 @@ def test_the_list_is_filtered_by_status_without_changing_the_selection(backend):
     assert list(listed(page)["Title"]) == ["Engineer", "Analyst"]
     assert_selected(page, saved)
     change(page, "pills", "Show only", ["rejected"])
-    assert not page.tabs[0].dataframe
+    assert not tab(page, "Applications").dataframe
     assert_selected(page, saved)
 
 
@@ -163,7 +163,7 @@ def test_a_refused_link_is_said_to_be_unsaved_and_stays_in_the_field(backend):
     for _ in range(2):
         assert backend.get(f"/jobs/{job_id}").json()["link"] == "https://jobs.example.com/42"
         assert widget(page, "text_input", "Link to the posting").value == "javascript:alert(1)"
-        assert ["http://" in e.value for e in page.tabs[0].error] == [True]
+        assert ["http://" in e.value.replace("\\", "") for e in tab(page, "Applications").error] == [True]
         assert [b.url for b in page.link_button] == ["https://jobs.example.com/42"]
         page.run()
     change(page, "text_input", "Link to the posting", "https://jobs.example.com/43")
@@ -186,9 +186,9 @@ def test_a_job_shows_its_saved_link_again_after_a_refused_one(backend):
 
 def test_the_page_opens_without_jobs_and_without_a_backend(backend, monkeypatch):
     page = open_page()
-    assert not page.tabs[0].dataframe
+    assert not tab(page, "Applications").dataframe
 
     def refuse(*args, **kwargs):
         raise requests.ConnectionError("refused")
     monkeypatch.setattr(requests.Session, "request", refuse)
-    assert "Start the backend to load saved jobs." in [i.value for i in open_page().tabs[0].info]
+    assert "Start the backend to load saved jobs." in [i.value for i in tab(open_page(), "Applications").info]

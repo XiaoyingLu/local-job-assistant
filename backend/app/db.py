@@ -143,6 +143,38 @@ def init_db():
             vector TEXT NOT NULL,
             PRIMARY KEY (item_id, model)
         );
+        CREATE TABLE IF NOT EXISTS watched_companies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            site TEXT NOT NULL,
+            board_key TEXT NOT NULL,  -- the same for every way to write the board's link
+            board TEXT NOT NULL,  -- as the user's link wrote it
+            eu INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            first_read TEXT,  -- the first and the latest complete check, in UTC
+            last_read TEXT,
+            problem TEXT NOT NULL DEFAULT '',  -- why the latest check failed, if it did
+            UNIQUE (site, board_key)
+        );
+        CREATE TABLE IF NOT EXISTS board_postings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER NOT NULL REFERENCES watched_companies(id) ON DELETE CASCADE,
+            posting_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            places TEXT NOT NULL,  -- a JSON list
+            remote INTEGER NOT NULL,
+            date TEXT,  -- the site's, in UTC; NULL if it gives none
+            first_seen TEXT NOT NULL,  -- the last_read of the check that found it
+            open INTEGER NOT NULL,  -- whether the last complete check still had it
+            UNIQUE (company_id, posting_id)
+        );
+        CREATE TABLE IF NOT EXISTS not_interested (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,  -- in the order of the decisions
+            posting INTEGER NOT NULL UNIQUE REFERENCES board_postings(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS posting_filters (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            filters TEXT NOT NULL  -- as JSON; no row while the user has set none
+        );
         """)
         # Upgrade databases created by earlier versions without losing existing data.
         add_missing_columns(conn, "experience_items", {

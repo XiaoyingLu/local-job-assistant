@@ -6,6 +6,7 @@ import requests
 from tests.job_sites import (
     GREENHOUSE_API, GREENHOUSE_LINK, LEVER_API, LEVER_LINK, FakeSites, greenhouse, lever,
 )
+from tests.pages import tab
 from tests.test_applications_page import (  # noqa: F401 (backend is a fixture)
     DESCRIPTION, add_job, assert_selected, backend, open_page, widget,
 )
@@ -35,12 +36,12 @@ def click(page, label):
 
 
 def filled_in(page):
-    values = {name: widget(page.tabs[3], "text_input", label).value for name, label in FORM.items()}
+    values = {name: widget(tab(page, "Job description"), "text_input", label).value for name, label in FORM.items()}
     return {**values, "description": widget(page, "text_area", PASTED).value}
 
 
 def shown(page, kind):
-    return " ".join(message.value for message in getattr(page.tabs[3], kind))
+    return " ".join(message.value for message in getattr(tab(page, "Job description"), kind))
 
 
 def test_an_imported_posting_fills_the_form_and_is_stored_only_when_saved(backend, sites):  # noqa: F811
@@ -51,11 +52,11 @@ def test_an_imported_posting_fills_the_form_and_is_stored_only_when_saved(backen
         "title": "Data Analyst", "company": "Example Harbour Ltd",
         "location": "Rotterdam, Netherlands", "link": GREENHOUSE_LINK,
         "description": "About the role\nYou will build reports & dashboards.\n- SQL\n- Python"}
-    assert widget(page.tabs[3], "selectbox", "Kind of role").value is None
-    assert not page.tabs[3].warning
+    assert widget(tab(page, "Job description"), "selectbox", "Kind of role").value is None
+    assert not tab(page, "Job description").warning
     assert backend.get("/jobs").json() == []
 
-    widget(page.tabs[3], "text_input", FORM["title"]).set_value("Senior Data Analyst")
+    widget(tab(page, "Job description"), "text_input", FORM["title"]).set_value("Senior Data Analyst")
     click(page, "Save job description")
     [job] = backend.get("/jobs").json()
     assert (job["title"], job["company"], job["location"], job["link"], job["kind_of_role"]) == (
@@ -71,7 +72,7 @@ def test_the_page_asks_to_check_a_company_name_taken_from_the_link(sites):
     assert "Check the company name" in shown(page, "warning")
     assert filled_in(page)["company"] == "Example Harbour"
     paste(page, GREENHOUSE_LINK)
-    assert not page.tabs[3].warning
+    assert not tab(page, "Job description").warning
 
 
 def test_a_saved_posting_can_be_opened_instead(backend, sites):  # noqa: F811
@@ -83,7 +84,7 @@ def test_a_saved_posting_can_be_opened_instead(backend, sites):  # noqa: F811
     assert f"already saved this posting as job #{saved}" in shown(page, "warning")
     click(page, f"Open job #{saved}")
     assert_selected(page, saved)
-    assert not page.tabs[3].warning
+    assert not tab(page, "Job description").warning
     assert filled_in(page)["description"] == ""
     assert len(backend.get("/jobs").json()) == 2
 
@@ -95,7 +96,7 @@ def test_a_saved_posting_can_be_saved_anyway(backend, sites):  # noqa: F811
     click(page, "Save job description")
     assert [job["link"] for job in backend.get("/jobs").json()] == [GREENHOUSE_LINK] * 2
     assert_selected(page, first + 1)
-    assert not page.tabs[3].warning
+    assert not tab(page, "Job description").warning
 
 
 @pytest.mark.parametrize("link, answer, message", [

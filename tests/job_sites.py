@@ -74,3 +74,61 @@ class FakeSites:
             headers = {"Content-Encoding": "gzip", **headers}
         raw = HTTPResponse(body=body, status=status, headers=headers, preload_content=False)
         return requests.adapters.HTTPAdapter().build_response(request, raw)
+
+
+# --- Whole boards -----------------------------------------------------------------------------
+
+GREENHOUSE_BOARD = "https://job-boards.greenhouse.io/exampleharbour"
+LEVER_BOARD = "https://jobs.lever.co/example-harbour"
+ASHBY_BOARD = "https://jobs.ashbyhq.com/Example%20Harbour"
+GREENHOUSE_LIST = "https://boards-api.greenhouse.io/v1/boards/exampleharbour/jobs"
+
+
+def lever_page(skip):
+    return f"https://api.lever.co/v0/postings/example-harbour?limit=50&skip={skip}"
+
+
+def add_lever_board(sites, items, after_page=lambda: None):
+    """Serve these postings in pages, as Lever does: from the list as it is at each request.
+    after_page is called once a page is cut, and may change the list."""
+    def page(skip):
+        cut = items[skip:skip + 50]
+        after_page()
+        return cut
+    for skip in range(len(items) + 1):
+        sites.add(lever_page(skip), lambda skip=skip: page(skip))
+
+
+def uuid(number):
+    return f"00000000-0000-4000-8000-{number:012}"
+
+
+def greenhouse_item(number=1234567, title="Data Analyst", **changes):
+    """One posting of a Greenhouse board's list, which has no descriptions."""
+    return {"absolute_url": f"https://careers.example.com/jobs?gh_jid={number}", "id": number,
+            "internal_job_id": 1, "title": title, "company_name": "Example Harbour Ltd",
+            "location": {"name": "Rotterdam, Netherlands"}, "metadata": None, "language": "en",
+            "updated_at": "2026-03-09T12:00:00-05:00",
+            "first_published": "2026-03-02T07:00:00-05:00", **changes}
+
+
+def greenhouse_board(*items):
+    return {"jobs": list(items), "meta": {"total": len(items)}}
+
+
+def lever_item(number=1, title="Data Analyst", **changes):
+    return lever(id=uuid(number), text=title, createdAt=1772452800000,  # 2026-03-02, 12:00 UTC
+                 country="NL", workplaceType="hybrid",
+                 hostedUrl="https://careers.example.com/lever", **changes)
+
+
+def ashby_item(number=1, title="Data Analyst", **changes):
+    return {"id": uuid(number), "title": title, "location": "Rotterdam",
+            "secondaryLocations": [{"location": "Oslo", "address": {}}], "isListed": True,
+            "publishedAt": "2026-03-02T12:00:00.123+00:00", "isRemote": True,
+            "workplaceType": "Hybrid", "jobUrl": "https://careers.example.com/ashby",
+            "descriptionHtml": "<p>Secret of the description</p>", **changes}
+
+
+def ashby_board(*items):
+    return {"apiVersion": "1", "jobs": list(items)}

@@ -19,7 +19,8 @@ TIMEOUT = 45  # a little longer than the backend gives the site
 
 def as_text(value):
     """Text from outside, so that Markdown shows it as it is: no images, links or formatting."""
-    return re.sub(r"([^\w\s]|_)", r"\\\1", " ".join(value.split()))
+    # Only ASCII signs: a backslash before any other, such as "•", would be shown.
+    return re.sub(r"([!-/:-@\[-`{-~])", r"\\\1", " ".join(value.split()))
 
 
 def clear_form():
@@ -63,29 +64,38 @@ def show_refusal(response):
     st.error(f"Not saved. {name}{reason(response)}")
 
 
-def fill_in(link):
+def fill_in(link, known_company=""):
+    """Read a posting into the form; call before the form is drawn. Returns whether it worked.
+    The company name the user knows is used if the site gives none."""
     try:
         with st.spinner("Reading the posting..."):
             response = requests.post(f"{API}/jobs/import", json={"link": link}, timeout=TIMEOUT)
     except requests.RequestException as exc:
         st.error(str(exc))
-        return
+        return False
     if not response.ok:
         st.error(reason(response))
-        return
+        return False
     posting = response.json()
+    known_company = known_company if posting["check_company"] else ""
+    if known_company:
+        posting["company"] = known_company
     for name in FILLED_IN:
         st.session_state[f"new_job_{name}"] = posting[name]
     st.session_state["new_job_kind"] = None  # one chosen for an earlier posting
     st.session_state["import_notice"] = {
-        name: posting[name] for name in ("check_company", "location_shortened", "saved_job")}
+        "known_company": bool(known_company),
+        **{name: posting[name] for name in ("check_company", "location_shortened", "saved_job")}}
+    return True
 
 
 def show_notice(notice, jobs):
     st.info("The posting is filled in below but not saved yet. Review it, then save.")
     if notice["check_company"]:
-        st.warning("Check the company name: the site does not give it, so it was guessed from the "
-                   "link. Your letter's opening uses it.")
+        source = ("the one on your watchlist is used" if notice["known_company"]
+                  else "it was guessed from the link")
+        st.warning(f"Check the company name: the site does not give it, so {source}. Your "
+                   "letter's opening uses it.")
     if notice["location_shortened"]:
         st.warning("The location was too long and has been shortened.")
     saved = notice["saved_job"]
