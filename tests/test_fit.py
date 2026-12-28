@@ -76,6 +76,14 @@ def test_a_line_that_does_not_exist_or_is_a_heading_is_dropped():
     assert [r.words for r in fit.read_requirements(posting, Model([99, -1, 1, 2, 3]))] == ["Curiosity"]
 
 
+def test_one_extra_in_a_list_does_not_make_the_whole_list_extra():
+    posting = "Qualifications\n- Knows SQL\n- Fluent in Dutch\n- Tableau is a plus"
+    [sql, extra] = [2, 4]
+    assert [r.nice_to_have for r in fit.read_requirements(posting, Model([sql], [extra]))] == [
+        False, False, True]
+    assert [r.nice_to_have for r in fit.read_requirements(posting, Model([], [extra]))] == [True] * 3
+
+
 def test_a_list_under_a_heading_for_requirements_is_taken_whole():
     posting = "Qualifications\n- Python\n- Go\n\nBonus points:\n- Rust\n\nBenefits\n- Lunch"
     assert fit.read_requirements(posting, Model()) == [

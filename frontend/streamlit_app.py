@@ -4,6 +4,7 @@ import requests
 import streamlit as st
 import applications
 import built_files
+import checklist
 import job_import
 import saved_work
 import side_panel
@@ -808,9 +809,9 @@ with job_tab:
                 else:
                     show_error(response)
             if st.button("Analyze requirements", disabled=not work):
-                response = requests.post(
-                    f"{API}/jobs/{st.session_state['job_id']}/analyze", timeout=LLM_TIMEOUT
-                )
+                with st.spinner("Reading the posting with your local Ollama models..."):
+                    response = requests.post(
+                        f"{API}/jobs/{st.session_state['job_id']}/analyze", timeout=LLM_TIMEOUT)
                 if response.ok:
                     work["analysis"] = response.json()
                 else:
@@ -819,24 +820,8 @@ with job_tab:
             if analysis:
                 if analysis.get("role_summary"):
                     st.markdown("**Role summary**")
-                    st.write(analysis["role_summary"])
-
-                requirements = analysis.get("requirements", [])
-                if requirements:
-                    st.markdown("**Requirements**")
-                    importance_color = {
-                        "must-have": ":red[must-have]",
-                        "important": ":orange[important]",
-                        "nice-to-have": ":green[nice-to-have]",
-                    }
-                    for req in requirements:
-                        level = req.get("importance", "").lower()
-                        badge = importance_color.get(level, level)
-                        keywords = ", ".join(req.get("keywords", []))
-                        st.markdown(
-                            f"- {badge} &nbsp; **{req.get('requirement', '')}**"
-                            + (f" `{keywords}`" if keywords else "")
-                        )
+                    st.markdown(side_panel.plain(analysis["role_summary"]))
+                checklist.show(st.session_state["job_id"], analysis.get("checklist"))
 
     except requests.RequestException as exc:
         st.error(str(exc))

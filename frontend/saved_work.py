@@ -239,6 +239,9 @@ def agreed_to_delete(job_id, work, clicked):
         return False  # without asking the backend about sent files on every page run
     lost = ["link", "status", "dates", "notes",
             *(label for name, label in WORK_LABELS.items() if work[name])]
+    requirements = ((work["analysis"] or {}).get("checklist") or {}).get("requirements", [])
+    if any(item["mark"] for item in requirements):
+        lost.append("your marks")
     if files := sent_files.counted(job_id):
         lost.append(files)
     return agreed(key, clicked, f"This deletes job #{job_id} with its {', '.join(lost[:-1])} and "

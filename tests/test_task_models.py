@@ -39,7 +39,7 @@ def test_each_step_uses_its_own_model(models):
     models.setattr(settings, "ollama_analyze_model", "strong")
     models.setattr(settings, "ollama_tailor_model", "fast")
     models.setattr(settings, "ollama_extract_model", "small")
-    calls = record(models, services, {"requirements": [], "keywords": []})
+    calls = record(models, services, {"role_summary": "Writes Python."})
     services.analyze_job("Python developer")
     calls_tailor = record(models, services, DRAFT)
     services.tailor_resume("Python developer", "Wrote Python.", [])

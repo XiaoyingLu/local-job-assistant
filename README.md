@@ -119,16 +119,24 @@ Each job keeps one analysis, one resume draft and one letter. Selecting a job sh
 - Not saved: facts suggested for a letter that is not written yet, export options and built files. A built file is offered only while nothing on the page that goes into it has changed.
 
 ### Checklist
-`analyze` also returns a `checklist` (`GLOSSARY.md`), saved with the analysis. The page does not show it yet. The app does not say whether you meet a requirement, because a test showed that it cannot judge that well enough (see [Scoring checklists](#scoring-checklists)).
+"Analyze requirements" in the job description tab summarizes the role and makes a checklist (`GLOSSARY.md`). It lists each requirement in the posting's own words, with up to three lines of yours that may help, and you answer Yes, Partly or No. Nice-to-haves come last. The page counts your marks, without a percentage or advice.
+
+The app does not say whether you meet a requirement, because a test showed that it cannot judge that well enough (see [Scoring checklists](#scoring-checklists)). Its limits:
+- Some suggested lines will not fit: about one suggestion in three in our tests.
+- "No line suggested" does not mean that you lack something.
+- A requirement may be missing, or be listed with the wrong kind (required or nice to have), so read the posting too.
+
+When your resume or verified records have changed since, the page says so. Analyze again to look for lines in the new ones. An analysis saved by an earlier version opens with its role summary only, and the page says to analyze again.
+
+`analyze` returns `role_summary` and `checklist`, which are saved together:
 
 - `requirements`: each has `words` as in the posting, `nice_to_have`, `lines` and your `mark`.
 - `lines` are up to three lines of your resume or verified records that may help, with a `label` for study, volunteering and hobby work. Some will not fit. None are suggested for a number of years, a permit, a place or working hours.
 - `sources_changed` is true when your resume or verified records have changed since. Lines that are no longer in your sources are left out.
-- A requirement may be missing, so read the posting too.
 
 `PUT /jobs/{id}/marks` takes `{"words": "Knows Tableau", "mark": "partly"}` with `yes`, `partly`, `no`, or `null` to take it back. Analyzing the job again keeps the marks of requirements with the same words. No draft, letter, check or judge request reads the marks.
 
-The tailor model makes the checklist, with one request for the posting and one for each requirement, so analyzing takes 13 to 40 seconds longer than before. An analysis saved by an earlier version has no `checklist`.
+The tailor model makes the checklist, with one request for the posting and one for each requirement, which took 13 to 40 seconds per job in our tests. The analysis model only writes the role summary. For one job, analyzing took 85 and 148 seconds in all, instead of about 210 when that model also listed requirements. An analysis saved by an earlier version has no `checklist`.
 
 ### Sent files
 Building a DOCX keeps nothing. After you build one, "Mark resume as sent" or "Mark letter as sent" keeps that exact file with the job it was built for. If you edited the file elsewhere, add the one you sent in the "Applications" tab. There you can also download the kept files and delete one added by mistake.

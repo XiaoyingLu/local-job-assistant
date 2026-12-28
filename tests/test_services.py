@@ -16,3 +16,12 @@ def test_tailor_prompt_states_scope_number_and_gap_rules(monkeypatch):
     for phrase in ("Reviewing code is not mentoring", "Use only numbers that appear",
                    "goes in gaps"):
         assert phrase in prompts[0]
+
+
+def test_an_analysis_without_a_role_summary_is_refused(monkeypatch):
+    import pytest
+    from backend.app import services
+    for answer in ('{"requirements": []}', '[]', 'no JSON'):
+        monkeypatch.setattr(services, "generate", lambda *a, **k: answer)
+        with pytest.raises(RuntimeError, match="Invalid job analysis"):
+            services.analyze_job("Python developer")
