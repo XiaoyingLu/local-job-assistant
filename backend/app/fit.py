@@ -214,7 +214,8 @@ def read_requirements(description: str, model: Model = MODEL) -> list[Requiremen
     chosen = {n: lines[n].text for n in picked_lines(lines, [*required, *nice])}
     if not chosen:
         return []
-    nice_lists = {lines[n].list_number for n in nice} - {None}
+    # What the model did not pick itself goes with its list, if that holds only extras.
+    nice_lists = {lines[n].list_number for n in nice} - {lines[n].list_number for n in required} - {None}
     found: dict[str, Requirement] = {}
     for number, text in chosen.items():
         line = lines[number]
