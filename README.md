@@ -79,16 +79,25 @@ streamlit run frontend/streamlit_app.py
 ### Finding postings
 In the "Find jobs" tab, add a company with the link of its job board on Greenhouse, Lever or Ashby, or of any posting on that board. A company's own page cannot be watched, even if it shows such a board. Greenhouse gives the company's name; on the other sites it is guessed from the link, and you can change it.
 
-"Check for new postings" reads the boards of all companies on your watchlist, one after the other, and lists their open postings. Postings first seen in a company's latest successful check are marked new, except on its first check, and come first; then the latest date. No model is involved, and the order says nothing about how well a posting suits you.
+"Check for new postings" reads the boards of all companies on your watchlist, one after the other, and lists the open postings you have not decided on. Postings first seen in a company's latest successful check are marked new, except on its first check, and come first; then the latest date. No model is involved, and the order says nothing about how well a posting suits you.
 
-If a board cannot be read, the other companies are still checked. The postings of the last good check stay, with its time and the reason. Removing a company deletes its postings from the app; saved jobs stay.
+If a board cannot be read, the other companies are still checked. The postings of the last good check stay, with its time and the reason. Removing a company deletes its postings and your "Not interested" decisions about them from the app; saved jobs stay.
 
-**When the app contacts these sites.** Only when you add a company, which reads its board once, or press the button, which reads the boards of all companies. The addresses are those of [Importing a posting](#importing-a-posting), and the request names only the board. It sends nothing about you: not your watchlist, resume, profile, saved jobs, cookies or passwords. As with any website, the site sees your internet address.
+A posting stays listed until you decide on it or it is taken down:
+
+- **Review and save** reads the full posting and fills in the form in the "Job description" tab, as an [import](#importing-a-posting) does. Nothing is saved until you save it there. If the site does not give the company's name, the one on your watchlist is used.
+- **Not interested** hides the posting for good, also if it closes and reopens. You can undo it under "Not interested" below the list. The same job posted again under a new id is a new posting.
+
+A posting you saved as a job is left out, however the job's link is written. If you delete that job, the posting is listed again while it is open.
+
+**When the app contacts these sites.** Only when you add a company, which reads its board once, press "Check for new postings", which reads the boards of all companies, or press "Review and save", which imports that one posting. The addresses are those of [Importing a posting](#importing-a-posting), and a request for a board names only the board. It sends nothing about you: not your watchlist, decisions, resume, profile, saved jobs, cookies or passwords. As with any website, the site sees your internet address.
 
 - `GET /watchlist` / `POST /watchlist` with `{"link": "..."}` — list the companies, or add one. Adding returns 400 for an unsupported link, 404 for a missing board, 409 for one already watched, and 502 for a site that could not be reached or understood
 - `PATCH /watchlist/{id}` with `{"name": "..."}` / `DELETE /watchlist/{id}` — rename or remove a company
 - `POST /watchlist/{id}/check` — read one company's board. If that fails, the answer is still 200, with the reason in `problem`
-- `GET /found-postings` — the open postings of all companies, in the order of the page
+- `GET /found-postings` — the open postings of all companies that you have not decided on, in the order of the page
+- `PUT /found-postings/{id}/not-interested` / `DELETE /found-postings/{id}/not-interested` — hide a posting, or undo that
+- `GET /not-interested` — the hidden postings, the latest decision first, with `open` false for closed ones
 
 The safety rules of an import apply (`backend/app/job_sites.py`, `backend/app/boards.py`). In addition:
 
@@ -99,7 +108,7 @@ The safety rules of an import apply (`backend/app/job_sites.py`, `backend/app/bo
 ### Importing a posting
 In the "Job description" tab, paste the link of one posting on Greenhouse, Lever or Ashby and press "Import posting". The title, company, location, link and description are filled into the form. Review them, choose the kind of role, which is never guessed, and save. For every other site, including a company page that embeds one of these boards, paste the text.
 
-**When the app contacts these sites.** For an import, only when you press that button, and only the site the link belongs to: `boards-api.greenhouse.io`, `api.lever.co`, `api.eu.lever.co` or `api.ashbyhq.com`. These imports and the boards of your watchlist (see [Finding postings](#finding-postings)) are the app's only requests to the internet, apart from those to Ollama if you run it on another machine. The request names the board and, except for Ashby, the posting. It sends nothing about you: no resume, profile, saved job, cookie or password, and not the tracking codes in the link you pasted. As with any website, the site sees your internet address.
+**When the app contacts these sites.** For an import, only when you press that button or "Review and save" in the "Find jobs" tab, and only the site the link belongs to: `boards-api.greenhouse.io`, `api.lever.co`, `api.eu.lever.co` or `api.ashbyhq.com`. These imports and the boards of your watchlist (see [Finding postings](#finding-postings)) are the app's only requests to the internet, apart from those to Ollama if you run it on another machine. The request names the board and, except for Ashby, the posting. It sends nothing about you: no resume, profile, saved job, cookie or password, and not the tracking codes in the link you pasted. As with any website, the site sees your internet address.
 
 `POST /jobs/import` with `{"link": "..."}` returns the fields of `POST /jobs` other than the kind of role, and:
 

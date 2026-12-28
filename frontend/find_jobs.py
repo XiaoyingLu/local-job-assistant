@@ -7,20 +7,23 @@ from datetime import datetime
 import requests
 import streamlit as st
 from api_client import API, reason
-from job_import import as_text
+from job_import import as_text, fill_in
 
 TIMEOUT = 135  # a little longer than the backend gives a board
-PART = 25  # how many postings are added to the list at a time
+PART = 25  # how many postings are added to a list at a time
 # In the session state: messages for the next page run, as (kind, text); how many postings are
-# shown; and the company the user is asked about before it is removed.
+# shown, and how many of those marked "Not interested"; and the company the user is asked about
+# before it is removed.
 NOTICES, SHOWN, REMOVING = "find_jobs_notices", "find_jobs_shown", "find_jobs_removing"
+REFUSED_SHOWN = "find_jobs_refused_shown"
 LINK = "watch_link"
 
 
 def show_tab():
     st.subheader("Find jobs")
     st.caption("Add the companies you like. The app reads their job boards when you add a company "
-               "or press the button, never by itself. It sends nothing about you.")
+               "or press the button, and one posting when you review it, never by itself. It sends "
+               "nothing about you.")
     show_add_form()
     try:
         companies = load("/watchlist")
@@ -32,7 +35,7 @@ def show_tab():
             with messages:
                 check_all(companies)
             companies = load("/watchlist")
-        postings = load("/found-postings")
+        postings, refused = load("/found-postings"), load("/not-interested")
     except requests.RequestException:
         st.info("Start the backend to load your watchlist.")
         return
@@ -44,7 +47,9 @@ def show_tab():
         st.info("No companies yet. Paste the link of a job board above.")
         return
     show_companies(companies)
-    show_postings(postings)
+    with st.container():  # one place for the list, so that what is below stays open too
+        show_postings(postings)
+    show_refused(refused)
 
 
 def load(path):
@@ -68,6 +73,10 @@ def notice(kind, text):
 
 def count(number, word):
     return f"{number} {word if number == 1 else word + 's'}"
+
+
+def to_decide(number):
+    return f"{count(number, 'open posting')} to decide on"
 
 
 def local_time(moment):
@@ -96,7 +105,7 @@ def show_add_form():
         return
     company = answer.json()
     notice("success", f"Added {as_text(company['name'])}: "
-                      f"{count(company['open_postings'], 'open posting')}.")
+                      f"{to_decide(company['open_postings'])}.")
     if company["name_guessed"]:
         notice("warning", "Check the name: the site does not give it, so it was guessed from the "
                           "link. You can change it under “Watched companies”.")
@@ -144,7 +153,7 @@ def show_company(company):
     with st.container(border=True):
         st.caption(" · ".join([
             f"[{as_text(company['name'])}]({company['link']})", company["site"],
-            count(company["open_postings"], "open posting"),
+            to_decide(company["open_postings"]),
             f"last read {local_time(company['last_read']):%Y-%m-%d %H:%M}",
             *(["the latest check failed"] if company["problem"] else [])]))
         # The saved name is part of the key, so a name saved elsewhere replaces the one shown.
@@ -152,24 +161,24 @@ def show_company(company):
         name = st.text_input("Company name", company["name"], key=key, max_chars=160)
         left, right = st.columns(2)
         if left.button("Save name", key=f"save_name_{company_id}"):
-            change(company_id, "Not saved", "PATCH", json={"name": name})
+            change(f"/watchlist/{company_id}", "Not saved", "PATCH", json={"name": name})
         if right.button("Remove company", key=f"remove_{company_id}"):
             st.session_state[REMOVING] = company_id
         if st.session_state.get(REMOVING) == company_id:
-            st.warning(f"Stop watching {as_text(company['name'])}? Its postings leave the list. "
-                       "Saved jobs stay.")
+            st.warning(f"Stop watching {as_text(company['name'])}? Its postings and your “Not "
+                       "interested” decisions are deleted. Saved jobs stay.")
             left, right = st.columns(2)
             if left.button("Remove this company", type="primary", key=f"remove_now_{company_id}"):
                 st.session_state.pop(REMOVING)
-                change(company_id, "Not removed", "DELETE")
+                change(f"/watchlist/{company_id}", "Not removed", "DELETE")
             if right.button("Keep company", key=f"keep_{company_id}"):
                 st.session_state.pop(REMOVING)
                 st.rerun()
 
 
-def change(company_id, failed, method, **options):
-    """Change a company and draw the page again, since what is above and below shows it too."""
-    _, problem = ask(method, f"/watchlist/{company_id}", **options)
+def change(path, failed, method, **options):
+    """Change something in the backend and draw the page again, since what is above and below shows it too."""
+    _, problem = ask(method, path, **options)
     if problem:
         st.error(f"{failed}: {as_text(problem)}")
     else:
@@ -179,34 +188,70 @@ def change(company_id, failed, method, **options):
 # --- Found postings ---------------------------------------------------------------------------
 
 def show_postings(postings):
-    st.markdown(f"#### {count(len(postings), 'open posting')}")
+    st.markdown(f"#### {to_decide(len(postings))}")
     if not postings:
         return
     st.caption("New ones first, then by date. The order says nothing about how well a posting "
                "suits you.")
-    shown = st.session_state.get(SHOWN, PART)
+    show_in_parts(postings, SHOWN, show_posting)
+
+
+def show_in_parts(postings, key, show):
+    """The first postings, and a button for more. The key is where their number is kept."""
+    shown = st.session_state.get(key, PART)
     for posting in postings[:shown]:
-        show_posting(posting)
+        show(posting)
     left = len(postings) - shown
     if left > 0:
-        st.button(f"Show {min(left, PART)} more", key="show_more_postings",
-                  on_click=show_more, args=(shown,))
+        st.button(f"Show {min(left, PART)} more", key=f"{key}_more",
+                  on_click=show_more, args=(key, shown))
 
 
-def show_more(shown):
-    st.session_state[SHOWN] = shown + PART
+def show_more(key, shown):
+    st.session_state[key] = shown + PART
 
 
 def show_posting(posting):
     with st.container(border=True):
-        text, buttons = st.columns([4, 1], vertical_alignment="center")
+        text, buttons = st.columns([3, 1], vertical_alignment="center")
         with text:
             st.markdown(f"**{as_text(posting['title'])}**"
                         + (" :blue-badge[New]" if posting["new"] else ""))
-            st.caption(" · ".join([
-                as_text(posting["company"]),
-                as_text("; ".join(posting["places"])) or "place not given",
-                *(["Remote"] if posting["remote"] else []),
-                *([f"{local_time(posting['date']):%Y-%m-%d}"] if posting["date"] else [])]))
+            st.caption(details(posting))
         with buttons:
-            st.link_button("Open posting", posting["link"], icon=":material/open_in_new:")
+            st.link_button("Open posting", posting["link"], icon=":material/open_in_new:",
+                           width="stretch")
+            review = st.button("Review and save", key=f"review_{posting['id']}", width="stretch")
+            refuse = st.button("Not interested", key=f"refuse_{posting['id']}", width="stretch")
+        # Messages come here, next to the button: the top of a long list may be out of sight.
+        if review and fill_in(posting["link"], posting["company"]):
+            st.success("Filled in the form in the “5. Job description” tab. Review and save it "
+                       "there. Nothing is saved yet.")
+        if refuse:
+            change(f"/found-postings/{posting['id']}/not-interested", "Not hidden", "PUT")
+
+
+def details(posting):
+    return " · ".join([
+        as_text(posting["company"]),
+        as_text("; ".join(posting["places"])) or "place not given",
+        *(["Remote"] if posting["remote"] else []),
+        *([f"{local_time(posting['date']):%Y-%m-%d}"] if posting["date"] else [])])
+
+
+def show_refused(postings):
+    if not postings:
+        return
+    with st.expander("Not interested"):  # a number in the label would close it at each change
+        st.caption(f"{count(len(postings), 'posting')} you marked, the latest first. They stay "
+                   "hidden until you undo it.")
+        show_in_parts(postings, REFUSED_SHOWN, show_refused_posting)
+
+
+def show_refused_posting(posting):
+    text, button = st.columns([4, 1], vertical_alignment="center")
+    with text:
+        st.markdown(as_text(posting["title"]))
+        st.caption(details(posting) + ("" if posting["open"] else " · closed"))
+    if button.button("Undo", key=f"undo_{posting['id']}", width="stretch"):
+        change(f"/found-postings/{posting['id']}/not-interested", "Not undone", "DELETE")

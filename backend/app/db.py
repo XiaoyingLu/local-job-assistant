@@ -167,6 +167,10 @@ def init_db():
             open INTEGER NOT NULL,  -- whether the last complete check still had it
             UNIQUE (company_id, posting_id)
         );
+        CREATE TABLE IF NOT EXISTS not_interested (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,  -- in the order of the decisions
+            posting INTEGER NOT NULL UNIQUE REFERENCES board_postings(id) ON DELETE CASCADE
+        );
         """)
         # Upgrade databases created by earlier versions without losing existing data.
         add_missing_columns(conn, "experience_items", {

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
 from backend.app.boards import find_board, name_of, read_board
 from backend.app.db import connect
-from backend.app.job_sites import Board, PostingLink, SiteProblem
+from backend.app.job_sites import Board, PostingLink, SiteProblem, parse_link
 from backend.app.schemas import COMPANY_MAX, CompanyLink, CompanyName
 
 router = APIRouter()
@@ -14,9 +14,20 @@ router = APIRouter()
 # Whether posting p was first seen in the latest complete check of its company c, and that was
 # not the first check.
 NEW = "(p.first_seen = c.last_read AND c.last_read <> c.first_read)"
+# Whether posting p of company c is open and the user has not decided on it. Needs know_saved.
+TO_DECIDE = """(p.open AND p.id NOT IN (SELECT posting FROM not_interested)
+    AND NOT is_saved(c.site, c.board_key, p.posting_id))"""
 COMPANIES = f"""
     SELECT c.*, count(p.id) AS open_postings, coalesce(sum({NEW}), 0) AS new_postings
-    FROM watched_companies c LEFT JOIN board_postings p ON p.company_id = c.id AND p.open"""
+    FROM watched_companies c LEFT JOIN board_postings p ON p.company_id = c.id AND {TO_DECIDE}"""
+
+
+def know_saved(conn) -> None:
+    """Let queries on this connection ask is_saved(site, board_key, posting_id): whether a job
+    has the link of that posting, however it is written."""
+    links = {parse_link(row["link"]) for row in conn.execute("SELECT link FROM jobs WHERE link <> ''")}
+    saved = {(link.board.site, link.board.key, link.posting_id) for link in links if link}
+    conn.create_function("is_saved", 3, lambda *posting: posting in saved)
 
 
 @router.post("/watchlist", status_code=201)
@@ -97,6 +108,7 @@ def keep_postings(conn, company_id: int, postings) -> None:
 @router.get("/watchlist")
 def list_companies():
     with connect() as conn:
+        know_saved(conn)
         rows = conn.execute(f"{COMPANIES} GROUP BY c.id ORDER BY c.name COLLATE NOCASE, c.id").fetchall()
     return [serialize_company(row) for row in rows]
 
@@ -106,6 +118,7 @@ def fetch_company(conn, company_id: int) -> dict:
 
 
 def fetch_row(conn, company_id: int):
+    know_saved(conn)
     row = conn.execute(f"{COMPANIES} WHERE c.id=? GROUP BY c.id", (company_id,)).fetchone()
     if not row:
         raise not_watched()
@@ -129,7 +142,7 @@ def serialize_company(row) -> dict:
 
 @router.delete("/watchlist/{company_id}", status_code=204)
 def remove_company(company_id: int):
-    """Stop watching a company and forget its postings. Saved jobs stay."""
+    """Stop watching a company and forget its postings and what was decided on them. Saved jobs stay."""
     with connect() as conn:
         if not conn.execute("DELETE FROM watched_companies WHERE id=?", (company_id,)).rowcount:
             raise not_watched()
@@ -137,14 +150,48 @@ def remove_company(company_id: int):
 
 @router.get("/found-postings")
 def list_found_postings():
-    """The open postings of all watched companies: new ones first, then by date."""
+    """The open postings of all watched companies that the user has not decided on: new ones
+    first, then by date."""
     with connect() as conn:
+        know_saved(conn)
         rows = conn.execute(f"""
             SELECT p.*, c.name AS company, c.site, c.board_key, c.board, c.eu,
                 {NEW} AS new
             FROM board_postings p JOIN watched_companies c ON c.id = p.company_id
-            WHERE p.open ORDER BY new DESC, p.date DESC, p.id""").fetchall()
+            WHERE {TO_DECIDE} ORDER BY new DESC, p.date DESC, p.id""").fetchall()
     return [serialize_posting(row) for row in rows]
+
+
+@router.get("/not-interested")
+def list_not_interested():
+    """The postings marked "Not interested", also closed ones, the latest decision first."""
+    with connect() as conn:
+        rows = conn.execute(f"""
+            SELECT p.*, c.name AS company, c.site, c.board_key, c.board, c.eu, {NEW} AS new
+            FROM not_interested n JOIN board_postings p ON p.id = n.posting
+                JOIN watched_companies c ON c.id = p.company_id
+            ORDER BY n.id DESC""").fetchall()
+    return [{**serialize_posting(row), "open": bool(row["open"])} for row in rows]
+
+
+@router.put("/found-postings/{posting}/not-interested", status_code=204)
+def mark_not_interested(posting: int):
+    """Hide a posting for good, also if it closes and reopens."""
+    with connect() as conn:
+        require_posting(conn, posting)
+        conn.execute("INSERT OR IGNORE INTO not_interested(posting) VALUES (?)", (posting,))
+
+
+@router.delete("/found-postings/{posting}/not-interested", status_code=204)
+def undo_not_interested(posting: int):
+    with connect() as conn:
+        require_posting(conn, posting)
+        conn.execute("DELETE FROM not_interested WHERE posting=?", (posting,))
+
+
+def require_posting(conn, posting: int) -> None:
+    if not conn.execute("SELECT 1 FROM board_postings WHERE id=?", (posting,)).fetchone():
+        raise HTTPException(status_code=404, detail="The company of this posting is no longer watched")
 
 
 def serialize_posting(row) -> dict:

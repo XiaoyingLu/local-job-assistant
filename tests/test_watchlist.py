@@ -345,3 +345,104 @@ def test_an_existing_database_gets_a_watchlist_without_losing_jobs(client, datab
         assert upgraded.get(f"/jobs/{job_id}").json()["title"] == JOB["title"]
         added(upgraded)
         assert len(found(upgraded)) == 1
+
+
+# --- Deciding ---------------------------------------------------------------------------------
+
+def refuse(client, posting_id):
+    return client.put(f"/found-postings/{posting_id}/not-interested").status_code
+
+
+def undo(client, posting_id):
+    return client.delete(f"/found-postings/{posting_id}/not-interested").status_code
+
+
+def refused(client):
+    return client.get("/not-interested").json()
+
+
+def counts(client):
+    return [(c["open_postings"], c["new_postings"]) for c in client.get("/watchlist").json()]
+
+
+def test_a_posting_marked_not_interested_stays_hidden_also_if_it_reopens(client, sites):
+    company_id = added(client)
+    [posting] = found(client)
+    assert refuse(client, posting["id"]) == refuse(client, posting["id"]) == 204
+    assert found(client) == []
+    assert counts(client) == [(0, 0)]
+
+    sites.add(GREENHOUSE_LIST, greenhouse_board())
+    check(client, company_id)
+    assert [(p["title"], p["open"]) for p in refused(client)] == [("Data Analyst", False)]
+    sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(), greenhouse_item(2, "Cook")))
+    company = check(client, company_id)
+    assert (company["open_postings"], company["new_postings"]) == (1, 1)
+    with TestClient(app) as restarted:
+        assert titles(restarted) == ["new Cook"]
+
+
+def test_a_decision_can_be_undone(client, sites):
+    sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(), greenhouse_item(2, "Cook")))
+    added(client)
+    before = found(client)
+    for posting in before:
+        refuse(client, posting["id"])
+    # The latest decision comes first.
+    assert [p["id"] for p in refused(client)] == [p["id"] for p in reversed(before)]
+    assert [(p["link"], p["company"]) for p in refused(client)] == [
+        (p["link"], p["company"]) for p in reversed(before)]
+    assert undo(client, before[0]["id"]) == undo(client, before[0]["id"]) == 204
+    assert found(client) == before[:1]
+    assert [p["id"] for p in refused(client)] == [before[1]["id"]]
+    assert counts(client) == [(1, 0)]
+
+
+def test_a_posting_that_is_not_known_cannot_be_decided_on(client):
+    assert refuse(client, 9) == undo(client, 9) == 404
+
+
+def test_removing_a_company_forgets_what_was_decided(client, sites):
+    company_id = added(client)
+    refuse(client, found(client)[0]["id"])
+    client.delete(f"/watchlist/{company_id}")
+    assert refused(client) == []
+    added(client)
+    assert titles(client) == ["Data Analyst"]
+
+
+@pytest.mark.parametrize("board, saved", [
+    (GREENHOUSE_BOARD, GREENHOUSE_LINK + "?gh_src=me"),
+    (GREENHOUSE_BOARD, "https://boards.eu.greenhouse.io/ExampleHarbour/jobs/1234567"),
+    (GREENHOUSE_BOARD, "https://boards.greenhouse.io/embed/job_app?for=exampleharbour&token=1234567"),
+    (LEVER_BOARD, f"{LEVER_BOARD}/{uuid(1)}/apply"),
+    (ASHBY_BOARD, f"{ASHBY_BOARD.lower()}/{uuid(1)}/application")])
+def test_a_saved_posting_is_left_out_until_its_job_is_deleted(client, sites, board, saved):
+    company_id = added(client, board)
+    client.post("/jobs", json=JOB)  # one without a link
+    job_id = client.post("/jobs", json={**JOB, "link": saved}).json()["id"]
+    assert found(client) == []
+    assert counts(client) == [(0, 0)]
+    assert check(client, company_id)["open_postings"] == 0
+    client.delete(f"/jobs/{job_id}")
+    assert titles(client) == ["Data Analyst"]
+    assert counts(client) == [(1, 0)]
+
+
+def test_a_job_saved_from_another_posting_leaves_the_list_alone(client, sites):
+    added(client)
+    for link in (GREENHOUSE_LINK + "8", GREENHOUSE_LINK.replace("harbour", "bay"),
+                 "https://www.example.com/jobs/1234567"):
+        client.post("/jobs", json={**JOB, "link": link})
+    assert titles(client) == ["Data Analyst"]
+
+
+def test_a_watchlist_without_decisions_is_upgraded_in_place(client, database, sites):
+    added(client)
+    before = found(client)
+    with sqlite3.connect(database) as conn:
+        conn.execute("DROP TABLE not_interested")
+    with TestClient(app) as upgraded:
+        assert found(upgraded) == before
+        assert refuse(upgraded, before[0]["id"]) == 204
+        assert found(upgraded) == []
