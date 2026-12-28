@@ -389,7 +389,7 @@ def test_an_existing_database_gets_a_watchlist_without_losing_jobs(client, datab
 
 # --- Deciding ---------------------------------------------------------------------------------
 
-def refuse(client, posting_id):
+def mark(client, posting_id):
     return client.put(f"/found-postings/{posting_id}/not-interested").status_code
 
 
@@ -397,7 +397,7 @@ def undo(client, posting_id):
     return client.delete(f"/found-postings/{posting_id}/not-interested").status_code
 
 
-def refused(client):
+def not_interested(client):
     return client.get("/not-interested").json()
 
 
@@ -408,13 +408,13 @@ def counts(client):
 def test_a_posting_marked_not_interested_stays_hidden_also_if_it_reopens(client, sites):
     company_id = added(client)
     [posting] = found(client)
-    assert refuse(client, posting["id"]) == refuse(client, posting["id"]) == 204
+    assert mark(client, posting["id"]) == mark(client, posting["id"]) == 204
     assert found(client) == []
     assert counts(client) == [(0, 0)]
 
     sites.add(GREENHOUSE_LIST, greenhouse_board())
     check(client, company_id)
-    assert [(p["title"], p["open"]) for p in refused(client)] == [("Data Analyst", False)]
+    assert [(p["title"], p["open"]) for p in not_interested(client)] == [("Data Analyst", False)]
     sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(), greenhouse_item(2, "Cook")))
     company = check(client, company_id)
     assert (company["open_postings"], company["new_postings"]) == (1, 1)
@@ -427,26 +427,26 @@ def test_a_decision_can_be_undone(client, sites):
     added(client)
     before = found(client)
     for posting in before:
-        refuse(client, posting["id"])
+        mark(client, posting["id"])
     # The latest decision comes first.
-    assert [p["id"] for p in refused(client)] == [p["id"] for p in reversed(before)]
-    assert [(p["link"], p["company"]) for p in refused(client)] == [
+    assert [p["id"] for p in not_interested(client)] == [p["id"] for p in reversed(before)]
+    assert [(p["link"], p["company"]) for p in not_interested(client)] == [
         (p["link"], p["company"]) for p in reversed(before)]
     assert undo(client, before[0]["id"]) == undo(client, before[0]["id"]) == 204
     assert found(client) == before[:1]
-    assert [p["id"] for p in refused(client)] == [before[1]["id"]]
+    assert [p["id"] for p in not_interested(client)] == [before[1]["id"]]
     assert counts(client) == [(1, 0)]
 
 
 def test_a_posting_that_is_not_known_cannot_be_decided_on(client):
-    assert refuse(client, 9) == undo(client, 9) == 404
+    assert mark(client, 9) == undo(client, 9) == 404
 
 
 def test_removing_a_company_forgets_what_was_decided(client, sites):
     company_id = added(client)
-    refuse(client, found(client)[0]["id"])
+    mark(client, found(client)[0]["id"])
     client.delete(f"/watchlist/{company_id}")
-    assert refused(client) == []
+    assert not_interested(client) == []
     added(client)
     assert titles(client) == ["Data Analyst"]
 
@@ -484,5 +484,5 @@ def test_a_watchlist_without_decisions_is_upgraded_in_place(client, database, si
         conn.execute("DROP TABLE not_interested")
     with TestClient(app) as upgraded:
         assert found(upgraded) == before
-        assert refuse(upgraded, before[0]["id"]) == 204
+        assert mark(upgraded, before[0]["id"]) == 204
         assert found(upgraded) == []

@@ -21,6 +21,9 @@ TO_DECIDE = """(p.open AND p.id NOT IN (SELECT posting FROM not_interested)
 COMPANIES = f"""
     SELECT c.*, count(p.id) AS open_postings, coalesce(sum({NEW}), 0) AS new_postings
     FROM watched_companies c LEFT JOIN board_postings p ON p.company_id = c.id AND {TO_DECIDE}"""
+POSTINGS = f"""
+    SELECT p.*, c.name AS company, c.site, c.board_key, c.board, c.eu, {NEW} AS new
+    FROM board_postings p JOIN watched_companies c ON c.id = p.company_id"""
 
 
 def know_saved(conn) -> None:
@@ -115,12 +118,15 @@ def list_companies():
 
 
 def fetch_company(conn, company_id: int) -> dict:
-    return serialize_company(fetch_row(conn, company_id))
+    fetch_row(conn, company_id)
+    know_saved(conn)
+    return serialize_company(conn.execute(
+        f"{COMPANIES} WHERE c.id=? GROUP BY c.id", (company_id,)).fetchone())
 
 
 def fetch_row(conn, company_id: int):
-    know_saved(conn)
-    row = conn.execute(f"{COMPANIES} WHERE c.id=? GROUP BY c.id", (company_id,)).fetchone()
+    """The company as it is stored, without counting its postings."""
+    row = conn.execute("SELECT * FROM watched_companies WHERE id=?", (company_id,)).fetchone()
     if not row:
         raise not_watched()
     return row
@@ -156,11 +162,8 @@ def list_found_postings():
     with connect() as conn:
         know_saved(conn)
         hides = make_filter(conn)
-        rows = conn.execute(f"""
-            SELECT p.*, c.name AS company, c.site, c.board_key, c.board, c.eu,
-                {NEW} AS new
-            FROM board_postings p JOIN watched_companies c ON c.id = p.company_id
-            WHERE {TO_DECIDE} ORDER BY new DESC, p.date DESC, p.id""").fetchall()
+        rows = conn.execute(f"""{POSTINGS} WHERE {TO_DECIDE}
+            ORDER BY new DESC, p.date DESC, p.id""").fetchall()
     postings = [serialize_posting(row) for row in rows]
     return [{**posting, "hidden": hides(posting)} for posting in postings]
 
@@ -169,10 +172,7 @@ def list_found_postings():
 def list_not_interested():
     """The postings marked "Not interested", also closed ones, the latest decision first."""
     with connect() as conn:
-        rows = conn.execute(f"""
-            SELECT p.*, c.name AS company, c.site, c.board_key, c.board, c.eu, {NEW} AS new
-            FROM not_interested n JOIN board_postings p ON p.id = n.posting
-                JOIN watched_companies c ON c.id = p.company_id
+        rows = conn.execute(f"""{POSTINGS} JOIN not_interested n ON n.posting = p.id
             ORDER BY n.id DESC""").fetchall()
     return [{**serialize_posting(row), "open": bool(row["open"])} for row in rows]
 
