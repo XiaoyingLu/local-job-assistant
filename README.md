@@ -527,6 +527,7 @@ The labels of the 12 test pairs were frozen before any result for them existed. 
 shasum -a 256 -c evals/fit_test_labels.sha256   # from the repo root
 ```
 
+**Result: not passed.** The one run on the 12 test pairs, with gemma4 ([#107](https://github.com/XiaoyingLu/local-job-assistant/issues/107)):
 **Why the app gives no verdict.** An earlier version gave each requirement one of these four results. It did not pass the one run on the 12 test pairs, with gemma4 ([#107](https://github.com/XiaoyingLu/local-job-assistant/issues/107)):
 
 | Pass mark | Test pairs | Tuning pairs | Limit |
@@ -535,7 +536,7 @@ shasum -a 256 -c evals/fit_test_labels.sha256   # from the repo root
 | Missed | 6 of 18 (33%) | 1 of 12 (8%) | 2 in 10 |
 | Left out | 12 of 133 (9%) | 0 of 142 | 1 in 10 |
 
-Reading the requirements passed, narrowly; judging them did not. Most wrong "shown" results had lines for only a part of the requirement or a lower level. Of the 23 requirements that no line backs, 17 got "related", so the results cannot be used to find gaps. These pairs are now known, and no later result on them counts as unseen.
+Reading the requirements passed, narrowly; judging them did not. Most wrong "shown" results had lines for only a part of the requirement or a lower level. Of the 23 requirements that no line backs, 17 got "related", so the results cannot be used to find gaps. These pairs are now known, and no later result on them counts as unseen. The page will therefore not show these results. It gets a checklist without verdicts instead ([#104](https://github.com/XiaoyingLu/local-job-assistant/issues/104)).
 
 The checklist on the same two sets, both known by now, so this says nothing about new postings:
 
