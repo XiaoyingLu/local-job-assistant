@@ -92,7 +92,7 @@ def test_one_button_checks_all_companies_also_when_one_fails(backend, sites, mon
     monkeypatch.setattr(st, "progress", lambda value, text=None: steps.append(text) or progress(value, text))
     click(page, CHECK)
     assert len(sites.requests) == 3
-    assert "Checked 3 companies: 1 new posting." in shown(page, "success")
+    assert "Checked 3 companies: 1 new posting. 1 could not be checked." in shown(page, "success")
     assert "Lever could not be read" in shown(page, "warning")
     assert titles(page) == ["**Deckhand** :blue-badge[New]", "**Data Analyst**", "**Cook**", "**Pilot**"]
     assert steps and all("of 3" in step for step in steps)

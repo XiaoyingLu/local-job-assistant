@@ -24,15 +24,22 @@ def show_tab():
     show_add_form()
     try:
         companies = load("/watchlist")
-        if st.button("Check for new postings", type="primary", disabled=not companies):
-            check_all(companies)
+        pressed = st.button("Check for new postings", type="primary", disabled=not companies)
+        # One place for all messages, so that the list of companies below keeps its position.
+        # Streamlit would close it otherwise, and hide the question before one is removed.
+        messages = st.container()
+        if pressed:
+            with messages:
+                check_all(companies)
             companies = load("/watchlist")
         postings = load("/found-postings")
     except requests.RequestException:
         st.info("Start the backend to load your watchlist.")
         return
-    for kind, text in st.session_state.pop(NOTICES, []):
-        getattr(st, kind)(text)
+    with messages:
+        for kind, text in st.session_state.pop(NOTICES, []):
+            getattr(st, kind)(text)
+        show_failures(companies)
     if not companies:
         st.info("No companies yet. Paste the link of a job board above.")
         return
@@ -79,12 +86,13 @@ def show_add_form():
                              help="The link of a company's board on Greenhouse, Lever or Ashby, or "
                                   "of any posting on it.")
         pressed = st.form_submit_button("Add company")
+    messages = st.container()  # see show_tab
     if not pressed:
         return
-    with st.spinner("Reading the board..."):
+    with messages, st.spinner("Reading the board..."):
         answer, problem = ask("POST", "/watchlist", json={"link": link}, timeout=TIMEOUT)
     if problem:
-        st.error(f"Not added. {as_text(problem)}")
+        messages.error(f"Not added. {as_text(problem)}")
         return
     company = answer.json()
     notice("success", f"Added {as_text(company['name'])}: "
@@ -99,27 +107,33 @@ def show_add_form():
 def check_all(companies):
     """Check one company after the other. A failure is kept with its company."""
     bar = st.progress(0.0, f"Checking 1 of {len(companies)}...")
-    new = 0
+    new = failed = 0
     for number, company in enumerate(companies):
         bar.progress(number / len(companies),
                      f"Checking {number + 1} of {len(companies)}: {as_text(company['name'])}")
         answer, problem = ask("POST", f"/watchlist/{company['id']}/check", timeout=TIMEOUT)
         if problem:
             notice("error", f"{as_text(company['name'])}: {as_text(problem)}")
-        elif not answer.json()["problem"]:
+        if problem or answer.json()["problem"]:
+            failed += 1
+        else:
             new += answer.json()["new_postings"]
     bar.empty()
     st.session_state[SHOWN] = PART
     companies_text = "1 company" if len(companies) == 1 else f"{len(companies)} companies"
-    notice("success", f"Checked {companies_text}: {count(new, 'new posting')}.")
+    notice("success", f"Checked {companies_text}: {count(new, 'new posting')}."
+           + (f" {failed} could not be checked." if failed else ""))
 
 
-def show_companies(companies):
+def show_failures(companies):
     for company in companies:
-        if company["problem"]:  # also seen while the list below is closed
+        if company["problem"]:
             st.warning(f"The latest check of {as_text(company['name'])} failed: "
                        f"{as_text(company['problem'])} Its postings are those of "
                        f"{local_time(company['last_read']):%Y-%m-%d %H:%M}.")
+
+
+def show_companies(companies):
     with st.expander(f"Watched companies ({len(companies)})"):
         for company in companies:
             show_company(company)
