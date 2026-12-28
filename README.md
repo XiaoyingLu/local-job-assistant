@@ -129,7 +129,6 @@ The app does not say whether you meet a requirement, because a test showed that 
 When your resume or verified records have changed since, the page says so. Analyze again to look for lines in the new ones. An analysis saved by an earlier version opens with its role summary only, and the page says to analyze again.
 
 `analyze` returns `role_summary` and `checklist`, which are saved together:
-`analyze` also returns a `checklist` (`GLOSSARY.md`), saved with the analysis. The page does not show it yet. The app does not say whether you meet a requirement, because a test showed that it cannot judge that well enough (see [Scoring checklists](#scoring-checklists)).
 
 - `requirements`: each has `words` as in the posting, `nice_to_have`, `lines` and your `mark`.
 - `lines` are up to three lines of your resume or verified records that may help, with a `label` for study, volunteering and hobby work. Some will not fit. None are suggested for a number of years, a permit, a place or working hours.
@@ -138,7 +137,6 @@ When your resume or verified records have changed since, the page says so. Analy
 `PUT /jobs/{id}/marks` takes `{"words": "Knows Tableau", "mark": "partly"}` with `yes`, `partly`, `no`, or `null` to take it back. Analyzing the job again keeps the marks of requirements with the same words. No draft, letter, check or judge request reads the marks.
 
 The tailor model makes the checklist, with one request for the posting and one for each requirement, which took 13 to 40 seconds per job in our tests. The analysis model only writes the role summary. For one job, analyzing took 85 and 148 seconds in all, instead of about 210 when that model also listed requirements. An analysis saved by an earlier version has no `checklist`.
-- A requirement may be missing, so read the posting too.
 
 ### Sent files
 Building a DOCX keeps nothing. After you build one, "Mark resume as sent" or "Mark letter as sent" keeps that exact file with the job it was built for. If you edited the file elsewhere, add the one you sent in the "Applications" tab. There you can also download the kept files and delete one added by mistake.
@@ -537,7 +535,6 @@ The labels of the 12 test pairs were frozen before any result for them existed. 
 shasum -a 256 -c evals/fit_test_labels.sha256   # from the repo root
 ```
 
-**Result: not passed.** The one run on the 12 test pairs, with gemma4 ([#107](https://github.com/XiaoyingLu/local-job-assistant/issues/107)):
 **Why the app gives no verdict.** An earlier version gave each requirement one of these four results. It did not pass the one run on the 12 test pairs, with gemma4 ([#107](https://github.com/XiaoyingLu/local-job-assistant/issues/107)):
 
 | Pass mark | Test pairs | Tuning pairs | Limit |
@@ -546,7 +543,7 @@ shasum -a 256 -c evals/fit_test_labels.sha256   # from the repo root
 | Missed | 6 of 18 (33%) | 1 of 12 (8%) | 2 in 10 |
 | Left out | 12 of 133 (9%) | 0 of 142 | 1 in 10 |
 
-Reading the requirements passed, narrowly; judging them did not. Most wrong "shown" results had lines for only a part of the requirement or a lower level. Of the 23 requirements that no line backs, 17 got "related", so the results cannot be used to find gaps. These pairs are now known, and no later result on them counts as unseen. The page will therefore not show these results. It gets a checklist without verdicts instead ([#104](https://github.com/XiaoyingLu/local-job-assistant/issues/104)).
+Reading the requirements passed, narrowly; judging them did not. Most wrong "shown" results had lines for only a part of the requirement or a lower level. Of the 23 requirements that no line backs, 17 got "related", so the results cannot be used to find gaps. These pairs are now known, and no later result on them counts as unseen.
 
 The checklist on the same two sets, both known by now, so this says nothing about new postings:
 
