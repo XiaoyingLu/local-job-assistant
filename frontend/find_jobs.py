@@ -3,6 +3,7 @@
 The backend reads one board per request, so that the page can show progress and what was read is
 kept if the check is interrupted.
 """
+import hashlib
 from datetime import datetime
 import requests
 import streamlit as st
@@ -15,6 +16,8 @@ PART = 25  # how many postings are added to the list at a time
 # shown; and the company the user is asked about before it is removed.
 NOTICES, SHOWN, REMOVING = "find_jobs_notices", "find_jobs_shown", "find_jobs_removing"
 LINK = "watch_link"
+# Whether the postings that the filters hide are shown, and why a filter was not saved.
+HIDDEN, FILTER_PROBLEMS = "find_jobs_hidden", "find_jobs_filter_problems"
 
 
 def show_tab():
@@ -33,6 +36,7 @@ def show_tab():
                 check_all(companies)
             companies = load("/watchlist")
         postings = load("/found-postings")
+        filters = load("/posting-filters")
     except requests.RequestException:
         st.info("Start the backend to load your watchlist.")
         return
@@ -44,6 +48,7 @@ def show_tab():
         st.info("No companies yet. Paste the link of a job board above.")
         return
     show_companies(companies)
+    show_filters(filters)
     show_postings(postings)
 
 
@@ -120,6 +125,7 @@ def check_all(companies):
             new += answer.json()["new_postings"]
     bar.empty()
     st.session_state[SHOWN] = PART
+    st.session_state[HIDDEN] = False
     companies_text = "1 company" if len(companies) == 1 else f"{len(companies)} companies"
     notice("success", f"Checked {companies_text}: {count(new, 'new posting')}."
            + (f" {failed} could not be checked." if failed else ""))
@@ -176,10 +182,75 @@ def change(company_id, failed, method, **options):
         st.rerun()
 
 
+# --- Filters ----------------------------------------------------------------------------------
+
+def show_filters(filters):
+    with st.expander("Filters"):
+        st.caption("Write one word or phrase per line. Only whole words count, in upper or lower "
+                   "case: “intern” does not find “Internal”, and “engineer” does not find "
+                   "“Engineering”. An empty filter hides nothing. The filters stay in the app and "
+                   "are not sent to any site.")
+        for column, name, label, help_text in zip(
+                st.columns(3), ("title_includes", "title_excludes", "places"),
+                ("Title includes", "Title excludes", "Places"),
+                ("Shows only postings with at least one of these in the title.",
+                 "Hides postings with any of these in the title.",
+                 "Shows only postings with at least one of these in one of their places. Postings "
+                 "without a place are always shown.")):
+            with column:
+                filter_field(filters, name, st.text_area, label, value="\n".join(filters[name]),
+                             max_chars=2000, height=120, help=help_text)
+        filter_field(filters, "remote_counts", st.checkbox, "Remote also counts",
+                     value=filters["remote_counts"],
+                     help="Remote postings pass the filter on places too, whatever their country.")
+
+
+def filter_field(filters, name, widget, label, **options):
+    """One filter, saved as soon as it is changed."""
+    # As in the Applications tab: a value saved elsewhere replaces the one shown, and one that
+    # could not be saved stays in the field.
+    saved = hashlib.sha256(str(filters[name]).encode()).hexdigest()[:12]
+    key = f"filter_{name}_{saved}"
+    widget(label, key=key, on_change=save_filter, args=(name, key), **options)
+    if problem := st.session_state.get(FILTER_PROBLEMS, {}).get(key):
+        st.error(f"Not saved: {as_text(problem)}")
+
+
+def save_filter(name, key):
+    value = st.session_state[key]
+    _, problem = ask("PATCH", "/posting-filters",
+                     json={name: value.split("\n") if isinstance(value, str) else value})
+    problems = st.session_state.setdefault(FILTER_PROBLEMS, {})
+    problems.pop(key, None)
+    if problem:
+        problems[key] = problem
+    show_first_part()
+
+
+def show_first_part():
+    st.session_state[SHOWN] = PART
+
+
 # --- Found postings ---------------------------------------------------------------------------
 
 def show_postings(postings):
-    st.markdown(f"#### {count(len(postings), 'open posting')}")
+    """The postings that pass the filters or, if the user asks, those that do not."""
+    hidden = [posting for posting in postings if posting["hidden"]]
+    postings = [posting for posting in postings if not posting["hidden"]]
+    heading = st.empty()
+    if hidden:
+        new = sum(posting["new"] for posting in hidden)
+        st.caption(f"{count(len(hidden), 'more posting')} {'is' if len(hidden) == 1 else 'are'} "
+                   "hidden by your filters" + (f", {new} of them new." if new else "."))
+        if st.toggle("Show the hidden postings instead", key=HIDDEN, on_change=show_first_part):
+            heading.markdown(f"#### {count(len(hidden), 'hidden posting')}")
+            show_list(hidden)
+            return
+    heading.markdown(f"#### {count(len(postings), 'open posting')}")
+    show_list(postings)
+
+
+def show_list(postings):
     if not postings:
         return
     st.caption("New ones first, then by date. The order says nothing about how well a posting "

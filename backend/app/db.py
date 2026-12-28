@@ -167,6 +167,10 @@ def init_db():
             open INTEGER NOT NULL,  -- whether the last complete check still had it
             UNIQUE (company_id, posting_id)
         );
+        CREATE TABLE IF NOT EXISTS posting_filters (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            filters TEXT NOT NULL  -- as JSON; no row while the user has set none
+        );
         """)
         # Upgrade databases created by earlier versions without losing existing data.
         add_missing_columns(conn, "experience_items", {

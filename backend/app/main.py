@@ -9,7 +9,7 @@ from backend.app.schemas import (
     ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, LetterSave, MarkInput, PositionInput, WordConfirmationInput
 )
 from datetime import date
-from backend.app import fit, revisions, saved_work, sent_files, sentence_checks, short_letters, watchlist
+from backend.app import fit, posting_filters, revisions, saved_work, sent_files, sentence_checks, short_letters, watchlist
 from backend.app.change_reason import with_reason, without_reason
 from backend.app.config import settings
 from backend.app.confirmations import (
@@ -34,6 +34,7 @@ from backend.app.ollama_client import generate
 app = FastAPI(title="Local AI Job Assistant", version="0.2.0")
 app.include_router(sent_files.router)
 app.include_router(watchlist.router)
+app.include_router(posting_filters.router)
 
 @app.on_event("startup")
 def startup():

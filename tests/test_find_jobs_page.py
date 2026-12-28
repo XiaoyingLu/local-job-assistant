@@ -192,6 +192,98 @@ def test_a_posting_without_a_place_says_so(backend, sites):  # noqa: F811
     assert "Example Harbour Ltd · place not given" in shown(open_page(), "caption")
 
 
+INCLUDES, EXCLUDES, PLACES = "Title includes", "Title excludes", "Places"
+REMOTE, HIDDEN = "Remote also counts", "Show the hidden postings instead"
+
+
+def set_filter(page, kind, label, value):
+    widget(tab(page), kind, label).set_value(value).run()
+    assert not page.exception
+
+
+def test_filters_hide_postings_at_once_and_stay_after_a_restart(backend, sites):  # noqa: F811
+    watch(backend, GREENHOUSE_BOARD, LEVER_BOARD, ASHBY_BOARD)
+    page = open_page()
+    sites.requests.clear()
+    assert "whole words" in shown(page, "caption") and "“Internal”" in shown(page, "caption")
+    assert "hidden" not in shown(page, "caption")
+    set_filter(page, "text_area", EXCLUDES, "pilot\nship cook")
+    assert titles(page) == ["**Data Analyst**", "**Cook**"]
+    assert "2 open postings" in shown(page, "markdown")
+    assert "1 more posting is hidden by your filters." in shown(page, "caption")
+    set_filter(page, "text_area", PLACES, "Rotterdam, Netherlands")
+    assert titles(page) == ["**Data Analyst**"]
+    assert "2 more postings are hidden by your filters." in shown(page, "caption")
+    set_filter(page, "checkbox", REMOTE, True)
+    assert titles(page) == ["**Data Analyst**", "**Cook**"]
+    page = open_page()
+    assert titles(page) == ["**Data Analyst**", "**Cook**"]
+    assert widget(tab(page), "text_area", EXCLUDES).value == "pilot\nship cook"
+    assert widget(tab(page), "checkbox", REMOTE).value is True
+    set_filter(page, "text_area", INCLUDES, "Deckhand")
+    assert titles(page) == [] and "0 open postings" in shown(page, "markdown")
+    for label in (INCLUDES, EXCLUDES, PLACES):
+        set_filter(page, "text_area", label, "")
+    assert len(titles(page)) == 3 and "hidden" not in shown(page, "caption")
+    assert sites.requests == []
+
+
+def test_the_hidden_postings_can_be_looked_at(backend, sites):  # noqa: F811
+    watch(backend, GREENHOUSE_BOARD, LEVER_BOARD)
+    page = open_page()
+    assert not tab(page).toggle
+    set_filter(page, "text_area", INCLUDES, "cook")
+    set_filter(page, "toggle", HIDDEN, True)
+    assert titles(page) == ["**Data Analyst**"]
+    assert "1 hidden posting" in shown(page, "markdown")
+    set_filter(page, "toggle", HIDDEN, False)
+    assert titles(page) == ["**Cook**"]
+
+
+def test_a_check_says_how_many_new_postings_are_hidden(backend, sites):  # noqa: F811
+    watch(backend, GREENHOUSE_BOARD)
+    backend.patch("/posting-filters", json={"title_excludes": ["deckhand"]})
+    page = open_page()
+    sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(), greenhouse_item(2, "Deckhand")))
+    click(page, CHECK)
+    assert "1 more posting is hidden by your filters, 1 of them new." in shown(page, "caption")
+    # A check shows what passes the filters again.
+    set_filter(page, "toggle", HIDDEN, True)
+    click(page, CHECK)
+    assert titles(page) == ["**Data Analyst**"]
+
+
+def test_a_changed_filter_shows_the_first_part_of_the_list(backend, sites):  # noqa: F811
+    sites.add(GREENHOUSE_LIST, greenhouse_board(*(
+        greenhouse_item(n, f"Job {n}", first_published=None) for n in range(1, 101))))
+    watch(backend, GREENHOUSE_BOARD)
+    page = open_page()
+    click(page, "Show 25 more")
+    set_filter(page, "text_area", EXCLUDES, "job 1")
+    assert "99 open postings" in shown(page, "markdown")
+    assert titles(page)[0] == "**Job 2**" and len(titles(page)) == 25
+
+
+def test_a_filter_that_could_not_be_saved_says_so_and_stays(backend, sites, monkeypatch):  # noqa: F811
+    watch(backend, GREENHOUSE_BOARD)
+    page = open_page()
+    send = requests.Session.request
+
+    def flaky(self, method, url, **options):
+        if method.upper() == "PATCH":
+            raise requests.ConnectionError("lost")
+        return send(self, method, url, **options)
+    monkeypatch.setattr(requests.Session, "request", flaky)
+    set_filter(page, "text_area", INCLUDES, "cook")
+    assert "Not saved: lost" in shown(page, "error")
+    assert widget(tab(page), "text_area", INCLUDES).value == "cook"
+    assert titles(page) == ["**Data Analyst**"]
+    monkeypatch.setattr(requests.Session, "request", send)
+    set_filter(page, "text_area", INCLUDES, "pilot")
+    assert "Not saved" not in shown(page, "error")
+    assert titles(page) == []
+
+
 def test_the_tab_opens_without_a_backend(monkeypatch):
     def refuse(*args, **kwargs):
         raise requests.ConnectionError("refused")
