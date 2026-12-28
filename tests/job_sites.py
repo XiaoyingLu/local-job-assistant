@@ -88,6 +88,17 @@ def lever_page(skip):
     return f"https://api.lever.co/v0/postings/example-harbour?limit=50&skip={skip}"
 
 
+def add_lever_board(sites, items, after_page=lambda: None):
+    """Serve these postings in pages, as Lever does: from the list as it is at each request.
+    after_page is called once a page is cut, and may change the list."""
+    def page(skip):
+        cut = items[skip:skip + 50]
+        after_page()
+        return cut
+    for skip in range(len(items) + 1):
+        sites.add(lever_page(skip), lambda skip=skip: page(skip))
+
+
 def uuid(number):
     return f"00000000-0000-4000-8000-{number:012}"
 

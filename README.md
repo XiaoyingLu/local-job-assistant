@@ -113,7 +113,7 @@ An empty filter hides nothing. Whole words are compared, ignoring case: "intern"
 
 The safety rules of an import apply (`backend/app/job_sites.py`, `backend/app/boards.py`). In addition:
 
-- Lever is read in pages of 50 postings, since its list includes the descriptions. A board of 2,000 postings or more is refused, not cut off. All pages together may take 90 seconds.
+- Lever is read in pages of 50 postings, since its list includes the descriptions. Each page repeats the last posting of the one before, so that a change of the board in between is noticed; the board is then read again from the start, once. A board of more than 1,960 postings is refused, not cut off. All pages together, also of a second read, may take 90 seconds.
 - Descriptions are not stored. Kept for each posting: its id, title, places, whether it is remote, its date and when the app first saw it, also after it closes, so that a posting that reopens is not marked new.
 - "Remote" means that the site marks the posting as remote or one of its places says so. It says nothing about the country. Hybrid postings do not count, although Ashby marks many of them as remote too.
 

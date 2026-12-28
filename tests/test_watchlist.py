@@ -10,7 +10,7 @@ from backend.app.main import app
 from tests.example_job import JOB
 from tests.job_sites import (
     ASHBY_API, ASHBY_BOARD, ASHBY_LINK, GREENHOUSE_BOARD, GREENHOUSE_LINK, GREENHOUSE_LIST,
-    LEVER_BOARD, LEVER_LINK, FakeSites, ashby_board, ashby_item, greenhouse_board,
+    LEVER_BOARD, LEVER_LINK, FakeSites, add_lever_board, ashby_board, ashby_item, greenhouse_board,
     greenhouse_item, lever_item, lever_page, uuid,
 )
 
@@ -123,7 +123,7 @@ FAILURES = [
     ({"status": 302, "headers": {"Location": "https://api.lever.co/v0/postings/other"}}, "could not be read"),
     ({"answer": requests.ConnectionError("dns: secret detail")}, "could not be read"),
     *(({"answer": answer}, "could not be understood") for answer in (
-        None, {}, 5, [5], {"jobs": None}, {"jobs": [None]}, {"jobs": [{"id": "x", "title": "y"}]})),
+        None, {}, 5, [5], {"jobs": None}, {"jobs": {}}, {"jobs": ""}, {"jobs": [None]}, {"jobs": [{"id": "x", "title": "y"}]})),
     ({"answer": "a" * 33_000_000}, "too large")]
 
 
@@ -241,43 +241,76 @@ def test_a_failed_check_changes_no_list(client, sites, link, address, failure, m
     assert company["problem"] == "" and company["last_read"] > before["last_read"]
 
 
-def test_a_lever_board_is_read_in_pages(client, sites):
+def test_a_lever_board_is_read_in_pages_that_overlap_by_one(client, sites):
     items = [lever_item(n, f"Job {n}") for n in range(120)]
-    for skip in (0, 50, 100):
-        sites.add(lever_page(skip), items[skip:skip + 50])
+    add_lever_board(sites, items)
     company_id = added(client, LEVER_BOARD)
-    assert [r.url for r in sites.requests] == [lever_page(0), lever_page(50), lever_page(100)]
+    assert [r.url for r in sites.requests] == [lever_page(0), lever_page(49), lever_page(98)]
     assert len({p["link"] for p in found(client)}) == 120
 
     # A failure halfway leaves everything as it was.
-    sites.add(lever_page(0), items[60:110])
-    sites.add(lever_page(100), status=500)
+    del items[:20]
+    sites.add(lever_page(98), status=500)
     assert "could not be read" in check(client, company_id)["problem"]
     assert len(found(client)) == 120
 
 
+@pytest.mark.parametrize("closed", [3, 49])  # 49 is the one the pages share
+def test_a_posting_that_closes_between_two_pages_hides_no_other(client, sites, closed):
+    items = [lever_item(n, f"Job {n}") for n in range(120)]
+
+    def close():
+        if len(items) == 120:
+            del items[closed]
+    add_lever_board(sites, items, after_page=close)
+    added(client, LEVER_BOARD)
+    assert sorted(titles(client)) == sorted(f"Job {n}" for n in range(120) if n != closed)
+
+
+def test_a_lever_board_that_keeps_changing_is_read_twice_and_then_given_up(client, sites):
+    items = [lever_item(n) for n in range(120)]
+    add_lever_board(sites, items)
+    company_id = added(client, LEVER_BOARD)
+    sites.requests.clear()
+    add_lever_board(sites, items, after_page=lambda: items.pop(0))
+    assert "kept changing" in check(client, company_id)["problem"]
+    assert [r.url for r in sites.requests] == [lever_page(0), lever_page(49)] * 2
+    assert len(found(client)) == 120
+
+
+def test_an_empty_lever_board_is_read_once(client, sites):
+    sites.add(lever_page(0), [])
+    added(client, LEVER_BOARD)
+    assert len(sites.requests) == 1
+
+
 def test_a_lever_board_of_exactly_one_page_is_read_to_its_end(client, sites):
-    sites.add(lever_page(0), [lever_item(n) for n in range(50)])
-    sites.add(lever_page(50), [])
+    add_lever_board(sites, [lever_item(n) for n in range(50)])
     added(client, LEVER_BOARD)
     assert len(found(client)) == 50
 
 
 def test_a_lever_board_without_an_end_is_given_up(client, sites, monkeypatch):
     monkeypatch.setattr(boards, "MAX_PAGES", 3)
-    for skip in range(0, 500, 50):
-        sites.add(lever_page(skip), [lever_item(n) for n in range(50)])
+    add_lever_board(sites, [lever_item(n) for n in range(500)])
     assert "too many postings" in add(client, LEVER_BOARD).json()["detail"]
     assert len(sites.requests) == 3
 
 
-def test_the_time_limit_is_on_all_pages_together(client, sites, monkeypatch):
-    monkeypatch.setattr(boards, "SECONDS", 0.3)
-    for skip in range(0, 500, 50):
-        sites.add(lever_page(skip), lambda: time.sleep(0.1) or [lever_item(n) for n in range(50)])
+@pytest.mark.parametrize("changes", [False, True])
+def test_the_time_limit_is_on_all_pages_together(client, sites, monkeypatch, changes):
+    """Also on those of a second read, after the board changed during the first."""
+    monkeypatch.setattr(boards, "SECONDS", 0.5)
+    items = [lever_item(n) for n in range(500)]
+
+    def answer_slowly():
+        time.sleep(0.2)
+        if changes and len(items) == 500:
+            del items[0]
+    add_lever_board(sites, items, after_page=answer_slowly)
     started = time.monotonic()
     assert "too long" in add(client, LEVER_BOARD).json()["detail"]
-    assert time.monotonic() - started < 0.9
+    assert time.monotonic() - started < 1.1
 
 
 def test_the_time_limit_is_also_on_each_request(client, sites, monkeypatch):
@@ -316,6 +349,13 @@ def test_missing_places_and_dates_are_left_empty_and_listed_last(client, sites):
     added(client)
     assert titles(client) == ["Data Analyst", "Cook", "Pilot"]
     assert [(p["places"], p["date"]) for p in found(client)[1:]] == [([], None)] * 2
+
+
+@pytest.mark.parametrize("date", ["0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z"])
+def test_a_date_that_cannot_be_shown_everywhere_is_left_empty(client, sites, date):
+    sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(first_published=date)))
+    added(client)
+    assert [p["date"] for p in found(client)] == [None]
 
 
 def test_text_is_cleaned_and_no_description_is_stored(client, sites, database):

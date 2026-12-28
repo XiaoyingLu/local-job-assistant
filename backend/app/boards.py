@@ -7,7 +7,7 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from backend.app.job_sites import (
     ASHBY, GREENHOUSE, LEVER, NONSENSE, Board, SiteProblem, ashby_id, company_guess, fetch,
     is_posting_id, not_understood, parse_board, require_web_address,
@@ -61,8 +61,15 @@ def ask(board: Board, address: str, deadline: float):
     return json.loads(fetch(board.site, address, missing, deadline))
 
 
+def as_list(value) -> list:
+    """An answer that has something else here is not an empty board."""
+    if not isinstance(value, list):
+        raise ValueError("Not a list of postings")
+    return value
+
+
 def read_greenhouse(board, deadline):
-    jobs = ask(board, board.address, deadline)["jobs"]
+    jobs = as_list(ask(board, board.address, deadline)["jobs"])
     name = next((job["company_name"] for job in jobs if job.get("company_name")), "")
     return clean_line(name), [
         posting(str(job["id"]), job["title"], [(job.get("location") or {}).get("name")],
@@ -70,16 +77,11 @@ def read_greenhouse(board, deadline):
 
 
 def read_lever(board, deadline):
-    jobs = []
-    for _ in range(MAX_PAGES):
-        page = ask(board, f"{board.address}?limit={LEVER_PAGE}&skip={len(jobs)}", deadline)
-        if not isinstance(page, list):
-            raise ValueError("Not a list of postings")
-        jobs += page
-        if len(page) < LEVER_PAGE:
-            break
-    else:
-        raise SiteProblem(502, f"The board has too many postings to read: {len(jobs)} or more.")
+    jobs = read_lever_pages(board, deadline)
+    if jobs is None:
+        jobs = read_lever_pages(board, deadline)
+    if jobs is None:
+        raise SiteProblem(502, "The board kept changing while it was read. Try again later.")
     items = []
     for job in jobs:
         places = job.get("categories") or {}
@@ -89,9 +91,25 @@ def read_lever(board, deadline):
     return "", items
 
 
+def read_lever_pages(board, deadline) -> list | None:
+    """All postings, or None if the board changed in between. One that closes moves those after
+    it up, past the start of the next page. So each page starts with the last posting of the
+    page before it, and another one there shows that the list has moved."""
+    jobs = []
+    for _ in range(MAX_PAGES):
+        skip = max(0, len(jobs) - 1)
+        page = as_list(ask(board, f"{board.address}?limit={LEVER_PAGE}&skip={skip}", deadline))
+        if jobs and (not page or page[0]["id"] != jobs[-1]["id"]):
+            return None
+        jobs[skip:] = page
+        if len(page) < LEVER_PAGE:
+            return jobs
+    raise SiteProblem(502, f"The board has too many postings to read: {len(jobs)} or more.")
+
+
 def read_ashby(board, deadline):
     items = []
-    for job in ask(board, board.address, deadline)["jobs"]:
+    for job in as_list(ask(board, board.address, deadline)["jobs"]):
         if job.get("isListed") is False:
             continue
         # isRemote is also true for most hybrid postings, so it only counts by itself.
@@ -120,7 +138,11 @@ def published_on(published) -> str | None:
     try:
         moment = (datetime.fromisoformat(published) if isinstance(published, str)
                   else datetime.fromtimestamp(published / 1000, timezone.utc))
-        return moment.astimezone(timezone.utc).isoformat(timespec="seconds")
+        moment = moment.astimezone(timezone.utc)
+        # The page shows it in the user's time zone, where the first and last day a date can
+        # have may be out of range.
+        moment - timedelta(days=1), moment + timedelta(days=1)
+        return moment.isoformat(timespec="seconds")
     except (ValueError, TypeError, OverflowError, OSError):
         return None
 
