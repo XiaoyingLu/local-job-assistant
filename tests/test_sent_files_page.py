@@ -4,6 +4,7 @@ from datetime import date
 
 import streamlit as st
 from backend.app import main
+from tests.pages import tab
 from tests.test_applications_page import (  # noqa: F401
     HERE, add_job, assert_selected, backend, change, open_page, widget,
 )
@@ -18,7 +19,7 @@ def click(page, label):
 
 
 def shown_files(page):
-    return [t.value for t in page.tabs[1].text]
+    return [t.value for t in tab(page, "Applications").text]
 
 
 def open_draft(backend, monkeypatch, job_id):
@@ -89,7 +90,7 @@ def test_a_built_letter_can_be_marked_as_sent(backend, monkeypatch):
     [file] = listed(backend, job_id)
     assert file["filename"] == f"cover-letter-data-analyst-{job_id}.docx"
     assert [download(backend, job_id, file["id"]).content] == built
-    assert f"Kept as sent with job #{job_id}." in [s.value for s in page.tabs[6].success]
+    assert f"Kept as sent with job #{job_id}." in [s.value for s in tab(page, "Cover letter").success]
 
 
 def test_a_file_edited_elsewhere_can_be_uploaded_as_sent(backend):
@@ -122,10 +123,10 @@ def test_a_refused_upload_says_why(backend):
     job_id = add_job(backend, "Analyst")
     page = open_page()
     click(page, "Keep as sent")
-    assert "Choose a file first." in [e.value for e in page.tabs[1].error]
+    assert "Choose a file first." in [e.value for e in tab(page, "Applications").error]
     page.file_uploader(key=f"sent_upload_{job_id}").upload("letter.pdf", b"plain text")
     click(page, "Keep as sent")
-    assert any("not a PDF" in e.value for e in page.tabs[1].error)
+    assert any("not a PDF" in e.value for e in tab(page, "Applications").error)
     assert listed(backend, job_id) == []
 
 
@@ -151,7 +152,7 @@ def test_deleting_a_job_with_sent_files_warns_and_asks_first(backend):
     page = open_page()
     click(page, "Delete selected job")
     assert (f"This deletes job #{job_id} with its link, status, dates, notes and 2 sent files. "
-            "This cannot be undone.") in [w.value for w in page.tabs[4].warning]
+            "This cannot be undone.") in [w.value for w in tab(page, "Job description").warning]
     assert len(backend.get("/jobs").json()) == 1
     click(page, "Delete this job")
     assert backend.get("/jobs").json() == []

@@ -3,11 +3,11 @@
 The backend reads one board per request, so that the page can show progress and what was read is
 kept if the check is interrupted.
 """
-import hashlib
 from datetime import datetime
 import requests
 import streamlit as st
-from api_client import API, reason
+import autosave
+from api_client import API, ask
 from job_import import as_text, fill_in
 
 TIMEOUT = 135  # a little longer than the backend gives a board
@@ -16,10 +16,9 @@ PART = 25  # how many postings are added to a list at a time
 # shown, and how many of those marked "Not interested"; and the company the user is asked about
 # before it is removed.
 NOTICES, SHOWN, REMOVING = "find_jobs_notices", "find_jobs_shown", "find_jobs_removing"
-REFUSED_SHOWN = "find_jobs_refused_shown"
+NOT_INTERESTED_SHOWN = "find_jobs_not_interested_shown"
 LINK = "watch_link"
-# Whether the postings that the filters hide are shown, and why a filter was not saved.
-HIDDEN, FILTER_PROBLEMS = "find_jobs_hidden", "find_jobs_filter_problems"
+HIDDEN = "find_jobs_hidden"  # whether the postings that the filters hide are shown
 
 
 def show_tab():
@@ -38,7 +37,7 @@ def show_tab():
             with messages:
                 check_all(companies)
             companies = load("/watchlist")
-        postings, refused = load("/found-postings"), load("/not-interested")
+        postings, not_interested = load("/found-postings"), load("/not-interested")
         filters = load("/posting-filters")
     except requests.RequestException:
         st.info("Start the backend to load your watchlist.")
@@ -54,22 +53,13 @@ def show_tab():
     show_filters(filters)
     with st.container():  # one place for the list, so that what is below stays open too
         show_postings(postings)
-    show_refused(refused)
+    show_not_interested(not_interested)
 
 
 def load(path):
     response = requests.get(f"{API}{path}", timeout=20)
     response.raise_for_status()
     return response.json()
-
-
-def ask(method, path, **options):
-    """The backend's answer, or None and why there is none."""
-    try:
-        response = requests.request(method, f"{API}{path}", **{"timeout": 20, **options})
-    except requests.RequestException as exc:
-        return None, str(exc)
-    return (response, None) if response.ok else (None, reason(response))
 
 
 def notice(kind, text):
@@ -84,9 +74,12 @@ def to_decide(number):
     return f"{count(number, 'open posting')} to decide on"
 
 
-def local_time(moment):
-    """A time from the backend, which gives them in UTC."""
-    return datetime.fromisoformat(moment).astimezone()
+def local_time(moment, form="%Y-%m-%d %H:%M"):
+    """A time from the backend, which gives them in UTC, or "" if it cannot be shown."""
+    try:
+        return datetime.fromisoformat(moment).astimezone().strftime(form)
+    except (ValueError, OverflowError, OSError):
+        return ""
 
 
 # --- The watchlist ----------------------------------------------------------------------------
@@ -145,7 +138,7 @@ def show_failures(companies):
         if company["problem"]:
             st.warning(f"The latest check of {as_text(company['name'])} failed: "
                        f"{as_text(company['problem'])} Its postings are those of "
-                       f"{local_time(company['last_read']):%Y-%m-%d %H:%M}.")
+                       f"{local_time(company['last_read'])}.")
 
 
 def show_companies(companies):
@@ -160,7 +153,7 @@ def show_company(company):
         st.caption(" · ".join([
             f"[{as_text(company['name'])}]({company['link']})", company["site"],
             to_decide(company["open_postings"]),
-            f"last read {local_time(company['last_read']):%Y-%m-%d %H:%M}",
+            f"last read {local_time(company['last_read'])}",
             *(["the latest check failed"] if company["problem"] else [])]))
         # The saved name is part of the key, so a name saved elsewhere replaces the one shown.
         key = f"company_name_{company_id}_{company['name']}"
@@ -168,8 +161,9 @@ def show_company(company):
         left, right = st.columns(2)
         if left.button("Save name", key=f"save_name_{company_id}"):
             change(f"/watchlist/{company_id}", "Not saved", "PATCH", json={"name": name})
-        if right.button("Remove company", key=f"remove_{company_id}"):
-            st.session_state[REMOVING] = company_id
+        # In a callback, so that a company above this one no longer asks.
+        right.button("Remove company", key=f"remove_{company_id}",
+                     on_click=st.session_state.update, args=({REMOVING: company_id},))
         if st.session_state.get(REMOVING) == company_id:
             st.warning(f"Stop watching {as_text(company['name'])}? Its postings and your “Not "
                        "interested” decisions are deleted. Saved jobs stay.")
@@ -209,32 +203,20 @@ def show_filters(filters):
                  "without a place are always shown.")):
             with column:
                 filter_field(filters, name, st.text_area, label, value="\n".join(filters[name]),
-                             max_chars=2000, height=120, help=help_text)
+                             to_send=words, max_chars=2000, height=120, help=help_text)
         filter_field(filters, "remote_counts", st.checkbox, "Remote also counts",
                      value=filters["remote_counts"],
                      help="Remote postings pass the filter on places too, whatever their country.")
 
 
 def filter_field(filters, name, widget, label, **options):
-    """One filter, saved as soon as it is changed."""
-    # As in the Applications tab: a value saved elsewhere replaces the one shown, and one that
-    # could not be saved stays in the field.
-    saved = hashlib.sha256(str(filters[name]).encode()).hexdigest()[:12]
-    key = f"filter_{name}_{saved}"
-    widget(label, key=key, on_change=save_filter, args=(name, key), **options)
-    if problem := st.session_state.get(FILTER_PROBLEMS, {}).get(key):
-        st.error(f"Not saved: {as_text(problem)}")
+    autosave.field("/posting-filters", name, filters[name], widget, label,
+                   on_change=show_first_part, **options)
 
 
-def save_filter(name, key):
-    value = st.session_state[key]
-    _, problem = ask("PATCH", "/posting-filters",
-                     json={name: value.split("\n") if isinstance(value, str) else value})
-    problems = st.session_state.setdefault(FILTER_PROBLEMS, {})
-    problems.pop(key, None)
-    if problem:
-        problems[key] = problem
-    show_first_part()
+def words(text):
+    """The words and phrases of a filter, one per line."""
+    return [line for line in text.split("\n") if line.strip()]
 
 
 def show_first_part():
@@ -290,34 +272,35 @@ def show_posting(posting):
         st.caption(details(posting))
         with st.container(horizontal=True):
             review = st.button("Review and save", key=f"review_{posting['id']}")
-            refuse = st.button("Not interested", key=f"refuse_{posting['id']}")
+            not_interested = st.button("Not interested", key=f"not_interested_{posting['id']}")
             st.link_button("Open posting", posting["link"], icon=":material/open_in_new:")
         # Messages come here, next to the button: the top of a long list may be out of sight.
         if review and fill_in(posting["link"], posting["company"]):
-            st.success("Filled in the form in the “5. Job description” tab. Review and save it "
+            st.success("Filled in the form in the “Job description” tab. Review and save it "
                        "there. Nothing is saved yet.")
-        if refuse:
+        if not_interested:
             change(f"/found-postings/{posting['id']}/not-interested", "Not marked", "PUT")
 
 
 def details(posting):
+    date = posting["date"] and local_time(posting["date"], "%Y-%m-%d")
     return " · ".join([
         as_text(posting["company"]),
         as_text("; ".join(posting["places"])) or "place not given",
         *(["Remote"] if posting["remote"] else []),
-        *([f"{local_time(posting['date']):%Y-%m-%d}"] if posting["date"] else [])])
+        *([date] if date else [])])
 
 
-def show_refused(postings):
+def show_not_interested(postings):
     if not postings:
         return
     with st.expander("Not interested"):  # a number in the label would close it at each change
         st.caption(f"{count(len(postings), 'posting')} you marked, the latest first. They stay "
                    "hidden until you undo it.")
-        show_in_parts(postings, REFUSED_SHOWN, show_refused_posting)
+        show_in_parts(postings, NOT_INTERESTED_SHOWN, show_not_interested_posting)
 
 
-def show_refused_posting(posting):
+def show_not_interested_posting(posting):
     text, button = st.columns([4, 1], vertical_alignment="center")
     with text:
         st.markdown(as_text(posting["title"]))

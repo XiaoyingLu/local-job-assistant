@@ -1,14 +1,19 @@
 """The Find jobs tab, with Streamlit's test tool, the real backend in this process and the job
 sites faked."""
+import sqlite3
+import time
+
 import pytest
 import requests
 import streamlit as st
 
+from backend.app import config
 from tests.job_sites import (
     ASHBY_API, ASHBY_BOARD, GREENHOUSE_API, GREENHOUSE_BOARD, GREENHOUSE_LINK, GREENHOUSE_LIST,
     LEVER_BOARD, FakeSites, ashby_board, ashby_item, greenhouse, greenhouse_board,
     greenhouse_item, lever, lever_item, lever_page, uuid,
 )
+from tests.pages import tab
 from tests.test_applications_page import (  # noqa: F401 (backend is a fixture)
     add_job, backend, open_page, widget,
 )
@@ -26,28 +31,27 @@ def sites(backend, monkeypatch):  # noqa: F811
     return fake
 
 
-def tab(page):
-    assert page.tabs[0].label == "1. Find jobs"
-    return page.tabs[0]
+def find_tab(page):
+    return tab(page, "Find jobs")
 
 
 def click(page, label):
-    widget(tab(page), "button", label).click().run()
+    widget(find_tab(page), "button", label).click().run()
     assert not page.exception
 
 
 def paste(page, link):
-    widget(tab(page), "text_input", "Link to a job board").set_value(link)
+    widget(find_tab(page), "text_input", "Link to a job board").set_value(link)
     click(page, "Add company")
 
 
 def shown(page, *kinds):
-    return "\n".join(m.value for kind in kinds for m in getattr(tab(page), kind)).replace("\\", "")
+    return "\n".join(m.value for kind in kinds for m in getattr(find_tab(page), kind)).replace("\\", "")
 
 
 def titles(page):
     """The postings in the list, from the top."""
-    return [m.value.replace("\\", "") for m in tab(page).markdown if m.value.startswith("**")]
+    return [m.value.replace("\\", "") for m in find_tab(page).markdown if m.value.startswith("**")]
 
 
 def watch(backend, *links):  # noqa: F811
@@ -56,15 +60,16 @@ def watch(backend, *links):  # noqa: F811
 
 def test_a_company_is_added_and_its_postings_are_listed(backend, sites):  # noqa: F811
     page = open_page()
+    assert page.tabs[0].label.endswith("Find jobs")  # the first of the tabs
     assert "No companies yet" in shown(page, "info")
-    assert widget(tab(page), "button", CHECK).disabled
+    assert widget(find_tab(page), "button", CHECK).disabled
     paste(page, LEVER_BOARD)
     assert "Added Example Harbour" in shown(page, "success")
     assert "Check the name" in shown(page, "warning")
-    assert widget(tab(page), "text_input", "Link to a job board").value == ""
+    assert widget(find_tab(page), "text_input", "Link to a job board").value == ""
     assert titles(page) == ["**Cook**"]
     assert "Example Harbour · Rotterdam; Remote · Remote · 2026-03-02" in shown(page, "caption")
-    assert [b.url.startswith(LEVER_BOARD + "/") for b in tab(page).link_button] == [True]
+    assert [b.url.startswith(LEVER_BOARD + "/") for b in find_tab(page).link_button] == [True]
     page.run()  # the page asks no site by itself
     assert len(sites.requests) == 1
     assert "Added" not in shown(page, "success")
@@ -79,7 +84,7 @@ def test_a_link_that_cannot_be_added_is_explained_and_stays(backend, sites, link
     page = open_page()
     paste(page, link)
     assert message in shown(page, "error")
-    assert widget(tab(page), "text_input", "Link to a job board").value == link
+    assert widget(find_tab(page), "text_input", "Link to a job board").value == link
     assert len(backend.get("/watchlist").json()) == 1
 
 
@@ -136,11 +141,11 @@ def test_each_company_shows_when_it_was_read_and_why_it_failed(backend, sites): 
 def test_a_company_is_renamed(backend, sites):  # noqa: F811
     watch(backend, GREENHOUSE_BOARD)
     page = open_page()
-    widget(tab(page), "text_input", "Company name").set_value("Harbour & Sons")
+    widget(find_tab(page), "text_input", "Company name").set_value("Harbour & Sons")
     click(page, "Save name")
     assert backend.get("/watchlist").json()[0]["name"] == "Harbour & Sons"
     assert "Harbour & Sons · Rotterdam" in shown(page, "caption")
-    widget(tab(page), "text_input", "Company name").set_value(" ")
+    widget(find_tab(page), "text_input", "Company name").set_value(" ")
     click(page, "Save name")
     assert "Not saved" in shown(page, "error")
     assert backend.get("/watchlist").json()[0]["name"] == "Harbour & Sons"
@@ -164,6 +169,27 @@ def test_a_company_is_removed_only_after_asking(backend, sites):  # noqa: F811
     assert [job["id"] for job in backend.get("/jobs").json()] == [job_id]
 
 
+def press(page, key):
+    """A button that each company has."""
+    find_tab(page).button(key=key).click().run()
+    assert not page.exception
+
+
+@pytest.mark.parametrize("first, latest", [(0, 1), (1, 0)])
+def test_only_the_company_pressed_last_is_asked_about(backend, sites, first, latest):  # noqa: F811
+    ids = watch(backend, LEVER_BOARD, GREENHOUSE_BOARD)
+    for company_id, name in zip(ids, ("Aardvark", "Zebra")):  # the first is above the other
+        backend.patch(f"/watchlist/{company_id}", json={"name": name})
+    page = open_page()
+    press(page, f"remove_{ids[first]}")
+    press(page, f"remove_{ids[latest]}")
+    assert [w.value for w in find_tab(page).warning if "Stop watching" in w.value] == [
+        f"Stop watching {('Aardvark', 'Zebra')[latest]}? Its postings and your “Not interested” "
+        "decisions are deleted. Saved jobs stay."]
+    click(page, "Remove this company")
+    assert [c["id"] for c in backend.get("/watchlist").json()] == [ids[first]]
+
+
 def test_hundreds_of_postings_are_shown_in_parts(backend, sites):  # noqa: F811
     sites.add(GREENHOUSE_LIST, greenhouse_board(*(
         greenhouse_item(n, f"Job {n}", first_published=None) for n in range(1, 401))))
@@ -184,7 +210,7 @@ def test_text_from_a_site_is_never_shown_as_markdown(backend, sites):  # noqa: F
     page = open_page()
     paste(page, GREENHOUSE_BOARD)
     messages = [m.value for kind in ("markdown", "caption", "success", "warning")
-                for m in getattr(tab(page), kind)] + [e.label for e in tab(page).expander]
+                for m in getattr(find_tab(page), kind)] + [e.label for e in find_tab(page).expander]
     assert sum("tracker" in m for m in messages) >= 3
     assert not any("![x](" in m or "<b>" in m or ":red[" in m for m in messages)
 
@@ -193,7 +219,7 @@ def test_only_signs_that_markdown_knows_are_escaped(backend, sites):  # noqa: F8
     sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(location={"name": "Oslo • Köln – [x]"})))
     watch(backend, GREENHOUSE_BOARD)
     # Markdown shows a backslash before any other sign.
-    assert any("Oslo • Köln – \\[x\\]" in c.value for c in tab(open_page()).caption)
+    assert any("Oslo • Köln – \\[x\\]" in c.value for c in find_tab(open_page()).caption)
 
 
 def test_a_posting_without_a_place_says_so(backend, sites):  # noqa: F811
@@ -202,12 +228,31 @@ def test_a_posting_without_a_place_says_so(backend, sites):  # noqa: F811
     assert "Example Harbour Ltd · place not given" in shown(open_page(), "caption")
 
 
+@pytest.mark.parametrize("zone, date", [
+    ("America/Los_Angeles", "0001-01-01T00:00:00+00:00"),
+    ("Pacific/Auckland", "9999-12-31T23:59:59+00:00")])
+def test_a_stored_date_that_cannot_be_shown_is_left_out(backend, sites, monkeypatch, zone, date):  # noqa: F811
+    watch(backend, GREENHOUSE_BOARD)
+    # As an earlier version stored it; such a date is no longer taken from a site.
+    with sqlite3.connect(config.settings.database_path) as conn:
+        conn.execute("UPDATE board_postings SET date=?", (date,))
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", zone)
+            time.tzset()
+            page = open_page()
+    finally:
+        time.tzset()
+    assert titles(page) == ["**Data Analyst**"]
+    assert "Example Harbour Ltd · Rotterdam, Netherlands" in shown(page, "caption").split("\n")
+
+
 INCLUDES, EXCLUDES, PLACES = "Title includes", "Title excludes", "Places"
 REMOTE, HIDDEN = "Remote also counts", "Show the hidden postings instead"
 
 
 def set_filter(page, kind, label, value):
-    widget(tab(page), kind, label).set_value(value).run()
+    widget(find_tab(page), kind, label).set_value(value).run()
     assert not page.exception
 
 
@@ -228,8 +273,8 @@ def test_filters_hide_postings_at_once_and_stay_after_a_restart(backend, sites):
     assert titles(page) == ["**Data Analyst**", "**Cook**"]
     page = open_page()
     assert titles(page) == ["**Data Analyst**", "**Cook**"]
-    assert widget(tab(page), "text_area", EXCLUDES).value == "pilot\nship cook"
-    assert widget(tab(page), "checkbox", REMOTE).value is True
+    assert widget(find_tab(page), "text_area", EXCLUDES).value == "pilot\nship cook"
+    assert widget(find_tab(page), "checkbox", REMOTE).value is True
     set_filter(page, "text_area", INCLUDES, "Deckhand")
     assert titles(page) == [] and "0 open postings" in shown(page, "markdown")
     for label in (INCLUDES, EXCLUDES, PLACES):
@@ -241,7 +286,7 @@ def test_filters_hide_postings_at_once_and_stay_after_a_restart(backend, sites):
 def test_the_hidden_postings_can_be_looked_at(backend, sites):  # noqa: F811
     watch(backend, GREENHOUSE_BOARD, LEVER_BOARD)
     page = open_page()
-    assert not tab(page).toggle
+    assert not find_tab(page).toggle
     set_filter(page, "text_area", INCLUDES, "cook")
     set_filter(page, "toggle", HIDDEN, True)
     assert titles(page) == ["**Data Analyst**"]
@@ -286,8 +331,12 @@ def test_a_filter_that_could_not_be_saved_says_so_and_stays(backend, sites, monk
     monkeypatch.setattr(requests.Session, "request", flaky)
     set_filter(page, "text_area", INCLUDES, "cook")
     assert "Not saved: lost" in shown(page, "error")
-    assert widget(tab(page), "text_area", INCLUDES).value == "cook"
+    assert widget(find_tab(page), "text_area", INCLUDES).value == "cook"
     assert titles(page) == ["**Data Analyst**"]
+    set_filter(page, "text_area", INCLUDES, "")  # what is saved, so there is nothing to lose
+    assert "Not saved" not in shown(page, "error")
+    set_filter(page, "text_area", INCLUDES, "cook")
+    assert "Not saved" in shown(page, "error")
     monkeypatch.setattr(requests.Session, "request", send)
     set_filter(page, "text_area", INCLUDES, "pilot")
     assert "Not saved" not in shown(page, "error")
@@ -303,27 +352,27 @@ def test_the_tab_opens_without_a_backend(monkeypatch):
 
 # --- Deciding ---------------------------------------------------------------------------------
 
-def refused(page):
+def not_interested(page):
     """The postings under "Not interested", from the top."""
-    boxes = [e for e in tab(page).expander if e.label == "Not interested"]
+    boxes = [e for e in find_tab(page).expander if e.label == "Not interested"]
     return [m.value.replace("\\", "") for box in boxes for m in box.markdown]
 
 
 def test_a_posting_is_hidden_and_brought_back(backend, sites):  # noqa: F811
     watch(backend, GREENHOUSE_BOARD, LEVER_BOARD)
     page = open_page()
-    assert titles(page) == ["**Data Analyst**", "**Cook**"] and refused(page) == []
+    assert titles(page) == ["**Data Analyst**", "**Cook**"] and not_interested(page) == []
     click(page, "Not interested")
-    assert titles(page) == ["**Cook**"] and refused(page) == ["Data Analyst"]
+    assert titles(page) == ["**Cook**"] and not_interested(page) == ["Data Analyst"]
     assert "1 open posting to decide on" in shown(page, "markdown")
     click(page, "Not interested")
-    assert titles(page) == [] and refused(page) == ["Cook", "Data Analyst"]
+    assert titles(page) == [] and not_interested(page) == ["Cook", "Data Analyst"]
     click(page, CHECK)
     assert titles(page) == []
     click(page, "Undo")
-    assert titles(page) == ["**Cook**"] and refused(page) == ["Data Analyst"]
+    assert titles(page) == ["**Cook**"] and not_interested(page) == ["Data Analyst"]
     click(page, "Undo")
-    assert len(titles(page)) == 2 and refused(page) == []
+    assert len(titles(page)) == 2 and not_interested(page) == []
 
 
 def test_a_closed_posting_that_was_hidden_says_so(backend, sites):  # noqa: F811
@@ -343,9 +392,9 @@ def test_hidden_postings_are_shown_in_parts(backend, sites):  # noqa: F811
     for posting in backend.get("/found-postings").json()[:30]:
         backend.put(f"/found-postings/{posting['id']}/not-interested")
     page = open_page()
-    assert len(titles(page)) == 10 and len(refused(page)) == 25
+    assert len(titles(page)) == 10 and len(not_interested(page)) == 25
     click(page, "Show 5 more")
-    assert len(refused(page)) == 30
+    assert len(not_interested(page)) == 30
 
 
 def test_a_decision_that_is_not_stored_is_reported(backend, sites, monkeypatch):  # noqa: F811
@@ -367,17 +416,17 @@ def test_a_posting_to_review_fills_the_job_form(backend, sites):  # noqa: F811
     watch(backend, GREENHOUSE_BOARD)
     sites.add(GREENHOUSE_API, greenhouse())
     page = open_page()
-    widget(page.tabs[4], "selectbox", "Kind of role").set_value("technical").run()
+    widget(tab(page, "Job description"), "selectbox", "Kind of role").set_value("technical").run()
     sites.requests.clear()
     click(page, "Review and save")
     assert [r.url for r in sites.requests] == [GREENHOUSE_API]
-    assert "“5. Job description” tab" in shown(page, "success")
+    assert "“Job description” tab" in shown(page, "success")
     assert filled_in(page) == {
         "title": "Data Analyst", "company": "Example Harbour Ltd",
         "location": "Rotterdam, Netherlands", "link": GREENHOUSE_LINK,
         "description": "About the role\nYou will build reports & dashboards.\n- SQL\n- Python"}
-    assert widget(page.tabs[4], "selectbox", "Kind of role").value is None
-    assert not page.tabs[4].warning
+    assert widget(tab(page, "Job description"), "selectbox", "Kind of role").value is None
+    assert not tab(page, "Job description").warning
     assert backend.get("/jobs").json() == []
     assert titles(page) == ["**Data Analyst**"]
 
@@ -393,7 +442,7 @@ def test_the_name_from_the_watchlist_is_used_where_the_site_gives_none(backend, 
     page = open_page()
     click(page, "Review and save")
     assert filled_in(page)["company"] == "Harbour & Sons"
-    warnings = " ".join(w.value for w in page.tabs[4].warning)
+    warnings = " ".join(w.value for w in tab(page, "Job description").warning)
     assert "one on your watchlist" in warnings and "guessed" not in warnings
 
 
@@ -408,7 +457,7 @@ def test_a_posting_that_cannot_be_read_stays_listed_and_the_form_as_it_was(backe
     sites.add(GREENHOUSE_API, **answer)
     click(page, "Review and save")
     assert message in shown(page, "error")
-    assert not tab(page).success
+    assert not find_tab(page).success
     assert filled_in(page) == before and before["title"] == "Data Analyst"
     assert titles(page) == ["**Data Analyst**"]
 
@@ -419,6 +468,6 @@ def test_postings_that_the_filters_hide_can_be_decided_on_too(backend, sites):  
     page = open_page()
     set_filter(page, "toggle", HIDDEN, True)
     click(page, "Not interested")
-    assert titles(page) == ["**Cook**"] and refused(page) == ["Data Analyst"]
+    assert titles(page) == ["**Cook**"] and not_interested(page) == ["Data Analyst"]
     assert "hidden by your filters" not in shown(page, "caption")
     assert "1 open posting to decide on" in shown(page, "markdown")

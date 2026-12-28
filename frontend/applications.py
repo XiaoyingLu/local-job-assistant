@@ -3,12 +3,12 @@
 st.session_state["job_id"] is the selected job for all tabs. A job picker only shows it and
 changes it when the user picks another job, so two pickers cannot disagree.
 """
-import hashlib
 from datetime import date
 import requests
 import streamlit as st
+import autosave
 import sent_files
-from api_client import API, reason
+from api_client import API
 
 STATUS_LABELS = {
     "saved": "Saved",
@@ -114,28 +114,8 @@ def date_field(job, name, label, **options):
 
 
 def field(job, name, widget, label, **options):
-    """One field of the application, saved as soon as it is changed."""
-    # The saved value is part of the key, so a value saved elsewhere replaces the one shown.
-    # One that could not be saved stays in the field, with the reason below it.
-    saved = hashlib.sha256(str(job[name]).encode()).hexdigest()[:12]
-    key = f"application_{name}_{job['id']}_{saved}"
-    widget(label, key=key, on_change=save_field, args=(job["id"], name, key), **options)
-    problem = st.session_state.get("application_problems", {}).get(key)
-    if problem and as_sent(st.session_state[key]) != job[name]:
-        st.error(f"Not saved: {problem}")
+    autosave.field(f"/jobs/{job['id']}", name, job[name], widget, label, to_send=as_sent, **options)
 
 
 def as_sent(value):
     return value.isoformat() if isinstance(value, date) else value
-
-
-def save_field(job_id, name, key):
-    problems = st.session_state.setdefault("application_problems", {})
-    problems.pop(key, None)
-    try:
-        response = requests.patch(f"{API}/jobs/{job_id}",
-                                  json={name: as_sent(st.session_state[key])}, timeout=20)
-        if not response.ok:
-            problems[key] = reason(response)
-    except requests.RequestException as exc:
-        problems[key] = str(exc)
