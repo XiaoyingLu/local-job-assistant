@@ -1,0 +1,199 @@
+"""The Find jobs tab, with Streamlit's test tool, the real backend in this process and the job
+sites faked."""
+import pytest
+import requests
+import streamlit as st
+
+from tests.job_sites import (
+    ASHBY_API, ASHBY_BOARD, GREENHOUSE_BOARD, GREENHOUSE_LIST, LEVER_BOARD, FakeSites,
+    ashby_board, ashby_item, greenhouse_board, greenhouse_item, lever_item, lever_page,
+)
+from tests.test_applications_page import (  # noqa: F401 (backend is a fixture)
+    add_job, backend, open_page, widget,
+)
+
+CHECK = "Check for new postings"
+
+
+@pytest.fixture
+def sites(backend, monkeypatch):  # noqa: F811
+    fake = FakeSites(monkeypatch)
+    fake.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item()))
+    fake.add(lever_page(0), [lever_item(title="Cook")])
+    fake.add(ASHBY_API, ashby_board(ashby_item(title="Pilot")))
+    return fake
+
+
+def tab(page):
+    assert page.tabs[0].label == "1. Find jobs"
+    return page.tabs[0]
+
+
+def click(page, label):
+    widget(tab(page), "button", label).click().run()
+    assert not page.exception
+
+
+def paste(page, link):
+    widget(tab(page), "text_input", "Link to a job board").set_value(link)
+    click(page, "Add company")
+
+
+def shown(page, *kinds):
+    return "\n".join(m.value for kind in kinds for m in getattr(tab(page), kind)).replace("\\", "")
+
+
+def titles(page):
+    """The postings in the list, from the top."""
+    return [m.value.replace("\\", "") for m in tab(page).markdown if m.value.startswith("**")]
+
+
+def watch(backend, *links):  # noqa: F811
+    return [backend.post("/watchlist", json={"link": link}).json()["id"] for link in links]
+
+
+def test_a_company_is_added_and_its_postings_are_listed(backend, sites):  # noqa: F811
+    page = open_page()
+    assert "No companies yet" in shown(page, "info")
+    assert widget(tab(page), "button", CHECK).disabled
+    paste(page, LEVER_BOARD)
+    assert "Added Example Harbour" in shown(page, "success")
+    assert "Check the name" in shown(page, "warning")
+    assert widget(tab(page), "text_input", "Link to a job board").value == ""
+    assert titles(page) == ["**Cook**"]
+    assert "Example Harbour · Rotterdam; Remote · Remote · 2026-03-02" in shown(page, "caption")
+    assert [b.url.startswith(LEVER_BOARD + "/") for b in tab(page).link_button] == [True]
+    page.run()  # the page asks no site by itself
+    assert len(sites.requests) == 1
+    assert "Added" not in shown(page, "success")
+
+
+@pytest.mark.parametrize("link, message", [
+    ("https://www.example.com/careers", "own page cannot"),
+    ("https://jobs.lever.co/unknown", "board was not found"),
+    (GREENHOUSE_BOARD, "already on your watchlist")])
+def test_a_link_that_cannot_be_added_is_explained_and_stays(backend, sites, link, message):  # noqa: F811
+    watch(backend, GREENHOUSE_BOARD)
+    page = open_page()
+    paste(page, link)
+    assert message in shown(page, "error")
+    assert widget(tab(page), "text_input", "Link to a job board").value == link
+    assert len(backend.get("/watchlist").json()) == 1
+
+
+def test_one_button_checks_all_companies_also_when_one_fails(backend, sites, monkeypatch):  # noqa: F811
+    watch(backend, GREENHOUSE_BOARD, LEVER_BOARD, ASHBY_BOARD)
+    page = open_page()
+    sites.requests.clear()
+    sites.add(GREENHOUSE_LIST, greenhouse_board(
+        greenhouse_item(), greenhouse_item(2, "Deckhand", first_published="2025-01-01T12:00:00Z")))
+    sites.add(lever_page(0), status=503)
+    steps, progress = [], st.progress
+    monkeypatch.setattr(st, "progress", lambda value, text=None: steps.append(text) or progress(value, text))
+    click(page, CHECK)
+    assert len(sites.requests) == 3
+    assert "Checked 3 companies: 1 new posting." in shown(page, "success")
+    assert "Lever could not be read" in shown(page, "warning")
+    assert titles(page) == ["**Deckhand** :blue-badge[New]", "**Data Analyst**", "**Cook**", "**Pilot**"]
+    assert steps and all("of 3" in step for step in steps)
+
+    sites.add(lever_page(0), [])
+    click(page, CHECK)
+    assert "could not be read" not in shown(page, "warning")
+    assert titles(page) == ["**Data Analyst**", "**Pilot**", "**Deckhand**"]
+
+
+def test_a_backend_that_stops_answering_for_one_company_does_not_stop_the_check(backend, sites, monkeypatch):  # noqa: F811
+    first, second = watch(backend, GREENHOUSE_BOARD, LEVER_BOARD)
+    page = open_page()
+    send = requests.Session.request
+
+    def flaky(self, method, url, **options):
+        if url.endswith(f"/watchlist/{first}/check"):
+            raise requests.ConnectionError("lost")
+        return send(self, method, url, **options)
+    monkeypatch.setattr(requests.Session, "request", flaky)
+    sites.add(lever_page(0), [lever_item(title="Cook"), lever_item(2, "Mate")])
+    click(page, CHECK)
+    assert "Example Harbour Ltd: lost" in shown(page, "error")
+    assert "**Mate** :blue-badge[New]" in titles(page)
+
+
+def test_each_company_shows_when_it_was_read_and_why_it_failed(backend, sites):  # noqa: F811
+    [company_id] = watch(backend, GREENHOUSE_BOARD)
+    page = open_page()
+    assert "Greenhouse · 1 open posting · last read 20" in shown(page, "caption")
+    sites.add(GREENHOUSE_LIST, status=404)
+    backend.post(f"/watchlist/{company_id}/check")
+    page.run()
+    assert "last read 20" in shown(page, "caption")
+    assert "board was not found" in shown(page, "warning")
+    assert titles(page) == ["**Data Analyst**"]
+
+
+def test_a_company_is_renamed(backend, sites):  # noqa: F811
+    watch(backend, GREENHOUSE_BOARD)
+    page = open_page()
+    widget(tab(page), "text_input", "Company name").set_value("Harbour & Sons")
+    click(page, "Save name")
+    assert backend.get("/watchlist").json()[0]["name"] == "Harbour & Sons"
+    assert "Harbour & Sons · Rotterdam" in shown(page, "caption")
+    widget(tab(page), "text_input", "Company name").set_value(" ")
+    click(page, "Save name")
+    assert "Not saved" in shown(page, "error")
+    assert backend.get("/watchlist").json()[0]["name"] == "Harbour & Sons"
+
+
+def test_a_company_is_removed_only_after_asking(backend, sites):  # noqa: F811
+    watch(backend, GREENHOUSE_BOARD, LEVER_BOARD)
+    job_id = add_job(backend, "Analyst")
+    page = open_page()
+    click(page, "Remove company")
+    assert "Saved jobs stay" in shown(page, "warning")
+    assert len(backend.get("/watchlist").json()) == 2
+    click(page, "Keep company")
+    assert "Saved jobs stay" not in shown(page, "warning")
+    click(page, "Remove company")
+    click(page, "Remove this company")
+    assert len(backend.get("/watchlist").json()) == 1
+    assert len(titles(page)) == 1
+    assert "Saved jobs stay" not in shown(page, "warning")
+    assert [job["id"] for job in backend.get("/jobs").json()] == [job_id]
+
+
+def test_hundreds_of_postings_are_shown_in_parts(backend, sites):  # noqa: F811
+    sites.add(GREENHOUSE_LIST, greenhouse_board(*(
+        greenhouse_item(n, f"Job {n}", first_published=None) for n in range(1, 401))))
+    watch(backend, GREENHOUSE_BOARD)
+    page = open_page()
+    assert "400 open postings" in shown(page, "markdown")
+    assert titles(page) == [f"**Job {n}**" for n in range(1, 26)]
+    click(page, "Show 25 more")
+    assert titles(page)[-1] == "**Job 50**" and len(titles(page)) == 50
+    click(page, CHECK)  # what is new must be in sight
+    assert len(titles(page)) == 25
+
+
+def test_text_from_a_site_is_never_shown_as_markdown(backend, sites):  # noqa: F811
+    trap = "![x](https://tracker.example/x.png) <b>:red[y]</b>"
+    sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(
+        title=trap, location={"name": trap}, company_name=trap)))
+    page = open_page()
+    paste(page, GREENHOUSE_BOARD)
+    messages = [m.value for kind in ("markdown", "caption", "success", "warning")
+                for m in getattr(tab(page), kind)] + [e.label for e in tab(page).expander]
+    assert sum("tracker" in m for m in messages) >= 3
+    assert not any("![x](" in m or "<b>" in m or ":red[" in m for m in messages)
+
+
+def test_a_posting_without_a_place_says_so(backend, sites):  # noqa: F811
+    sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(location=None, first_published=None)))
+    watch(backend, GREENHOUSE_BOARD)
+    assert "Example Harbour Ltd · place not given" in shown(open_page(), "caption")
+
+
+def test_the_tab_opens_without_a_backend(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise requests.ConnectionError("refused")
+    monkeypatch.setattr(requests.Session, "request", refuse)
+    assert "Start the backend" in shown(open_page(), "info")

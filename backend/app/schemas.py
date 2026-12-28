@@ -27,6 +27,15 @@ class JobLink(BaseModel):
     """The link of a posting to import. What it may be is checked where it is read."""
     link: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
 
+COMPANY_MAX = 160
+
+class CompanyLink(JobLink):
+    """The link of a board to watch, or of one of its postings."""
+
+class CompanyName(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=COMPANY_MAX)
+
 class JobCreate(BaseModel):
     title: str = "Target role"
     company: str = ""

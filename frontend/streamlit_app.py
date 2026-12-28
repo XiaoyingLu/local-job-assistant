@@ -5,6 +5,7 @@ import streamlit as st
 import applications
 import built_files
 import checklist
+import find_jobs
 import job_import
 import saved_work
 import side_panel
@@ -334,10 +335,14 @@ jobs = applications.load_jobs()
 selected_job = applications.find_selected(jobs)
 
 saved_work_problems = st.container()  # above the tabs, so that all of them show it
-applications_tab, resume_tab, experience_tab, job_tab, draft_tab, letter_tab = st.tabs(
-    ["1. Applications", "2. Master resume", "3. Experience library", "4. Job description",
-     "5. Tailored draft", "6. Cover letter"]
+(find_tab, applications_tab, resume_tab, experience_tab, job_tab, draft_tab,
+ letter_tab) = st.tabs(
+    ["1. Find jobs", "2. Applications", "3. Master resume", "4. Experience library",
+     "5. Job description", "6. Tailored draft", "7. Cover letter"]
 )
+
+with find_tab:
+    find_jobs.show_tab()
 
 with applications_tab:
     applications.show_tab(jobs)

@@ -28,6 +28,14 @@ _Avoid_: History, session, versions
 The exact resume or letter the user says they sent. It is a record, not a source: no claim may be based on it.
 _Avoid_: Attachment, exported file, final version
 
+**Watchlist**:
+The companies whose job boards the user asked the app to read.
+_Avoid_: Feed, subscriptions
+
+**Found posting**:
+An open posting on a watched company's board that the user has neither saved nor marked "Not interested". It is not a job until it is saved.
+_Avoid_: Match, recommendation, lead
+
 **Requirement**:
 One thing a posting asks the applicant to have, be or be able to do that can be checked by itself, in the posting's own words. "SQL and Tableau" are two; "Python or R" is one.
 _Avoid_: Criterion, keyword

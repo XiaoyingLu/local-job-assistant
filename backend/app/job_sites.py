@@ -1,4 +1,5 @@
-"""Reads one posting from Greenhouse, Lever or Ashby, given its link.
+"""Reads one posting from Greenhouse, Lever or Ashby, given its link. boards.py reads whole
+boards with the same rules.
 
 The link is never requested. The board and posting id are read from it, checked, and put into
 an address on one of the fixed hosts below. What a site answers is untrusted too.
@@ -15,7 +16,6 @@ import requests
 from backend.app.posting_text import clean_line, plain_text
 from backend.app.schemas import DESCRIPTION_MIN, LOCATION_MAX, web_address
 
-PASTE = "Paste the text of the posting into the form instead."
 GREENHOUSE, LEVER, ASHBY = "Greenhouse", "Lever", "Ashby"
 # The site of each host a link may have. Greenhouse serves its EU boards from the same API.
 LINK_HOSTS = {
@@ -23,6 +23,8 @@ LINK_HOSTS = {
     "boards.eu.greenhouse.io": GREENHOUSE, "job-boards.eu.greenhouse.io": GREENHOUSE,
     "jobs.lever.co": LEVER, "jobs.eu.lever.co": LEVER, "jobs.ashbyhq.com": ASHBY,
 }
+# The hosts of the links the app builds.
+PAGE_HOSTS = {host: site for host, site in LINK_HOSTS.items() if not host.startswith("boards.")}
 SECONDS = 30  # for the whole request
 MB = 1_000_000
 # Ashby gives its whole board at once; a real one of 878 jobs was 14.5 MB.
@@ -32,84 +34,136 @@ HEADERS = {"User-Agent": "job-posting-reader", "Accept": "application/json",
 UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
-class ImportProblem(Exception):
-    """Why a posting cannot be imported, in words for the user."""
+# What reading an answer of another structure can raise.
+NONSENSE = (ValueError, KeyError, TypeError, AttributeError, RecursionError)
+
+
+class SiteProblem(Exception):
+    """Why a posting or board cannot be read, in words for the user."""
 
     def __init__(self, status: int, message: str):
-        super().__init__(f"{message} {PASTE}")
+        super().__init__(message)
         self.status = status
+
+
+@dataclass(frozen=True)
+class Board:
+    """Equal for two links to the same board, however they are written."""
+    site: str
+    key: str
+    name: str = field(compare=False)  # as the link writes it
+    eu: bool = field(compare=False)
+
+    @property
+    def address(self) -> str:
+        """Where the site's API gives the whole board."""
+        name = quote(self.name, safe="")
+        if self.site == GREENHOUSE:
+            return f"https://boards-api.greenhouse.io/v1/boards/{name}/jobs"
+        if self.site == LEVER:
+            return f"https://{'api.eu' if self.eu else 'api'}.lever.co/v0/postings/{name}"
+        return f"https://api.ashbyhq.com/posting-api/job-board/{name}"
+
+    @property
+    def link(self) -> str:
+        """The board's page for applicants."""
+        host = next(host for host, site in PAGE_HOSTS.items()
+                    if site == self.site and (".eu." in host) == self.eu)
+        return f"https://{host}/{quote(self.name, safe='')}"
 
 
 @dataclass(frozen=True)
 class PostingLink:
     """Equal for two links to the same posting, however they are written."""
-    site: str
-    board_key: str
+    board: Board
     posting_id: str
-    board: str = field(compare=False)  # as the link writes it
-    eu: bool = field(compare=False)
 
     @property
     def address(self) -> str:
-        board = quote(self.board, safe="")
-        if self.site == GREENHOUSE:
-            return f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{self.posting_id}"
-        if self.site == LEVER:
-            host = "api.eu.lever.co" if self.eu else "api.lever.co"
-            return f"https://{host}/v0/postings/{board}/{self.posting_id}"
-        return f"https://api.ashbyhq.com/posting-api/job-board/{board}"
+        # Ashby has no address for one posting.
+        return self.board.address + ("" if self.board.site == ASHBY else f"/{self.posting_id}")
+
+    @property
+    def link(self) -> str:
+        """The posting's page for applicants."""
+        jobs = "/jobs" if self.board.site == GREENHOUSE else ""
+        return f"{self.board.link}{jobs}/{self.posting_id}"
 
 
 def parse_link(link: str) -> PostingLink | None:
     """The posting a link names, or None if it is not a link to one posting on a known site."""
+    board, posting_id = read_link(link)
+    return PostingLink(board, posting_id) if posting_id else None
+
+
+def parse_board(link: str) -> Board | None:
+    """The board a link names, by itself or with one of its postings."""
+    return read_link(link)[0]
+
+
+def read_link(link: str) -> tuple[Board, str | None] | tuple[None, None]:
+    """The board and posting a link names. Both are None for a link of any other form."""
+    unknown = None, None
     try:
         parts = urlsplit(web_address(link))
         port = parts.port
         site = LINK_HOSTS.get(parts.hostname)
         if not site or "@" in parts.netloc or port not in (
                 None, 443 if parts.scheme == "https" else 80):
-            return None
+            return unknown
         path = [unquote(part, errors="strict") for part in parts.path.split("/") if part]
-        if site != GREENHOUSE:
-            board, posting_id = path[:2]
-        elif path == ["embed", "job_app"]:
+        if site == GREENHOUSE and path[:1] == ["embed"]:
             query = parse_qs(parts.query, errors="strict")
-            board, posting_id = query["for"][0], query["token"][0]
+            if path not in (["embed", "job_app"], ["embed", "job_board"]):
+                return unknown
+            board = query["for"][0]
+            posting_id = query["token"][0] if path[1] == "job_app" else None
+        elif len(path) == 1:
+            [board], posting_id = path, None
+        elif site != GREENHOUSE:
+            board, posting_id = path[:2]
         else:
             board, jobs, posting_id = path[:3]
             if jobs != "jobs":
-                return None
+                return unknown
     except (ValueError, KeyError):
-        return None
-    posting_id = posting_id.lower()
-    if not (re.fullmatch("[0-9]+", posting_id) if site == GREENHOUSE else UUID.fullmatch(posting_id)):
-        return None
+        return unknown
+    if posting_id is not None:
+        posting_id = posting_id.lower()
+        if not is_posting_id(site, posting_id):
+            return unknown
     if board.strip() in ("", ".", "..") or not board.isprintable() or any(c in board for c in "/\\%"):
-        return None
+        return unknown
     # Lever tells boards apart by case; the others do not.
-    return PostingLink(site, board if site == LEVER else board.lower(), posting_id, board,
-                       eu=".eu." in parts.hostname)
+    return Board(site, board if site == LEVER else board.lower(), board,
+                 eu=".eu." in parts.hostname), posting_id
 
 
-def is_web_address(link: str) -> bool:
+def is_posting_id(site: str, posting_id: str) -> bool:
+    return bool((re.compile("[0-9]+") if site == GREENHOUSE else UUID).fullmatch(posting_id))
+
+
+def require_web_address(link: str) -> None:
     try:
-        return bool(web_address(link))
+        if web_address(link):
+            return
     except ValueError:
-        return False
+        pass
+    raise SiteProblem(400, "This is not a full web address: it must start with https:// "
+                           "and have no spaces.")
 
 
 def read_posting(link: str) -> dict:
-    """The job fields a posting's link gives, for the user to review. Raises ImportProblem."""
+    """The job fields a posting's link gives, for the user to review. Raises SiteProblem."""
     posting = parse_link(link)
     if not posting:
-        if not is_web_address(link):
-            raise ImportProblem(400, "This is not a full web address: it must start with https:// "
-                                     "and have no spaces.")
-        raise ImportProblem(400, "Only links to one posting on Greenhouse, Lever or Ashby can be "
+        require_web_address(link)
+        raise SiteProblem(400, "Only links to one posting on Greenhouse, Lever or Ashby can be "
                                  "read, not a board or a company's own page.")
-    answer = fetch(posting)
+    site = posting.board.site
+    answer = fetch(site, posting.address, not_found(site))
     try:
-        title, company, location, description = READERS[posting.site](json.loads(answer), posting)
+        title, company, location, description = READERS[site](json.loads(answer), posting)
         title, company, location = (
             clean_line(text) if isinstance(text, str) else "" for text in (title, company, location))
         if len(description) > 2 * MB:
@@ -117,13 +171,13 @@ def read_posting(link: str) -> dict:
         description = plain_text(description)
         if not title or not description:
             raise ValueError("No title or description")
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        raise ImportProblem(502, f"The answer from {posting.site} could not be understood.") from None
+    except NONSENSE:
+        raise not_understood(site) from None
     if len(description) < DESCRIPTION_MIN:
-        raise ImportProblem(502, "The posting has too little text to save.")
+        raise SiteProblem(502, "The posting has too little text to save.")
     return {
         "title": title,
-        "company": company or company_guess(posting.board),
+        "company": company or company_guess(posting.board.name),
         "location": location[:LOCATION_MAX].strip(),
         "description": description,
         "link": link,
@@ -155,64 +209,72 @@ def read_lever(job, posting):
 
 def read_ashby(board, posting):
     for job in board["jobs"]:
-        # The id is not in Ashby's documentation, but the posting's address is.
-        named = job.get("id") or (job.get("jobUrl") or "").rstrip("/").rsplit("/", 1)[-1]
-        if named.lower() == posting.posting_id:
+        if ashby_id(job) == posting.posting_id:
             return job["title"], None, job.get("location"), job["descriptionHtml"]
-    raise not_found(posting.site)
+    raise not_found(ASHBY)
+
+
+def ashby_id(job) -> str:
+    # The id is not in Ashby's documentation, but the posting's address is.
+    return (job.get("id") or (job.get("jobUrl") or "").rstrip("/").rsplit("/", 1)[-1]).lower()
 
 
 READERS = {GREENHOUSE: read_greenhouse, LEVER: read_lever, ASHBY: read_ashby}
 
 
 def not_found(site):
-    return ImportProblem(404, f"The posting was not found on {site}; it may have been removed.")
+    return SiteProblem(404, f"The posting was not found on {site}; it may have been removed.")
 
 
-def fetch(posting: PostingLink) -> bytes:
-    """What the site answers. The limits of requests are for each read, so the request runs in
-    a thread of its own that is given up when the time for all of it is over."""
+def not_understood(site):
+    return SiteProblem(502, f"The answer from {site} could not be understood.")
+
+
+def fetch(site: str, address: str, missing: SiteProblem, deadline: float = float("inf")) -> bytes:
+    """What the site answers; missing is raised if it has nothing at the address. The limits of
+    requests are for each read, so the request runs in a thread of its own that is given up when
+    the time for all of it is over. A deadline can only shorten that time."""
     result = Future()
-    deadline = time.monotonic() + SECONDS
+    deadline = min(deadline, time.monotonic() + SECONDS)
 
     def run():
         try:
-            result.set_result(download(posting, deadline))
+            result.set_result(download(site, address, missing, deadline))
         except Exception as exc:
             result.set_exception(exc)
 
     Thread(target=run, daemon=True).start()
     try:
-        return result.result(timeout=SECONDS)
+        return result.result(timeout=max(0, deadline - time.monotonic()))
     except OutOfTime:
-        raise ImportProblem(502, f"{posting.site} took too long to answer. Try again later.") from None
+        raise SiteProblem(502, f"{site} took too long to answer. Try again later.") from None
     except (requests.RequestException, OSError):
-        raise unreadable(posting.site) from None
+        raise unreadable(site) from None
 
 
 def unreadable(site):
-    return ImportProblem(502, f"{site} could not be read. Try again later.")
+    return SiteProblem(502, f"{site} could not be read. Try again later.")
 
 
-def download(posting: PostingLink, deadline: float) -> bytes:
+def download(site: str, address: str, missing: SiteProblem, deadline: float) -> bytes:
     with requests.Session() as session:
         # Without this, requests may add a password from the user's .netrc file.
         session.trust_env = False
         session.headers.clear()
         session.headers.update(HEADERS)
-        request = session.prepare_request(requests.Request("GET", posting.address))
+        request = session.prepare_request(requests.Request("GET", address))
         with session.send(request, stream=True, allow_redirects=False,
                           timeout=SECONDS) as response:
             if response.status_code == 404:
-                raise not_found(posting.site)
+                raise missing
             if response.status_code != 200:
-                raise unreadable(posting.site)
+                raise unreadable(site)
             body = bytearray()
             # The chunks are decoded, so a small compressed answer cannot grow past the limit.
             for chunk in response.iter_content(16_384):
                 body += chunk
-                if len(body) > MAX_BYTES[posting.site]:
-                    raise ImportProblem(502, f"The answer from {posting.site} is too large to read.")
+                if len(body) > MAX_BYTES[site]:
+                    raise SiteProblem(502, f"The answer from {site} is too large to read.")
                 if time.monotonic() > deadline:
                     raise OutOfTime
             return bytes(body)

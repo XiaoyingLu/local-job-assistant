@@ -1,0 +1,198 @@
+"""The Find jobs tab: the watchlist, the button that checks its boards, and the postings found.
+
+The backend reads one board per request, so that the page can show progress and what was read is
+kept if the check is interrupted.
+"""
+from datetime import datetime
+import requests
+import streamlit as st
+from api_client import API, reason
+from job_import import as_text
+
+TIMEOUT = 135  # a little longer than the backend gives a board
+PART = 25  # how many postings are added to the list at a time
+# In the session state: messages for the next page run, as (kind, text); how many postings are
+# shown; and the company the user is asked about before it is removed.
+NOTICES, SHOWN, REMOVING = "find_jobs_notices", "find_jobs_shown", "find_jobs_removing"
+LINK = "watch_link"
+
+
+def show_tab():
+    st.subheader("Find jobs")
+    st.caption("Add the companies you like. The app reads their job boards when you add a company "
+               "or press the button, never by itself. It sends nothing about you.")
+    show_add_form()
+    try:
+        companies = load("/watchlist")
+        if st.button("Check for new postings", type="primary", disabled=not companies):
+            check_all(companies)
+            companies = load("/watchlist")
+        postings = load("/found-postings")
+    except requests.RequestException:
+        st.info("Start the backend to load your watchlist.")
+        return
+    for kind, text in st.session_state.pop(NOTICES, []):
+        getattr(st, kind)(text)
+    if not companies:
+        st.info("No companies yet. Paste the link of a job board above.")
+        return
+    show_companies(companies)
+    show_postings(postings)
+
+
+def load(path):
+    response = requests.get(f"{API}{path}", timeout=20)
+    response.raise_for_status()
+    return response.json()
+
+
+def ask(method, path, **options):
+    """The backend's answer, or None and why there is none."""
+    try:
+        response = requests.request(method, f"{API}{path}", **{"timeout": 20, **options})
+    except requests.RequestException as exc:
+        return None, str(exc)
+    return (response, None) if response.ok else (None, reason(response))
+
+
+def notice(kind, text):
+    st.session_state.setdefault(NOTICES, []).append((kind, text))
+
+
+def count(number, word):
+    return f"{number} {word if number == 1 else word + 's'}"
+
+
+def local_time(moment):
+    """A time from the backend, which gives them in UTC."""
+    return datetime.fromisoformat(moment).astimezone()
+
+
+# --- The watchlist ----------------------------------------------------------------------------
+
+def show_add_form():
+    if st.session_state.pop("clear_watch_link", False):
+        st.session_state[LINK] = ""
+    with st.form("watch_form", enter_to_submit=False):
+        link = st.text_input("Link to a job board", key=LINK, max_chars=2000,
+                             placeholder="https://",
+                             help="The link of a company's board on Greenhouse, Lever or Ashby, or "
+                                  "of any posting on it.")
+        pressed = st.form_submit_button("Add company")
+    if not pressed:
+        return
+    with st.spinner("Reading the board..."):
+        answer, problem = ask("POST", "/watchlist", json={"link": link}, timeout=TIMEOUT)
+    if problem:
+        st.error(f"Not added. {as_text(problem)}")
+        return
+    company = answer.json()
+    notice("success", f"Added {as_text(company['name'])}: "
+                      f"{count(company['open_postings'], 'open posting')}.")
+    if company["name_guessed"]:
+        notice("warning", "Check the name: the site does not give it, so it was guessed from the "
+                          "link. You can change it under “Watched companies”.")
+    st.session_state["clear_watch_link"] = True
+    st.rerun()  # the link is already on the page, so it is cleared on the next run
+
+
+def check_all(companies):
+    """Check one company after the other. A failure is kept with its company."""
+    bar = st.progress(0.0, f"Checking 1 of {len(companies)}...")
+    new = 0
+    for number, company in enumerate(companies):
+        bar.progress(number / len(companies),
+                     f"Checking {number + 1} of {len(companies)}: {as_text(company['name'])}")
+        answer, problem = ask("POST", f"/watchlist/{company['id']}/check", timeout=TIMEOUT)
+        if problem:
+            notice("error", f"{as_text(company['name'])}: {as_text(problem)}")
+        elif not answer.json()["problem"]:
+            new += answer.json()["new_postings"]
+    bar.empty()
+    st.session_state[SHOWN] = PART
+    companies_text = "1 company" if len(companies) == 1 else f"{len(companies)} companies"
+    notice("success", f"Checked {companies_text}: {count(new, 'new posting')}.")
+
+
+def show_companies(companies):
+    for company in companies:
+        if company["problem"]:  # also seen while the list below is closed
+            st.warning(f"The latest check of {as_text(company['name'])} failed: "
+                       f"{as_text(company['problem'])} Its postings are those of "
+                       f"{local_time(company['last_read']):%Y-%m-%d %H:%M}.")
+    with st.expander(f"Watched companies ({len(companies)})"):
+        for company in companies:
+            show_company(company)
+
+
+def show_company(company):
+    company_id = company["id"]
+    with st.container(border=True):
+        st.caption(" · ".join([
+            f"[{as_text(company['name'])}]({company['link']})", company["site"],
+            count(company["open_postings"], "open posting"),
+            f"last read {local_time(company['last_read']):%Y-%m-%d %H:%M}",
+            *(["the latest check failed"] if company["problem"] else [])]))
+        # The saved name is part of the key, so a name saved elsewhere replaces the one shown.
+        key = f"company_name_{company_id}_{company['name']}"
+        name = st.text_input("Company name", company["name"], key=key, max_chars=160)
+        left, right = st.columns(2)
+        if left.button("Save name", key=f"save_name_{company_id}"):
+            change(company_id, "Not saved", "PATCH", json={"name": name})
+        if right.button("Remove company", key=f"remove_{company_id}"):
+            st.session_state[REMOVING] = company_id
+        if st.session_state.get(REMOVING) == company_id:
+            st.warning(f"Stop watching {as_text(company['name'])}? Its postings leave the list. "
+                       "Saved jobs stay.")
+            left, right = st.columns(2)
+            if left.button("Remove this company", type="primary", key=f"remove_now_{company_id}"):
+                st.session_state.pop(REMOVING)
+                change(company_id, "Not removed", "DELETE")
+            if right.button("Keep company", key=f"keep_{company_id}"):
+                st.session_state.pop(REMOVING)
+                st.rerun()
+
+
+def change(company_id, failed, method, **options):
+    """Change a company and draw the page again, since what is above and below shows it too."""
+    _, problem = ask(method, f"/watchlist/{company_id}", **options)
+    if problem:
+        st.error(f"{failed}: {as_text(problem)}")
+    else:
+        st.rerun()
+
+
+# --- Found postings ---------------------------------------------------------------------------
+
+def show_postings(postings):
+    st.markdown(f"#### {count(len(postings), 'open posting')}")
+    if not postings:
+        return
+    st.caption("New ones first, then by date. The order says nothing about how well a posting "
+               "suits you.")
+    shown = st.session_state.get(SHOWN, PART)
+    for posting in postings[:shown]:
+        show_posting(posting)
+    left = len(postings) - shown
+    if left > 0:
+        st.button(f"Show {min(left, PART)} more", key="show_more_postings",
+                  on_click=show_more, args=(shown,))
+
+
+def show_more(shown):
+    st.session_state[SHOWN] = shown + PART
+
+
+def show_posting(posting):
+    with st.container(border=True):
+        text, buttons = st.columns([4, 1], vertical_alignment="center")
+        with text:
+            st.markdown(f"**{as_text(posting['title'])}**"
+                        + (" :blue-badge[New]" if posting["new"] else ""))
+            st.caption(" · ".join([
+                as_text(posting["company"]),
+                as_text("; ".join(posting["places"])) or "place not given",
+                *(["Remote"] if posting["remote"] else []),
+                *([f"{local_time(posting['date']):%Y-%m-%d}"] if posting["date"] else [])]))
+        with buttons:
+            st.link_button("Open posting", posting["link"], icon=":material/open_in_new:")
