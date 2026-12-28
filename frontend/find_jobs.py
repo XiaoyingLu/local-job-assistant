@@ -240,7 +240,7 @@ def show_postings(postings):
     heading = st.empty()
     if hidden:
         new = sum(posting["new"] for posting in hidden)
-        st.caption(f"{count(len(hidden), 'more posting')} {'is' if len(hidden) == 1 else 'are'} "
+        st.caption(f"{count(len(hidden), 'posting')} {'is' if len(hidden) == 1 else 'are'} "
                    "hidden by your filters" + (f", {new} of them new." if new else "."))
         if st.toggle("Show the hidden postings instead", key=HIDDEN, on_change=show_first_part):
             heading.markdown(f"#### {count(len(hidden), 'hidden posting')}")

@@ -210,10 +210,10 @@ def test_filters_hide_postings_at_once_and_stay_after_a_restart(backend, sites):
     set_filter(page, "text_area", EXCLUDES, "pilot\nship cook")
     assert titles(page) == ["**Data Analyst**", "**Cook**"]
     assert "2 open postings" in shown(page, "markdown")
-    assert "1 more posting is hidden by your filters." in shown(page, "caption")
+    assert "1 posting is hidden by your filters." in shown(page, "caption")
     set_filter(page, "text_area", PLACES, "Rotterdam, Netherlands")
     assert titles(page) == ["**Data Analyst**"]
-    assert "2 more postings are hidden by your filters." in shown(page, "caption")
+    assert "2 postings are hidden by your filters." in shown(page, "caption")
     set_filter(page, "checkbox", REMOTE, True)
     assert titles(page) == ["**Data Analyst**", "**Cook**"]
     page = open_page()
@@ -246,7 +246,7 @@ def test_a_check_says_how_many_new_postings_are_hidden(backend, sites):  # noqa:
     page = open_page()
     sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(), greenhouse_item(2, "Deckhand")))
     click(page, CHECK)
-    assert "1 more posting is hidden by your filters, 1 of them new." in shown(page, "caption")
+    assert "1 posting is hidden by your filters, 1 of them new." in shown(page, "caption")
     # A check shows what passes the filters again.
     set_filter(page, "toggle", HIDDEN, True)
     click(page, CHECK)
