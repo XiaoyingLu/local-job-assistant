@@ -17,7 +17,7 @@ PAGE = str(Path(__file__).parents[1] / "frontend" / "streamlit_app.py")
 SQL = "Wrote SQL queries to check inventory records."
 PRINTERS = "Answered printer tickets from 30 branch offices."
 TABLEAU = "Built Tableau reports."
-SUMMARY = "Looks after stock data."
+SUMMARY = "Looks after stock data"
 
 
 class World:
@@ -154,7 +154,7 @@ def shown(elements):
 
 def test_a_job_shows_its_own_work_and_no_other(world):
     first = world.draft(SQL)
-    world.model_answers({"role_summary": SUMMARY, "requirements": [], "keywords": []})
+    world.model_answers({"role_summary": SUMMARY})
     world.client.post(f"/jobs/{first}/analyze")
     second, empty = world.letter(), world.job()
     world.no_model()
@@ -173,7 +173,7 @@ def test_a_job_shows_its_own_work_and_no_other(world):
 
 def test_an_analysis_is_kept_for_the_job_it_was_made_for(world):
     first, second = world.job(), world.job()
-    world.model_answers({"role_summary": SUMMARY, "requirements": [], "keywords": []})
+    world.model_answers({"role_summary": SUMMARY})
     page = press(open_page(first), "Analyze requirements")
     assert SUMMARY in shown(page.markdown)
     assert SUMMARY not in shown(choose(page, second).markdown)

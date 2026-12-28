@@ -210,8 +210,8 @@ def read_requirements(description: str, model: Model = MODEL) -> list[Requiremen
     picked = answered(model.answer(PICK_PROMPT.format(posting=numbered(
         {n: line.text for n, line in lines.items()})), PICK_SCHEMA), "required")
     nice = whole_numbers(picked.get("nice_to_have"), lines)
-    chosen = {n: lines[n].text for n in picked_lines(
-        lines, [*whole_numbers(picked["required"], lines), *nice])}
+    required = whole_numbers(picked["required"], lines)
+    chosen = {n: lines[n].text for n in picked_lines(lines, [*required, *nice])}
     if not chosen:
         return []
     nice_lists = {lines[n].list_number for n in nice} - {None}

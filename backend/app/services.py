@@ -17,11 +17,11 @@ def terms(text: str) -> set[str]:
     return {token for token in tokens if len(token) > 1 and token not in STOPWORDS}
 
 def analyze_job(description: str) -> dict:
+    """The role in a few sentences. fit.make_checklist reads the requirements."""
     prompt = f"""
-Analyze this job description. Extract a concise role summary, concrete requirements,
-and keywords. Do not infer requirements absent from the text.
-Return JSON: role_summary (string), requirements (array of objects with requirement,
-importance [must-have/important/nice-to-have], keywords [array]), keywords (array).
+Summarize the role in this job description in two or three plain sentences: what the person
+does and for whom. Use only what the text says.
+Return JSON: role_summary (string).
 
 JOB DESCRIPTION:
 {description}
@@ -29,10 +29,10 @@ JOB DESCRIPTION:
     raw = generate(prompt, json_mode=True, model=settings.model_for("analyze"))
     try:
         data = json.loads(raw)
-        if not isinstance(data.get("requirements"), list):
-            raise ValueError("Missing requirements array")
-        return data
-    except (json.JSONDecodeError, ValueError, TypeError) as exc:
+        if not isinstance(data.get("role_summary"), str):
+            raise ValueError("Missing role summary")
+        return {"role_summary": data["role_summary"]}
+    except (AttributeError, ValueError, TypeError) as exc:
         raise RuntimeError(f"Invalid job analysis JSON: {raw}") from exc
 
 def format_evidence(item: dict) -> str:
