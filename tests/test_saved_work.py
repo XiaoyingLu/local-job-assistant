@@ -4,12 +4,12 @@ import json
 import sqlite3
 import pytest
 from fastapi.testclient import TestClient
-from backend.app import config, services
+from backend.app import config, fit, saved_work, services
 from backend.app.main import app
 from tests.test_letter_facts import (  # noqa: F401
     POSTING, RESUME, letters, ticked,
 )
-from tests.test_sentence_flags import api  # noqa: F401
+from tests.test_sentence_flags import RESUME as API_RESUME, api  # noqa: F401
 
 BULLET = "Wrote SQL queries to check inventory records."
 FLAGGED = "Built Tableau reports."
@@ -152,19 +152,99 @@ def test_a_reopened_draft_is_checked_against_the_sources_of_now(api):  # noqa: F
 
 # --- The analysis -----------------------------------------------------------------------------
 
-def test_the_analysis_is_kept_and_the_overlap_follows_the_resume(api):  # noqa: F811
-    job_id = api.job(description="Build dashboards with Tableau and SQL for the harbour office.")
-    api.model_writes(MODEL_ANALYSIS)
-    answer = api.client.post(f"/jobs/{job_id}/analyze").json()
-    assert "tableau" in answer["baseline_match"]["potential_gaps"]
-    assert saved(api.client, job_id)["analysis"] == answer
+SQL_LINE = "Wrote SQL queries to check inventory records after each nightly import."
+ASKED = "Requirements\n- Writes SQL queries\n- Knows Tableau\n- 3 years of office work"
 
-    no_model(api.monkeypatch)
-    api.client.post("/resume/upload", files={"file": (
-        "r.txt", b"Built Tableau dashboards with SQL.", "text/plain")})
-    analysis = saved(api.client, job_id)["analysis"]
-    assert analysis["role_summary"] == "Looks after stock data."
-    assert {"tableau", "sql"} <= set(analysis["baseline_match"]["matched_keywords"])
+
+@pytest.fixture
+def analyzed(api):  # noqa: F811
+    """A job with an analysis whose checklist suggests the resume line about SQL."""
+    api.job_id = api.job(description=ASKED)
+    api.line = next(n for n, line in enumerate(fit.source_lines(API_RESUME, []), 1)
+                    if line.fact.text == SQL_LINE)
+    api.analyze = lambda: analyze(api)
+    api.first = api.analyze()
+    return api
+
+
+def analyze(api):  # noqa: F811
+    api.model_writes(MODEL_ANALYSIS)
+    api.monkeypatch.setattr(fit.MODEL, "answer", lambda prompt, schema: json.dumps(
+        {"required": [], "nice_to_have": [], "lines": [api.line]}))
+    response = api.client.post(f"/jobs/{api.job_id}/analyze")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def mark(api, words, answer):  # noqa: F811
+    return api.client.put(f"/jobs/{api.job_id}/marks", json={"words": words, "mark": answer}).status_code
+
+
+def marks(analysis):
+    return [item["mark"] for item in analysis["checklist"]["requirements"]]
+
+
+def test_the_analysis_is_kept_with_its_checklist(analyzed):
+    checklist = analyzed.first["checklist"]
+    assert [(item["words"], [line["text"] for line in item["lines"]], item["mark"])
+            for item in checklist["requirements"]] == [
+        ("Writes SQL queries", [SQL_LINE], None), ("Knows Tableau", [SQL_LINE], None),
+        ("3 years of office work", [], None)]
+    assert checklist["sources_changed"] is False
+    assert analyzed.first["role_summary"] == "Looks after stock data."
+    assert "baseline_match" not in analyzed.first
+    analyzed.monkeypatch.setattr(fit.MODEL, "answer", lambda *a: pytest.fail("model called"))
+    assert saved(analyzed.client, analyzed.job_id)["analysis"] == analyzed.first
+
+
+def test_marks_are_kept_and_stay_after_a_new_analysis(analyzed):
+    assert mark(analyzed, "Writes SQL queries", "yes") == 204
+    assert mark(analyzed, "Knows Tableau", "no") == 204
+    assert mark(analyzed, "Knows Tableau", "partly") == 204
+    assert marks(saved(analyzed.client, analyzed.job_id)["analysis"]) == ["yes", "partly", None]
+    assert marks(analyzed.analyze()) == ["yes", "partly", None]
+    assert mark(analyzed, "Writes SQL queries", None) == 204
+    assert marks(saved(analyzed.client, analyzed.job_id)["analysis"]) == [None, "partly", None]
+
+
+def test_only_a_listed_requirement_can_be_marked_with_a_known_answer(analyzed):
+    assert mark(analyzed, "Speaks Dutch", "yes") == 404
+    assert mark(analyzed, "Knows Tableau", "maybe") == 422
+    analyzed.job_id = analyzed.job()
+    assert mark(analyzed, "Knows Tableau", "yes") == 404
+
+
+def test_a_suggested_line_that_is_gone_from_the_sources_is_not_shown(analyzed):
+    analyzed.client.post("/resume/upload", files={"file": (
+        "r.txt", API_RESUME.replace(SQL_LINE, "Wrote reports.").encode(), "text/plain")})
+    checklist = saved(analyzed.client, analyzed.job_id)["analysis"]["checklist"]
+    assert checklist["sources_changed"] is True
+    assert [item["lines"] for item in checklist["requirements"]] == [[], [], []]
+
+
+def test_a_new_verified_record_changes_the_sources_and_an_unverified_one_does_not(analyzed):
+    def changed():
+        return saved(analyzed.client, analyzed.job_id)["analysis"]["checklist"]["sources_changed"]
+
+    record = {"category": "Work", "content": "Counted stock.", "skills": [], "verified": False}
+    assert analyzed.client.post("/experience", json=record).status_code in (200, 201)
+    assert changed() is False
+    analyzed.client.post("/experience", json={**record, "verified": True,
+                                              "evidence_note": "Stock count in May"})
+    assert changed() is True
+
+
+def test_an_analysis_of_an_earlier_version_still_opens(api):  # noqa: F811
+    job_id = api.job()
+    saved_work.keep_new(job_id, saved_work.ANALYSIS, MODEL_ANALYSIS)
+    assert saved(api.client, job_id)["analysis"] == MODEL_ANALYSIS
+    assert api.client.put(f"/jobs/{job_id}/marks", json={"words": "SQL", "mark": "yes"}).status_code == 404
+
+
+def test_deleting_a_job_deletes_its_marks(analyzed):
+    mark(analyzed, "Knows Tableau", "yes")
+    analyzed.client.delete(f"/jobs/{analyzed.job_id}")
+    assert saved_work.load_marks(analyzed.job_id) == {}
 
 
 # --- Deleting and upgrading ---------------------------------------------------------------------
