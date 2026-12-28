@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException
 from backend.app.boards import find_board, name_of, read_board
 from backend.app.db import connect
 from backend.app.job_sites import Board, PostingLink, SiteProblem, parse_link
+from backend.app.posting_filters import make_filter
 from backend.app.schemas import COMPANY_MAX, CompanyLink, CompanyName
 
 router = APIRouter()
@@ -151,15 +152,17 @@ def remove_company(company_id: int):
 @router.get("/found-postings")
 def list_found_postings():
     """The open postings of all watched companies that the user has not decided on: new ones
-    first, then by date."""
+    first, then by date. Those that the user's filters hide are marked, not left out."""
     with connect() as conn:
         know_saved(conn)
+        hides = make_filter(conn)
         rows = conn.execute(f"""
             SELECT p.*, c.name AS company, c.site, c.board_key, c.board, c.eu,
                 {NEW} AS new
             FROM board_postings p JOIN watched_companies c ON c.id = p.company_id
             WHERE {TO_DECIDE} ORDER BY new DESC, p.date DESC, p.id""").fetchall()
-    return [serialize_posting(row) for row in rows]
+    postings = [serialize_posting(row) for row in rows]
+    return [{**posting, "hidden": hides(posting)} for posting in postings]
 
 
 @router.get("/not-interested")

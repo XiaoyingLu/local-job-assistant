@@ -36,6 +36,20 @@ class CompanyName(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=COMPANY_MAX)
 
+FilterTerms = Annotated[list[Annotated[str, StringConstraints(max_length=2000)]],
+                        Field(max_length=1000)]
+
+class PostingFilters(BaseModel):
+    """What hides found postings. An empty list hides nothing."""
+    model_config = ConfigDict(extra="forbid")
+    title_includes: FilterTerms = []
+    title_excludes: FilterTerms = []
+    places: FilterTerms = []
+    remote_counts: bool = False  # whether a remote posting passes the filter on places
+
+class PostingFiltersChange(PostingFilters):
+    """Only the filters that are given are changed."""
+
 class JobCreate(BaseModel):
     title: str = "Target role"
     company: str = ""

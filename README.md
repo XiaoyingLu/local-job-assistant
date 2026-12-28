@@ -90,14 +90,26 @@ A posting stays listed until you decide on it or it is taken down:
 
 A posting you saved as a job is left out, however the job's link is written. If you delete that job, the posting is listed again while it is open.
 
-**When the app contacts these sites.** Only when you add a company, which reads its board once, press "Check for new postings", which reads the boards of all companies, or press "Review and save", which imports that one posting. The addresses are those of [Importing a posting](#importing-a-posting), and a request for a board names only the board. It sends nothing about you: not your watchlist, decisions, resume, profile, saved jobs, cookies or passwords. As with any website, the site sees your internet address.
+Under "Filters" you can hide postings by words in the title and by place, for all companies at once:
+
+| Filter | A posting passes if |
+|---|---|
+| Title includes | its title has at least one of the words or phrases |
+| Title excludes | its title has none of them |
+| Places | at least one of its places has one of the words or phrases, or the site gives no place |
+| Remote also counts | (option for "Places") it is remote, whatever its place |
+
+An empty filter hides nothing. Whole words are compared, ignoring case: "intern" does not find "Internal", and "C" does not find "C++". Accents count: "Zurich" does not find "Zürich". A change takes effect at once and only hides postings. The page shows how many are hidden, and you can look at them.
+
+**When the app contacts these sites.** Only when you add a company, which reads its board once, press "Check for new postings", which reads the boards of all companies, or press "Review and save", which imports that one posting. The addresses are those of [Importing a posting](#importing-a-posting), and a request for a board names only the board. It sends nothing about you: not your watchlist, filters, decisions, resume, profile, saved jobs, cookies or passwords. As with any website, the site sees your internet address.
 
 - `GET /watchlist` / `POST /watchlist` with `{"link": "..."}` — list the companies, or add one. Adding returns 400 for an unsupported link, 404 for a missing board, 409 for one already watched, and 502 for a site that could not be reached or understood
 - `PATCH /watchlist/{id}` with `{"name": "..."}` / `DELETE /watchlist/{id}` — rename or remove a company
 - `POST /watchlist/{id}/check` — read one company's board. If that fails, the answer is still 200, with the reason in `problem`
-- `GET /found-postings` — the open postings of all companies that you have not decided on, in the order of the page
+- `GET /found-postings` — the open postings of all companies that you have not decided on, in the order of the page. `hidden` tells whether your filters hide the posting
 - `PUT /found-postings/{id}/not-interested` / `DELETE /found-postings/{id}/not-interested` — hide a posting, or undo that
 - `GET /not-interested` — the hidden postings, the latest decision first, with `open` false for closed ones
+- `GET /posting-filters` / `PATCH /posting-filters` with any of `title_includes`, `title_excludes`, `places` (lists of words or phrases) and `remote_counts` — read or change the filters
 
 The safety rules of an import apply (`backend/app/job_sites.py`, `backend/app/boards.py`). In addition:
 
@@ -636,7 +648,7 @@ After: 21 words flagged, 14 real, 4 false and 3 unlabelled. 13 of 16 paragraphs 
 - Generated content must be reviewed; the model can still make mistakes.
 - The checks look for specific words and numbers, added outcome clauses and upgraded main-clause verbs. Embellishment in other forms, such as an inflated object ("coordinated the company-wide transition" where the source mentions one team) or a verb in a subordinate clause ("a project where my role was to lead …"), is not flagged.
 - Reasoning models such as qwen3 can take minutes per request. Raise `OLLAMA_TIMEOUT` (seconds, default 600) if requests time out.
-- The watchlist, the experience library, your applications, with their drafts and letters, and the files you sent are local SQLite data. The sent files are stored inside the database file, not as separate files. Back up that file (`DATABASE_PATH`, by default `data/job_assistant.sqlite3`) if you need to preserve them, and keep the backup as private as the files themselves: it holds your contact details and sent letters in readable form.
+- The watchlist and its filters, the experience library, your applications, with their drafts and letters, and the files you sent are local SQLite data. The sent files are stored inside the database file, not as separate files. Back up that file (`DATABASE_PATH`, by default `data/job_assistant.sqlite3`) if you need to preserve them, and keep the backup as private as the files themselves: it holds your contact details and sent letters in readable form.
 
 ## Next milestones
 1. Capture real cases for more jobs (`python -m evals.capture`), label them, and keep tuning with `--recheck`: so far three real jobs are covered, all software engineering and all with one resume. Other kinds of roles and other resumes are untested.

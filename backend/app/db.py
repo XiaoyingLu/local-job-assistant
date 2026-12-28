@@ -171,6 +171,10 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,  -- in the order of the decisions
             posting INTEGER NOT NULL UNIQUE REFERENCES board_postings(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS posting_filters (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            filters TEXT NOT NULL  -- as JSON; no row while the user has set none
+        );
         """)
         # Upgrade databases created by earlier versions without losing existing data.
         add_missing_columns(conn, "experience_items", {
