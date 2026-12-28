@@ -8,7 +8,7 @@ import pytest
 import requests
 from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
-from backend.app import config, services
+from backend.app import config, fit, services
 from backend.app.main import app
 from tests.test_judge import Granite
 from tests.test_letter_facts import MIDDLE, Letters
@@ -25,6 +25,7 @@ class World:
 
     def __init__(self, client, monkeypatch):
         self.client = client
+        self.monkeypatch = monkeypatch
         self.fakes = Letters(client, monkeypatch)
         self.granite = Granite()
         self.judge_may_answer = threading.Event()
@@ -56,6 +57,8 @@ class World:
     def model_answers(self, output):
         # The fixture of Letters puts the real function back.
         services.generate = lambda *a, **k: json.dumps(output)
+        self.monkeypatch.setattr(fit.MODEL, "answer", lambda prompt, schema: json.dumps(
+            {"required": [], "nice_to_have": [], "lines": []}))
 
     def no_model(self):
         services.generate = lambda *a, **k: pytest.fail("model called")

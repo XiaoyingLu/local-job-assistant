@@ -178,6 +178,11 @@ class LetterSave(LetterRecheck):
     choices: dict | None = None
     version: int
 
+class MarkInput(BaseModel):
+    """The user's answer to one requirement of the checklist; null takes it back."""
+    words: str = Field(min_length=1)
+    mark: Literal["yes", "partly", "no"] | None
+
 class LetterInput(BaseModel):
     """What the user chose for a new letter."""
     model_config = ConfigDict(str_strip_whitespace=True)

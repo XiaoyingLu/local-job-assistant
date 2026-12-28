@@ -838,14 +838,6 @@ with job_tab:
                             + (f" `{keywords}`" if keywords else "")
                         )
 
-                baseline = analysis.get("baseline_match", {})
-                if baseline:
-                    overlap = baseline.get("keyword_overlap", 0)
-                    st.markdown("**Keyword overlap with your resume**")
-                    st.progress(overlap / 100, text=f"{overlap}% match")
-                    gaps = baseline.get("potential_gaps", [])
-                    if gaps:
-                        st.caption("Missing keywords: " + ", ".join(gaps[:20]))
     except requests.RequestException as exc:
         st.error(str(exc))
 

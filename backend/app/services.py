@@ -16,18 +16,6 @@ def terms(text: str) -> set[str]:
     tokens = (token.rstrip(".-").lower() for token in re.findall(r"[A-Za-z][A-Za-z0-9+#.-]{1,}", text))
     return {token for token in tokens if len(token) > 1 and token not in STOPWORDS}
 
-def baseline_match(job_description: str, resume_text: str) -> dict:
-    """Keyword overlap that treats plurals, verb forms and known synonyms as matches."""
-    job_keys = keyed_terms(job_description, terms(job_description))
-    resume_keys = key_set(resume_text, terms(resume_text))
-    matched = sorted(word for key, word in job_keys.items() if key in resume_keys)
-    missing = sorted(word for key, word in job_keys.items() if key not in resume_keys)
-    return {
-        "matched_keywords": matched,
-        "potential_gaps": missing,
-        "keyword_overlap": round(len(matched) / max(len(job_keys), 1) * 100)
-    }
-
 def analyze_job(description: str) -> dict:
     prompt = f"""
 Analyze this job description. Extract a concise role summary, concrete requirements,

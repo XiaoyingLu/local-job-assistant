@@ -60,3 +60,19 @@ def load(job_id: int) -> dict:
         work[name] = row and {name: json.loads(row["output"]), "version": row["version"],
                               "choices": json.loads(row["choices"] or "null")}
     return work
+
+
+# --- The user's marks on the checklist ---------------------------------------------------
+# Kept apart from the analysis, so that they stay when the job is analyzed again.
+
+def keep_mark(job_id: int, words: str, mark: str | None) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM requirement_marks WHERE job_id=? AND words=?", (job_id, words))
+        if mark:
+            conn.execute("INSERT INTO requirement_marks VALUES (?, ?, ?)", (job_id, words, mark))
+
+
+def load_marks(job_id: int) -> dict[str, str]:
+    with connect() as conn:
+        return {row["words"]: row["mark"] for row in conn.execute(
+            "SELECT words, mark FROM requirement_marks WHERE job_id=?", (job_id,))}

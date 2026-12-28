@@ -1,5 +1,5 @@
-from backend.app.matching import GENERIC_KEYS, canonical, keyed_terms
-from backend.app.services import baseline_match, check_claim, terms
+from backend.app.matching import GENERIC_KEYS, canonical, key_set, keyed_terms
+from backend.app.services import check_claim, terms
 
 
 def test_inflections_share_a_key():
@@ -31,13 +31,13 @@ def test_phrase_words_are_not_matched_separately():
     assert canonical("learning") not in keys
 
 
-def test_baseline_match_uses_synonyms_and_keeps_job_wording():
-    result = baseline_match(
-        "Run k8s clusters and ML pipelines in Python.",
-        "Built machine learning pipeline on Kubernetes with Python",
-    )
-    assert {"k8s", "ml", "pipelines", "python"} <= set(result["matched_keywords"])
-    assert "clusters" in result["potential_gaps"]
+def test_job_terms_use_synonyms_and_keep_their_wording():
+    text = "Run k8s clusters and ML pipelines in Python."
+    source = "Built machine learning pipeline on Kubernetes with Python"
+    shared = {word for key, word in keyed_terms(text, terms(text)).items()
+              if key in key_set(source, terms(source))}
+    assert {"k8s", "ml", "pipelines", "python"} <= shared
+    assert "clusters" not in shared
 
 
 def test_claim_check_accepts_reworded_terms():

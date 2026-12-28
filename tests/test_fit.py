@@ -1,10 +1,10 @@
-"""What a posting asks for and which source lines back it, with the model faked."""
+"""What a posting asks for and which source lines may help, with the model faked."""
 import json
 
 import pytest
 
 from backend.app import fit
-from backend.app.fit import CHECK, NOT_SHOWN, RELATED, SHOWN, Requirement
+from backend.app.fit import Requirement
 
 RESUME = """Robin Vale
 Support Analyst | robin@mail.test
@@ -41,27 +41,17 @@ def line(text):
     return next(found for found in LINES if text in found.shown_text)
 
 
-def settle(words, *cited, proposed=SHOWN, **options):
-    return fit.settle(Requirement(words, **options), proposed, [line(text) for text in cited])
-
-
 class Model:
     """Answers the questions, and keeps the prompts."""
 
-    def __init__(self, required=(), nice=(), kinds=(), result=None, sure=1.0):
-        self.sure = sure
+    def __init__(self, required=(), nice=(), lines=()):
         self.answers = {"required": {"required": list(required), "nice_to_have": list(nice)},
-                        "items": {"items": list(kinds)},
-                        "result": result or {"lines": [], "result": NOT_SHOWN}}
+                        "lines": {"lines": list(lines)}}
         self.prompts = []
 
     def answer(self, prompt, schema):
         self.prompts.append(prompt)
         return json.dumps(self.answers[next(key for key in schema["required"] if key in self.answers)])
-
-    def yes(self, prompt):
-        self.prompts.append(prompt)
-        return self.sure
 
 
 def number(text):
@@ -73,9 +63,9 @@ def number(text):
 def test_requirements_are_the_postings_own_words_in_its_order():
     model = Model([number("fluent"), number("SQL")], [number("degree")])
     found = fit.read_requirements(POSTING, model)
-    assert [r.words for r in found if "Oslo" not in r.words and r.words != "Curiosity"] == [
+    assert [r.words for r in found if "Oslo" not in r.words] == [
         "Experience writing SQL queries", "You are fluent in R", "have experience with Tableau",
-        "A degree in physics", "at least 2 years of lab work"]
+        "Curiosity", "A degree in physics", "at least 2 years of lab work"]
     assert [r.words for r in found if r.nice_to_have] == [
         "A degree in physics", "at least 2 years of lab work"]
     assert all(r.words in fit.flat(POSTING) for r in found)
@@ -86,10 +76,15 @@ def test_a_line_that_does_not_exist_or_is_a_heading_is_dropped():
     assert [r.words for r in fit.read_requirements(posting, Model([99, -1, 1, 2, 3]))] == ["Curiosity"]
 
 
-def test_a_tool_the_line_does_not_name_is_dropped():
-    model = Model([number("SQL")], kinds=[
-        {"line": 1, "kind": "ability", "tools": ["Kafka", "SQL", "queries"]}])
-    assert fit.read_requirements(POSTING, model)[0].tools == ("SQL",)
+def test_a_list_under_a_heading_for_requirements_is_taken_whole():
+    posting = "Qualifications\n- Python\n- Go\n\nBonus points:\n- Rust\n\nBenefits\n- Lunch"
+    assert fit.read_requirements(posting, Model()) == [
+        Requirement("Python"), Requirement("Go"), Requirement("Rust", nice_to_have=True)]
+
+
+def test_the_same_words_are_listed_once():
+    posting = "Knows SQL\nWe make shelves.\nKnows SQL"
+    assert [r.words for r in fit.read_requirements(posting, Model([1, 3]))] == ["Knows SQL"]
 
 
 def test_a_list_is_taken_whole_when_most_of_it_is_picked():
@@ -126,7 +121,7 @@ def test_an_answer_that_is_not_the_asked_json_is_an_error(answer):
         fit.read_requirements(POSTING, model)
 
 
-# --- Results ---------------------------------------------------------------------------
+# --- Lines that may help ---------------------------------------------------------------
 
 def test_the_sources_are_the_lines_without_name_and_headings():
     texts = [found.shown_text for found in LINES]
@@ -134,48 +129,10 @@ def test_the_sources_are_the_lines_without_name_and_headings():
     assert "Coursework: cleaned survey data in R. (Skills: R, pandas)" in texts
 
 
-def test_a_shown_requirement_cites_the_source_line_itself():
-    model = Model(result={"lines": [1, 1, 99], "result": SHOWN})
-    lines = [line("SQL queries")]
-    found = fit.match(Requirement("Experience writing SQL queries"), lines, model)
-    assert (found["result"], [x["text"] for x in found["lines"]]) == (
-        SHOWN, ["Wrote SQL queries to check inventory records."])
-
-
-def test_a_requirement_without_an_existing_line_is_not_shown():
-    model = Model(result={"lines": [99], "result": SHOWN})
-    found = fit.match(Requirement("Experience writing SQL queries"), LINES, model)
-    assert (found["result"], found["lines"]) == (NOT_SHOWN, [])
-
-
-@pytest.mark.parametrize("sure, result", [(0.05, RELATED), (0.06, SHOWN)])
-def test_shown_needs_a_second_look_at_the_cited_lines_alone(sure, result):
-    model = Model(result={"lines": [1], "result": SHOWN}, sure=sure)
+def test_only_existing_lines_are_suggested_each_once():
     lines = [line("SQL queries"), line("printer")]
-    assert fit.match(Requirement("Writes SQL"), lines, model)["result"] == result
-    assert "printer" in model.prompts[0] and "printer" not in model.prompts[1]
-
-
-def test_praise_and_added_traits_need_no_proof():
-    assert fit.without_praise("Excellent communication skills, with a passion for retail") == (
-        "communication skills")
-    assert fit.without_praise("Work with a team in goods transport") == "Work with a team in goods transport"
-
-
-@pytest.mark.parametrize("words, result", [
-    ("Excellent communication and interpersonal skills, with a passion for retail", SHOWN),
-    ("Great oral and written communication skills", SHOWN),
-    ("Communication skills with executives", RELATED),
-    ("Strong organisational skills", RELATED)])
-def test_communication_alone_needs_no_second_look(words, result):
-    model = Model(result={"lines": [1], "result": SHOWN}, sure=0.0)
-    assert fit.match(Requirement(words), [line("printer")], model)["result"] == result
-
-
-def test_an_attitude_is_for_the_user_to_check_without_asking():
-    model = Model()
-    assert fit.match(Requirement("Curiosity", attitude=True), LINES, model)["result"] == CHECK
-    assert model.prompts == []
+    model = Model(lines=[2, 2, 99, 0, 1])
+    assert fit.lines_for(Requirement("Writes SQL"), lines, model) == [lines[1], lines[0]]
 
 
 @pytest.mark.parametrize("words", [
@@ -183,47 +140,27 @@ def test_an_attitude_is_for_the_user_to_check_without_asking():
     "Eligible to work in the EU", "Willing and able to travel occasionally",
     "This role will be based in our Oslo office", "three days in the office", "Location: Oslo",
     "Work authorization is required", "Weekend shifts", "candidates who are based in Oslo"])
-def test_what_no_line_settles_is_for_the_user_to_check(words):
-    assert settle(words, "SQL queries") == CHECK
+def test_no_line_is_suggested_for_what_no_line_settles(words):
+    model = Model(lines=[1])
+    assert fit.lines_for(Requirement(words), LINES, model) == [] == model.prompts
 
 
 @pytest.mark.parametrize("words", [
     "Experience working in SQL", "Experience with location data", "A background in the travel industry",
     "Experience with evidence-based support"])
-def test_a_similar_word_does_not_make_it_one_to_check(words):
-    assert settle(words, "SQL queries") == SHOWN
+def test_a_similar_word_does_not_hide_the_lines(words):
+    assert fit.lines_for(Requirement(words), LINES, Model(lines=[1])) == [LINES[0]]
 
 
-def test_a_tool_no_cited_line_names_is_only_related():
-    assert settle("Skilled in Tableau", "SQL queries", tools=("Tableau",)) == RELATED
-    assert settle("Skilled in MySQL", "SQL queries") == RELATED
-    assert settle("Skilled in SQL", "SQL queries", tools=("SQL",)) == SHOWN
-    assert settle("Knowledge of R", "SQL queries") == RELATED
-    assert settle("Knowledge of R", "survey data") == SHOWN
+def test_a_checklist_has_the_words_and_lines_but_no_result():
+    n = LINES.index(line("survey data")) + 1
+    made = fit.make_checklist("Requirements\n- Fluent in R", RESUME, [RECORD], Model(lines=[n]))
+    assert made["requirements"] == [{"words": "Fluent in R", "nice_to_have": False, "lines": [{
+        "type": "evidence", "record_id": 7, "text": "Coursework: cleaned survey data in R.",
+        "employer": "Evening College", "label": "coursework"}]}]
 
 
-def test_one_of_the_alternatives_is_enough_but_joined_tools_all_count():
-    assert settle("Skilled in SQL or Looker", "SQL queries", tools=("SQL", "Looker")) == SHOWN
-    assert settle("Skilled in SQL and Looker", "SQL queries", tools=("SQL", "Looker")) == RELATED
-
-
-def test_study_and_lists_of_skills_do_not_show_experience():
-    assert settle("Experience with R", "survey data") == RELATED
-    assert settle("You are proficient in R", "survey data") == RELATED
-    assert settle("Experience with Tableau", "SQL, Tableau") == RELATED
-    assert settle("Knowledge of Tableau", "SQL, Tableau") == SHOWN
-    assert settle("Experience with SQL", "SQL, Tableau", "SQL queries") == SHOWN
-
-
-def test_a_degree_is_shown_by_the_line_that_names_it():
-    assert settle("A degree in physics", "BSc Physics") == SHOWN
-    assert settle("BS or MS from a technical field", "BSc Physics") == SHOWN
-    assert settle("A degree in physics", "SQL queries") == RELATED
-    model = Model(result={"lines": [1], "result": SHOWN}, sure=0.0)
-    assert fit.match(Requirement("B.S. or M.S in Physics"), [line("BSc Physics")], model)[
-        "result"] == SHOWN
-
-
-def test_the_app_never_raises_what_the_model_said():
-    assert settle("Skilled in SQL", "SQL queries", proposed=RELATED) == RELATED
-    assert settle("Skilled in SQL", "SQL queries", proposed=NOT_SHOWN) == NOT_SHOWN
+def test_without_sources_the_requirements_are_still_listed():
+    model = Model(lines=[1])
+    made = fit.make_checklist("Requirements\n- Fluent in R", "", [], model)
+    assert (made["requirements"][0]["lines"], len(model.prompts)) == ([], 1)
