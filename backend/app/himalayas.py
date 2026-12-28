@@ -28,7 +28,7 @@ PAGE = re.compile(r"https://himalayas\.app(/companies/([A-Za-z0-9_-]+)/jobs/[A-Z
 class SearchPosting:
     guid: str
     title: str
-    company: str
+    company: str  # "" if the site gives none
     countries: tuple[str, ...]  # those it is open to; none if it is open worldwide
     date: str | None  # in UTC, as 2026-03-02T12:00:00+00:00
     expires: str | None
@@ -36,25 +36,32 @@ class SearchPosting:
 
 
 def search(words: str, country: str, worldwide: bool) -> tuple[list[SearchPosting], bool]:
-    """The best matches, and whether they are all there are. A page can be short before the end,
-    so only an empty one is the last."""
+    """The first results in the site's own order of relevance, and whether they are certainly all
+    there are. A page can be short before the end, so only an empty one is the last."""
     asked = {"q": words, "country": country, "sort": "relevant", "ai_training": "hide"}
     if not worldwide:  # "worldwide=true" would leave out all the others
         asked["exclude_worldwide"] = "true"
     deadline = time.monotonic() + SECONDS
     postings = {}  # by guid, since results can shift from one page to the next
+    total = None  # how many results the site says there are, the highest of its counts
     for page in range(1, MAX_PAGES + 1):
         address = f"https://{HOST}/jobs/api/search?{urlencode({**asked, 'page': page})}"
         answer = fetch(HIMALAYAS, address, refusals(), deadline)
         try:
-            found = [posting(job) for job in as_list(json.loads(answer)["jobs"])]
+            results = json.loads(answer)
+            found = [posting(job) for job in as_list(results["jobs"])]
+            count = results.get("totalCount")
         except NONSENSE:
             raise not_understood(HIMALAYAS) from None
+        if type(count) is int and count >= 0:
+            total = max(count, total or 0)
         if not found:
-            return list(postings.values()), True
+            # With fewer than it counts, one may have shifted to a page that was already read.
+            return list(postings.values()), total is None or len(postings) >= total
         for item in found:
             postings.setdefault(item.guid, item)
-    return list(postings.values()), False
+    # The count is an estimate, up to a day old. With more than it counts, it is out of date.
+    return list(postings.values()), len(postings) == total
 
 
 def read_posting(guid: str) -> dict:
@@ -76,7 +83,7 @@ def read_posting(guid: str) -> dict:
                       ", ".join(item.countries) or "Worldwide", description)
 
 
-def same_for_a_posting(link: str) -> str:
+def posting_key(link: str) -> str:
     """The guid of the posting a link names, so without a tracking code; any other link as it is."""
     try:
         parts = urlsplit(link)
@@ -95,11 +102,11 @@ def refusals() -> dict[int, SiteProblem]:
 
 
 def posting(job) -> SearchPosting:
-    guid, title = job["guid"], clean_line(job["title"])
+    guid, title, company = job["guid"], clean_line(job["title"]), job.get("companyName")
     if not isinstance(guid, str) or not guid or not title:
         raise ValueError("No guid or title")
     return SearchPosting(
-        guid, title, clean_line(job["companyName"]),
+        guid, title, clean_line(company) if isinstance(company, str) else "",
         tuple(filter(None, map(clean_line, as_list(job.get("locationRestrictions") or [])))),
         moment(job.get("pubDate")), moment(job.get("expiryDate")),
         own_link(job.get("applicationLink")))

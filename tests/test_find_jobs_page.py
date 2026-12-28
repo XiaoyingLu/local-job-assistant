@@ -11,8 +11,8 @@ from backend.app import config
 from tests.job_sites import (
     ASHBY_API, ASHBY_BOARD, GREENHOUSE_API, GREENHOUSE_BOARD, GREENHOUSE_LINK, GREENHOUSE_LIST,
     LEVER_BOARD, FakeSites, add_search, ashby_board, ashby_item, greenhouse, greenhouse_board,
-    greenhouse_item, himalayas_address, himalayas_guid, himalayas_item, himalayas_job, lever, lever_item, lever_page, search_page,
-    uuid,
+    greenhouse_item, himalayas_address, himalayas_guid, himalayas_item, himalayas_job, lever,
+    lever_item, lever_page, search_page, uuid,
 )
 from tests.pages import tab
 from tests.test_applications_page import (  # noqa: F401 (backend is a fixture)
@@ -587,6 +587,29 @@ def test_postings_of_searches_are_open_worldwide_or_without_a_link(backend, hima
     assert "Ltd · Worldwide · Remote" in shown(page, "caption")
     assert not find_tab(page).link_button
     assert "does not apply to postings found by a search" in shown(page, "caption")
+
+
+def test_saving_a_search_unchanged_runs_it(backend, himalayas):  # noqa: F811
+    himalayas.add(search_page(), status=429)
+    save_search(backend)
+    page = open_page()
+    assert "too many requests" in shown(page, "warning")
+    add_search(himalayas, [himalayas_item()])
+    click(page, "Save and run")
+    assert "Ran the search “data analyst” (Canada): 1 open posting to decide on." in shown(page, "success")
+    assert titles(page) == ["**Data Analyst**"] and not find_tab(page).warning
+
+
+def test_a_posting_of_a_search_without_a_company_says_so(backend, himalayas):  # noqa: F811
+    add_search(himalayas, [himalayas_item(companyName=None)])
+    save_search(backend)
+    page = open_page()
+    assert "company not given · Canada · Remote" in shown(page, "caption")
+    himalayas.add(himalayas_address(), himalayas_job(companyName=None))
+    click(page, "Review and save")
+    assert filled_in(page)["company"] == "Example Harbour"
+    click(page, "Not interested")
+    assert "company not given · Canada · Remote" in shown(page, "caption")
 
 
 def test_text_from_himalayas_is_never_shown_as_markdown(backend, himalayas):  # noqa: F811

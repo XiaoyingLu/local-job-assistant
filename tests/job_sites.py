@@ -161,12 +161,15 @@ def himalayas_item(number=1, title="Data Analyst", **changes):
             **changes}
 
 
-def add_search(sites, *pages, **search):
-    """Serve a search's results in these pages, and an empty one after them."""
+def add_search(sites, *pages, total=None, **search):
+    """Serve a search's results in these pages, and an empty one after them. The total is what
+    the site says it has, by default as many as the pages have."""
+    if total is None:
+        total = len({item["guid"] for items in pages for item in items})
     for number, items in enumerate([*pages, []], start=1):
         sites.add(search_page(number, **search), {
             "comments": "Search results come 20 to a page.", "updatedAt": 1772452800, "offset": 0,
-            "limit": 20, "totalCount": 208, "jobs": list(items)})
+            "limit": 20, "totalCount": total, "jobs": list(items)})
 
 
 def himalayas_address(number=1):

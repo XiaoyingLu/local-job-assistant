@@ -276,14 +276,47 @@ def test_new_postings_come_first_then_the_latest_date_also_among_those_of_boards
 
 def test_a_posting_leaves_when_a_run_that_read_everything_no_longer_has_it(client, sites):
     search_id = save(client)["id"]
-    add_search(sites, *([himalayas_item(n, f"Data Analyst {n}")] for n in range(2, 7)))
-    assert run(client, search_id)["open_postings"] == 6  # five full pages: there may be more
+    add_search(sites, *([himalayas_item(n, f"Data Analyst {n}")] for n in range(2, 7)), total=6)
+    assert run(client, search_id)["open_postings"] == 6  # the site has more than was read
     assert "Data Analyst" in titles(client)
     add_search(sites, [himalayas_item(2)])
     assert run(client, search_id)["open_postings"] == 1
     add_search(sites, [himalayas_item(2), himalayas_item()])  # seen before, so not new
     assert run(client, search_id)["new_postings"] == 0
     assert len(found(client)) == 2
+
+
+def closes(client, sites, *pages, total):
+    """Whether a posting that a run finds no more leaves the list, given the site's total."""
+    add_search(sites, [himalayas_item(99)])
+    search_id = save(client)["id"]
+    add_search(sites, *pages, total=total)
+    assert run(client, search_id)["problem"] == ""
+    return himalayas_guid(99) + "?utm_source=api" not in [p["link"] for p in found(client)]
+
+
+FIVE_PAGES = [[himalayas_item(n)] for n in range(1, 6)]
+
+
+@pytest.mark.parametrize("pages, total, closed", [
+    (FIVE_PAGES, 5, True),  # without an empty page, since a sixth is not read
+    (FIVE_PAGES, 6, False),
+    (FIVE_PAGES, 4, False),  # the count is out of date, so there may be more
+    (FIVE_PAGES[:2], 2, True),
+    (FIVE_PAGES[:2], 1, True),
+    (FIVE_PAGES[:2], 3, False),  # one was lost when the results shifted
+    ([[himalayas_item(1)], [himalayas_item(1)]], 2, False),
+    ([], 1, False), ([], 0, True)])
+def test_a_missing_posting_only_leaves_if_all_that_the_site_counts_were_read(
+        client, sites, pages, total, closed):
+    assert closes(client, sites, *pages, total=total) is closed
+
+
+@pytest.mark.parametrize("total", ["2", -1, True, 1.5, {}])
+def test_without_a_usable_count_an_empty_page_is_the_end(client, sites, total):
+    assert closes(client, sites, *FIVE_PAGES[:2], total=total) is True
+    client.delete("/searches/1")
+    assert closes(client, sites, *FIVE_PAGES, total=total) is False
 
 
 def test_a_posting_whose_title_no_longer_fits_leaves(client, sites):
@@ -324,11 +357,27 @@ def test_a_changed_search_runs_and_forgets_what_only_it_found(client, sites):
     assert sorted(titles(client)) == ["Data Analyst", "Pilot"]
 
 
-def test_a_change_that_changes_nothing_neither_runs_nor_forgets(client, sites):
+def test_saving_a_search_unchanged_runs_it_once_and_forgets_nothing(client, sites):
     search = save(client)
+    add_search(sites, [himalayas_item(2)], total=2)
     sites.requests.clear()
-    assert change(client, search["id"], **SEARCH) == search
-    assert sites.requests == [] and len(found(client)) == 1
+    again = change(client, search["id"], **SEARCH, worldwide=True, all_titles=False)
+    assert (again["changed_at"], again["new_postings"]) == (search["changed_at"], 1)
+    assert titles(client) == ["new Data Analyst", "Data Analyst"]
+    assert [r.url for r in sites.requests] == [search_page(1), search_page(2)]
+    sites.requests.clear()
+    change(client, search["id"], paused=True)
+    change(client, search["id"], **SEARCH)
+    change(client, search["id"], paused=False)
+    assert sites.requests == [] and len(found(client)) == 2
+
+
+def test_a_search_whose_first_run_failed_can_be_run_by_saving_it_again(client, sites):
+    sites.add(search_page(), status=429)
+    search_id = save(client)["id"]
+    add_search(sites, [himalayas_item()])
+    again = change(client, search_id, **SEARCH)
+    assert (again["problem"], again["open_postings"], again["new_postings"]) == ("", 1, 0)
 
 
 def test_a_changed_search_that_fails_has_no_postings_of_the_old_one(client, sites):
@@ -438,6 +487,16 @@ def test_a_closed_posting_that_was_marked_says_so(client, sites):
     add_search(sites)
     run(client, search_id)
     assert [p["open"] for p in not_interested(client)] == [False]
+
+
+@pytest.mark.parametrize("company", [None, 5, "missing"])
+def test_a_result_without_a_company_does_not_fail_the_search(client, sites, company):
+    item = himalayas_item(2, "Senior Data Analyst", companyName=company)
+    if company == "missing":
+        del item["companyName"]
+    add_search(sites, [himalayas_item(), item])
+    assert (save(client)["problem"], len(found(client))) == ("", 2)
+    assert [p["company"] for p in found(client)] == ["Example Harbour Ltd", ""]
 
 
 # --- Review and save --------------------------------------------------------------------------
@@ -587,15 +646,15 @@ def watch(client):
 
 
 def sources(client):
-    return [p.get("source", "board") for p in found(client)]
+    return [p["source"] for p in found(client)]
 
 
 def test_a_posting_that_is_also_on_a_watched_board_is_listed_once(client, sites):
     add_search(sites, [himalayas_item(), himalayas_item(2, "Senior Data Analyst")])
     search_id = save(client)["id"]
     company_id = watch(client)
-    assert [(p["title"], p.get("source")) for p in found(client)] == [
-        ("Data Analyst", None), ("Senior Data Analyst", "Himalayas")]
+    assert [(p["title"], p["source"]) for p in found(client)] == [
+        ("Data Analyst", "Greenhouse"), ("Senior Data Analyst", "Himalayas")]
     assert counts(client) == [(1, 0)]
     # Another company of the same title is not a double.
     client.patch(f"/watchlist/{company_id}", json={"name": "Example Bay"})
@@ -608,7 +667,7 @@ def test_a_posting_that_is_also_on_a_watched_board_is_listed_once(client, sites)
     client.post(f"/watchlist/{company_id}/check")
     assert run(client, search_id)["new_postings"] == 0
     assert titles(client) == ["new Data Analyst II", "Data Analyst"]
-    assert sources(client) == ["board", "board"]
+    assert sources(client) == ["Greenhouse", "Greenhouse"]
 
 
 @pytest.mark.parametrize("on_board, found_by_search, same", [
@@ -630,7 +689,17 @@ def test_companies_and_titles_are_compared_by_their_words(client, sites, on_boar
     add_search(sites, [himalayas_item(companyName=found_by_search[0], title=found_by_search[1])])
     watch(client)
     save(client)
-    assert sorted(sources(client)) == (["board"] if same else ["Himalayas", "board"])
+    assert sorted(sources(client)) == (["Greenhouse"] if same else ["Greenhouse", "Himalayas"])
+
+
+def test_a_posting_without_a_company_is_never_a_double(client, sites):
+    # No name can be guessed from this board's link, so its company has none either.
+    sites.add(GREENHOUSE_LIST.replace("exampleharbour", "-"),
+              greenhouse_board(greenhouse_item(company_name="")))
+    company = client.post("/watchlist", json={"link": GREENHOUSE_BOARD.replace("exampleharbour", "-")})
+    assert company.json()["name"] == ""
+    add_search(sites, [himalayas_item(companyName=None)])
+    assert save(client)["open_postings"] == 1 and len(found(client)) == 2
 
 
 def test_a_double_is_left_out_also_after_a_decision_on_the_one_of_the_board(client, sites):
@@ -647,7 +716,7 @@ def test_a_double_is_left_out_also_after_a_decision_on_the_one_of_the_board(clie
 def test_a_double_is_listed_again_without_the_one_of_the_board(client, sites, ends):
     search_id = save(client)["id"]
     company_id = watch(client)
-    assert sources(client) == ["board"]
+    assert sources(client) == ["Greenhouse"]
     if ends == "closed":
         sites.add(GREENHOUSE_LIST, greenhouse_board())
         client.post(f"/watchlist/{company_id}/check")

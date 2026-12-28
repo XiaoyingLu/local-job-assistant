@@ -13,7 +13,8 @@ FORMS = set("""
 
 def know_doubles(conn) -> None:
     """Let queries on this connection ask is_double(company, title): whether a watched board has
-    an open posting of that company and title, whatever the user decided on it."""
+    an open posting of that company and title, whatever the user decided on it. A posting without
+    a company is none."""
     # Boards can have thousands of postings, so only those of companies that searches found.
     found = {company_words(row["company"])
              for row in conn.execute("SELECT DISTINCT company FROM search_postings")}
@@ -23,7 +24,7 @@ def know_doubles(conn) -> None:
         if company in found:
             on_boards.update((company, title_words(row["title"])) for row in conn.execute(
                 "SELECT title FROM board_postings WHERE open AND company_id=?", (watched["id"],)))
-    conn.create_function("is_double", 2, lambda company, title: bool(on_boards) and (
+    conn.create_function("is_double", 2, lambda company, title: bool(company and on_boards) and (
         company_words(company), title_words(title)) in on_boards)
 
 

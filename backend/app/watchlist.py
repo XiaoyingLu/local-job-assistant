@@ -192,5 +192,5 @@ def require_posting(conn, posting: int) -> None:
 def serialize_posting(row) -> dict:
     return {**{name: row[name] for name in ("id", "company_id", "company", "title", "date")},
             "places": json.loads(row["places"]), "remote": bool(row["remote"]),
-            "new": bool(row["new"]),
+            "new": bool(row["new"]), "source": row["site"],
             "link": PostingLink(board_of(row), row["posting_id"]).link}

@@ -5,6 +5,7 @@ import re
 import unicodedata
 from fastapi import APIRouter
 from backend.app.db import connect
+from backend.app.job_sites import HIMALAYAS
 from backend.app.schemas import PostingFilters, PostingFiltersChange
 
 router = APIRouter()
@@ -68,7 +69,7 @@ def make_filter(conn):
     def hides(posting: dict) -> bool:
         title = posting["title"]
         # A posting found by a search has countries instead: the search says where.
-        places = posting.get("places")
+        places = [] if posting["source"] == HIMALAYAS else posting["places"]
         if (included and not included(title)) or (excluded and excluded(title)):
             return True
         # Without a place, the site just did not say where it is.

@@ -107,7 +107,7 @@ An empty filter hides nothing. Whole words are compared, ignoring case: "intern"
 - `GET /watchlist` / `POST /watchlist` with `{"link": "..."}` — list the companies, or add one. Adding returns 400 for an unsupported link, 404 for a missing board, 409 for one already watched, and 502 for a site that could not be reached or understood
 - `PATCH /watchlist/{id}` with `{"name": "..."}` / `DELETE /watchlist/{id}` — rename or remove a company
 - `POST /watchlist/{id}/check` — read one company's board. If that fails, the answer is still 200, with the reason in `problem`
-- `GET /found-postings` — the open postings of all companies and saved searches that you have not decided on, in the order of the page. `hidden` tells whether your filters hide the posting
+- `GET /found-postings` — the open postings of all companies and saved searches that you have not decided on, in the order of the page. `source` names the site, and `hidden` tells whether your filters hide the posting
 - `PUT /found-postings/{id}/not-interested` / `DELETE /found-postings/{id}/not-interested` — hide a posting, or undo that
 - `GET /not-interested` — the hidden postings, the latest decision first, with `open` false for closed ones
 - `GET /posting-filters` / `PATCH /posting-filters` with any of `title_includes`, `title_excludes`, `places` (lists of words or phrases) and `remote_counts` — read or change the filters
@@ -121,20 +121,20 @@ The safety rules of an import apply (`backend/app/job_sites.py`, `backend/app/bo
 ### Searching for remote jobs
 In the "Find jobs" tab, save a search with the words of a job title and the country you live in, by its English name. It looks for remote jobs open to applicants in that country on [Himalayas](https://himalayas.app), a job site for remote work, and what it finds joins the list of [found postings](#finding-postings), with the same "New" marks, order and "Not interested". Each posting names Himalayas as its source and links to its page there.
 
-- **Best matches.** The app reads at most five pages of 20 results, best match first, without roles for training AI. Other wordings of a job are searches of their own.
+- **Results.** The app reads at most five pages of 20 results, in the site's own order of relevance, without roles for training AI. Other wordings of a job are searches of their own.
 - **Titles.** Only postings with every word of the search in the title are listed: whole words, in any order, ignoring case and a final "s", so "solutions engineer" also finds "Solution Engineer". The page shows how many results were left out for this. An option of the search lists those too.
 - **Worldwide.** Jobs open worldwide are included unless you switch that off.
-- **When a posting leaves the list:** when you mark it "Not interested", at its expiry date, or when a run that read all results no longer has it. With more results than five pages, a posting that is missing may just rank lower, so it stays.
+- **When a posting leaves the list:** when you mark it "Not interested", at its expiry date, or when a run that read all results no longer has it. If the site counts more results than were read, a posting that is missing may just rank lower, so it stays.
 - **Review and save** reads the posting again and fills in the form in the "Job description" tab, as for a posting of a board. The countries become the location, and the link is the one Himalayas gives. Nothing is saved until you save it there. A posting that has closed leaves the list, with a message; one that cannot be read stays. A posting you saved is left out until you delete the job.
 - **Doubles.** A posting is left out while a board on your watchlist has an open one of the same company and title, whatever you decided on that one. They are compared without case, punctuation and forms such as "Ltd", and the company by its name on your watchlist. If the board's posting closes or you stop watching the company, the other one is listed again while it is open. Filters do not change this: if the filter on places hides the board's posting, you find it among the hidden ones.
-- **Changing a search** runs it again and forgets the postings that only it found. **A paused search** is not run, and its postings are not listed until you resume it. Your "Not interested" decisions stay when you change or remove a search.
+- **Changing a search** runs it again and forgets the postings that only it found. "Save and run" without a change just runs it. **A paused search** is not run, and its postings are not listed until you resume it. Your "Not interested" decisions stay when you change or remove a search.
 
 If a search fails, for example because Himalayas has had too many requests, the others still run, and its earlier postings stay, with the reason.
 
 **What is sent, and when.** Only when you save or change a search, which runs that one, or press "Check for new postings", which runs all that are not paused. The app then asks `himalayas.app` for up to five pages. "Review and save" asks it for that one posting. A search sends the words, the country and whether jobs open worldwide count, as you wrote them, so do not put anything private in a search. The app never sends your resume, profile, saved jobs, filters or decisions, and no cookies or passwords. As with any website, the site sees your internet address.
 
 - `GET /searches` / `POST /searches` with `{"words": "...", "country": "..."}` and, if you like, `worldwide` (true by default) and `all_titles` (false by default) — list the searches, or save one and run it. If the run fails, the search is saved all the same, with the reason in `problem`
-- `PATCH /searches/{id}` with any of these fields or `paused` / `DELETE /searches/{id}` — change or remove a search. A change of anything but `paused` runs it, unless it is paused
+- `PATCH /searches/{id}` with any of these fields or `paused` / `DELETE /searches/{id}` — change or remove a search. Giving any of these fields runs it, also without a change, unless it is paused
 - `POST /searches/{id}/check` — run one search. If that fails, the answer is still 200, with the reason in `problem`; 409 if it is paused
 - `POST /found-postings/{id}/review` — read a posting found by a search (its id starts with "s") again and return the fields of [an import](#importing-a-posting). Saves no job. 410 for a posting that has closed, which then leaves the list; 429 for too many requests; 502 if it cannot be read
 

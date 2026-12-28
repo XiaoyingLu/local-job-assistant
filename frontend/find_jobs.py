@@ -1,8 +1,8 @@
 """The Find jobs tab: the watchlist, the saved searches, the button that checks them, and the
 postings found.
 
-The backend reads one board or runs one search per request, so that the page can show progress and what was read is
-kept if the check is interrupted.
+The backend reads one board or runs one search per request, so that the page can show progress
+and what was read is kept if the check is interrupted.
 """
 from datetime import datetime
 import requests
@@ -22,6 +22,9 @@ LINK = "watch_link"
 # The fields of a new search.
 WORDS, COUNTRY = "search_words", "search_country"
 WORLDWIDE, ALL_TITLES = "search_worldwide", "search_all_titles"
+# What the backend calls the fields of a saved search.
+SEARCH_FIELDS = ("words", "country", "worldwide", "all_titles")
+HIMALAYAS = "Himalayas"  # the source of the postings found by a search
 HIDDEN = "find_jobs_hidden"  # whether the postings that the filters hide are shown
 
 
@@ -48,7 +51,7 @@ def show_tab():
         postings, not_interested = load("/found-postings"), load("/not-interested")
         filters = load("/posting-filters")
     except requests.RequestException:
-        st.info("Start the backend to load your watchlist.")
+        st.info("Start the backend to load your watchlist and searches.")
         return
     with messages:
         for kind, text in st.session_state.pop(NOTICES, []):
@@ -224,7 +227,7 @@ def change(path, failed, method, **options):
 
 def search_fields(search, *keys):
     """Fields that hold this search at first, with these keys. Returns what they hold now."""
-    for key, name in zip(keys, ("words", "country", "worldwide", "all_titles")):
+    for key, name in zip(keys, SEARCH_FIELDS):
         st.session_state.setdefault(key, search[name])
     words_column, country_column = st.columns(2)
     return {
@@ -272,13 +275,17 @@ def show_search_form(searches):
 
 
 def notice_result(done, search):
-    """Say what a search found that was just saved or changed. Why it failed is shown anyway."""
+    """Say what a search found that was just saved, changed or, if nothing was done to it, run
+    again. Why it failed is shown anyway."""
     if not search["problem"] and not search["paused"]:
-        done += f" and ran the search {search_name(search)}: {to_decide(search['open_postings'])}"
+        done = f"{done} and ran" if done else "Ran"
+        done += f" the search {search_name(search)}: {to_decide(search['open_postings'])}"
         if search["left_out"]:
             done += f", {left_out(search)}"
-    else:
+    elif done:
         done += f" the search {search_name(search)}"
+    else:
+        return
     notice("success", done + ".")
 
 
@@ -304,8 +311,7 @@ def show_search(search):
         # The time of the last change is part of the keys, so that values saved elsewhere
         # replace those shown.
         fields = search_fields(search, *(
-            f"{key}_{name}_{search['changed_at']}"
-            for name in ("words", "country", "worldwide", "all_titles")))
+            f"{key}_{name}_{search['changed_at']}" for name in SEARCH_FIELDS))
         left, middle, right = st.columns(3)
         if left.button("Save and run" if not search["paused"] else "Save changes",
                        key=f"save_{key}"):
@@ -316,8 +322,10 @@ def show_search(search):
             else:
                 if answer.json()["changed_at"] != search["changed_at"]:
                     notice_result("Changed", answer.json())
-                    st.session_state[SHOWN] = PART
                     st.session_state["suggest_country"] = True
+                else:
+                    notice_result("", answer.json())
+                st.session_state[SHOWN] = PART
                 st.rerun()
         if middle.button("Resume" if search["paused"] else "Pause", key=f"pause_{key}"):
             change(path, "Not changed", "PATCH", json={"paused": not search["paused"]})
@@ -407,7 +415,7 @@ def show_more(key, shown):
 
 
 def show_posting(posting):
-    searched = "searches" in posting
+    searched = posting["source"] == HIMALAYAS
     with st.container(border=True):
         st.markdown(f"**{as_text(posting['title'])}**"
                     + (" :blue-badge[New]" if posting["new"] else ""))
@@ -428,7 +436,7 @@ def show_posting(posting):
 
 def read_into_form(posting):
     """Fill in the job form with this posting. Returns whether it worked."""
-    if "searches" not in posting:
+    if posting["source"] != HIMALAYAS:
         return fill_in(posting["link"], posting["company"])
     try:
         return fill_from(f"/found-postings/{posting['id']}/review")
@@ -443,15 +451,16 @@ def read_into_form(posting):
 
 def details(posting):
     date = posting["date"] and local_time(posting["date"], "%Y-%m-%d")
+    searched = posting["source"] == HIMALAYAS
     return " · ".join([
-        as_text(posting["company"]),
-        as_text(open_to(posting) if "searches" in posting else "; ".join(posting["places"]))
+        as_text(posting["company"]) or "company not given",
+        as_text(open_to(posting) if searched else "; ".join(posting["places"]))
         or "place not given",
         *(["Remote"] if posting["remote"] else []),
         *([date] if date else []),
-        *([posting["source"]] if "searches" in posting else []),
+        *([posting["source"]] if searched else []),
         *(["found by " + ", ".join(map(search_name, posting["searches"]))]
-          if posting.get("searches") else [])])
+          if searched and posting["searches"] else [])])
 
 
 def open_to(posting):
@@ -478,7 +487,8 @@ def show_not_interested_posting(posting):
     with text:
         st.markdown(as_text(posting["title"]))
         note = ("closed" if not posting["open"]
-                else "no longer in your searches" if posting.get("searches") == [] else "")
+                else "no longer in your searches"
+                if posting["source"] == HIMALAYAS and not posting["searches"] else "")
         st.caption(details(posting) + (f" · {note}" if note else ""))
     if button.button("Undo", key=f"undo_{posting['id']}", width="stretch"):
         change(f"/found-postings/{posting['id']}/not-interested", "Not undone", "DELETE")

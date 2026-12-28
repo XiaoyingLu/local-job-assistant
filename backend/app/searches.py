@@ -34,10 +34,10 @@ SEARCHES = f"""
 def know_jobs_and_boards(conn) -> None:
     """Let queries on this connection ask is_saved(link, guid), whether a job has the link of
     that posting, and is_double (see doubles.py)."""
-    saved = {himalayas.same_for_a_posting(row["link"])
+    saved = {himalayas.posting_key(row["link"])
              for row in conn.execute("SELECT link FROM jobs WHERE link <> ''")}
     conn.create_function("is_saved", 2, lambda *names: any(
-        himalayas.same_for_a_posting(name) in saved for name in names))
+        himalayas.posting_key(name) in saved for name in names))
     know_doubles(conn)
 
 
@@ -67,8 +67,8 @@ def save_search(request: SearchCreate):
 
 @router.patch("/searches/{search_id}")
 def change_search(search_id: int, request: SearchChange):
-    """Change what is given. Another search than before forgets its postings and is run, unless
-    it is paused; pausing and going on do neither."""
+    """Change what is given. Another search than before forgets its postings. It is run if any
+    of its fields is given, changed or not, unless it is paused; pausing and going on do neither."""
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         before = fetch_row(conn, search_id)
@@ -83,7 +83,7 @@ def change_search(search_id: int, request: SearchChange):
                 left_out=0, changed_at=? WHERE id=?""", (now(), search_id))
             conn.execute("DELETE FROM search_finds WHERE search=?", (search_id,))
             forget_unfound(conn)
-        if not changed or after["paused"]:
+        if after["paused"] or not request.model_fields_set.intersection(CRITERIA):
             return fetch_search(conn, search_id)
     return run(search_id)
 
@@ -269,7 +269,7 @@ def review_posting(posting: int):
         raise HTTPException(status_code=exc.status, detail=str(exc))
     with connect() as conn:
         jobs = conn.execute("SELECT id, title, company, link FROM jobs ORDER BY id DESC").fetchall()
-    return {**proposal, "saved_job": find_saved(guid, jobs, himalayas.same_for_a_posting)}
+    return {**proposal, "saved_job": find_saved(guid, jobs, himalayas.posting_key)}
 
 
 def require_posting(conn, posting: int):
