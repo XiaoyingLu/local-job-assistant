@@ -9,7 +9,7 @@ import requests
 import streamlit as st
 import autosave
 from api_client import API, ask
-from job_import import as_text, fill_in
+from job_import import PostingClosed, as_text, fill_from, fill_in
 
 TIMEOUT = 135  # a little longer than the backend gives a board or a search
 PART = 25  # how many postings are added to a list at a time
@@ -413,18 +413,32 @@ def show_posting(posting):
                     + (" :blue-badge[New]" if posting["new"] else ""))
         st.caption(details(posting))
         with st.container(horizontal=True):
-            # A posting found by a search cannot be read in full yet.
-            review = not searched and st.button("Review and save", key=f"review_{posting['id']}")
+            review = st.button("Review and save", key=f"review_{posting['id']}")
             not_interested = st.button("Not interested", key=f"not_interested_{posting['id']}")
             if posting["link"]:
                 st.link_button("Open on Himalayas" if searched else "Open posting",
                                posting["link"], icon=":material/open_in_new:")
         # Messages come here, next to the button: the top of a long list may be out of sight.
-        if review and fill_in(posting["link"], posting["company"]):
+        if review and read_into_form(posting):
             st.success("Filled in the form in the “Job description” tab. Review and save it "
                        "there. Nothing is saved yet.")
         if not_interested:
             change(f"/found-postings/{posting['id']}/not-interested", "Not marked", "PUT")
+
+
+def read_into_form(posting):
+    """Fill in the job form with this posting. Returns whether it worked."""
+    if "searches" not in posting:
+        return fill_in(posting["link"], posting["company"])
+    try:
+        return fill_from(f"/found-postings/{posting['id']}/review")
+    except PostingClosed as exc:
+        # It is no longer in the list, so there is no place next to it for the message. The top
+        # of the page may be out of sight, so it is also shown over the page.
+        text = f"{as_text(posting['title'])}: {as_text(str(exc))}"
+        notice("error", text)
+        notice("toast", text)
+        st.rerun()
 
 
 def details(posting):

@@ -1,21 +1,27 @@
 """Searches Himalayas, a job site for remote work, through its public API, without keeping the
-descriptions. Everything that is specific to this site is here.
+descriptions, and reads one posting to review. Everything that is specific to this site is here.
 
 The safety rules are those of job_sites.py. Its API terms (https://himalayas.app/api) ask to
 link to its own page of a job, unchanged, to name it as the source and to drop expired jobs.
 """
 import json
+import re
 import time
 from dataclasses import dataclass
 from urllib.parse import urlencode, urlsplit
 from backend.app.boards import as_list, published_on
-from backend.app.job_sites import HIMALAYAS, NONSENSE, SiteProblem, fetch, not_understood
+from backend.app.job_sites import (
+    HIMALAYAS, NONSENSE, SiteProblem, fetch, job_fields, not_understood,
+)
 from backend.app.posting_text import clean_line
 from backend.app.schemas import web_address
 
 HOST = "himalayas.app"
 SECONDS = 90  # for all pages of a search together
 MAX_PAGES = 5
+CLOSED = 410
+# The address of a posting, which is also its guid.
+PAGE = re.compile(r"https://himalayas\.app(/companies/([A-Za-z0-9_-]+)/jobs/[A-Za-z0-9_-]+)")
 
 
 @dataclass(frozen=True)
@@ -49,6 +55,35 @@ def search(words: str, country: str, worldwide: bool) -> tuple[list[SearchPostin
         for item in found:
             postings.setdefault(item.guid, item)
     return list(postings.values()), False
+
+
+def read_posting(guid: str) -> dict:
+    """The job fields of one posting, for the user to review. Raises SiteProblem,
+    with status CLOSED if the site no longer has it."""
+    page = PAGE.fullmatch(guid)  # the guid is the site's text too
+    if not page:
+        raise SiteProblem(502, f"{HIMALAYAS} gives no address for this posting that can be read.")
+    path, company = page.groups()
+    closed = SiteProblem(CLOSED, f"This posting has closed: {HIMALAYAS} no longer has it.")
+    answer = fetch(HIMALAYAS, f"https://{HOST}/jobs/api{path}", {
+        404: closed, 410: closed, 429: refusals()[429]})
+    try:
+        job = json.loads(answer)["job"]
+        item, description = posting(job), job["description"]
+    except NONSENSE:
+        raise not_understood(HIMALAYAS) from None
+    return job_fields(HIMALAYAS, item.link, company, item.title, item.company,
+                      ", ".join(item.countries) or "Worldwide", description)
+
+
+def same_for_a_posting(link: str) -> str:
+    """The guid of the posting a link names, so without a tracking code; any other link as it is."""
+    try:
+        parts = urlsplit(link)
+        page = PAGE.fullmatch(f"https://{parts.netloc.lower().removeprefix('www.')}{parts.path.rstrip('/')}")
+    except ValueError:
+        page = None
+    return page[0] if page else link
 
 
 def refusals() -> dict[int, SiteProblem]:

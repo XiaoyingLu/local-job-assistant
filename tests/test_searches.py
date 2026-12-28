@@ -10,7 +10,7 @@ from backend.app.main import app
 from tests.example_job import JOB
 from tests.job_sites import (
     GREENHOUSE_BOARD, GREENHOUSE_LIST, FakeSites, add_search, greenhouse_board, greenhouse_item,
-    himalayas_guid, himalayas_item, search_page,
+    himalayas_address, himalayas_guid, himalayas_item, himalayas_job, search_page,
 )
 
 SEARCH = {"words": "data analyst", "country": "Canada"}
@@ -380,6 +380,7 @@ def test_a_removed_search_takes_its_postings_with_it(client, sites):
 # --- Deciding ---------------------------------------------------------------------------------
 
 def test_a_decision_and_its_undo(client, sites):
+    sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(title="Pilot")))
     search_id = save(client)["id"]
     client.post("/watchlist", json={"link": GREENHOUSE_BOARD})
     before = found(client)
@@ -439,10 +440,229 @@ def test_a_closed_posting_that_was_marked_says_so(client, sites):
     assert [p["open"] for p in not_interested(client)] == [False]
 
 
+# --- Review and save --------------------------------------------------------------------------
+
+def review(client, posting=None):
+    return client.post(f"/found-postings/{(posting or found(client)[0])['id']}/review")
+
+
+def test_a_review_reads_the_posting_again_and_saves_nothing(client, sites):
+    save(client)
+    sites.add(himalayas_address(), himalayas_job(locationRestrictions=["Canada", "Norway"]))
+    sites.requests.clear()
+    answer = review(client)
+    assert answer.status_code == 200
+    assert answer.json() == {
+        "title": "Data Analyst", "company": "Example Harbour Ltd", "location": "Canada, Norway",
+        "link": himalayas_guid() + "?utm_source=api",
+        "description": "Example Harbour runs ferries.\n\nThe role\nYou will build reports & "
+                       "dashboards.\n- SQL\n- Python",
+        "check_company": False, "location_shortened": False, "saved_job": None}
+    [request] = sites.requests
+    assert request.url == himalayas_address() and request.body is None
+    assert dict(request.headers) == {
+        "User-Agent": "job-posting-reader", "Accept": "application/json", "Accept-Encoding": "gzip"}
+    assert client.get("/jobs").json() == []
+    assert titles(client) == ["Data Analyst"]
+
+
+def test_a_posting_open_worldwide_says_so_and_a_missing_company_is_guessed(client, sites):
+    save(client)
+    sites.add(himalayas_address(), himalayas_job(locationRestrictions=[], companyName=""))
+    proposal = review(client).json()
+    assert proposal["location"] == "Worldwide"
+    assert (proposal["company"], proposal["check_company"]) == ("Example Harbour", True)
+
+
+def test_a_location_too_long_for_a_job_is_shortened_and_reported(client, sites):
+    save(client)
+    countries = [f"Country {n}" for n in range(100, 250)]
+    sites.add(himalayas_address(), himalayas_job(locationRestrictions=countries))
+    proposal = review(client).json()
+    assert proposal["location_shortened"] is True
+    assert proposal["location"].startswith("Country 100, Country 101, ")
+    assert client.post("/jobs", json={**JOB, "location": proposal["location"]}).status_code == 200
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_a_posting_that_has_closed_says_so_and_leaves_the_list(client, sites, status):
+    add_search(sites, [himalayas_item()], words="analyst")
+    first, _ = save(client), save(client, words="analyst")
+    [posting] = found(client)
+    sites.add(himalayas_address(), {"ok": False, "errors": "x", "expired": True}, status=status)
+    answer = review(client, posting)
+    assert answer.status_code == 410 and "closed" in answer.json()["detail"]
+    assert found(client) == []
+    assert [s["open_postings"] for s in client.get("/searches").json()] == [0, 0]
+    mark(client, posting)
+    assert [p["open"] for p in not_interested(client)] == [False]
+    undo(client, posting)
+    run(client, first["id"])  # it is there again
+    assert titles(client) == ["Data Analyst"]
+
+
+@pytest.mark.parametrize("answer, message", [
+    ({"status": 429}, "too many requests"),
+    ({"status": 503}, "could not be read"),
+    ({"status": 302, "headers": {"Location": "https://example.com"}}, "could not be read"),
+    ({"answer": requests.ConnectionError("lost")}, "could not be read"),
+    ({"answer": ["x"]}, "could not be understood"),
+    ({"answer": himalayas_job(title="")}, "could not be understood"),
+    ({"answer": himalayas_job(description=None)}, "could not be understood"),
+    ({"answer": himalayas_job(description="<p>Short</p>")}, "too little text")])
+def test_a_posting_that_cannot_be_read_says_why_and_stays(client, sites, answer, message):
+    save(client)
+    sites.add(himalayas_address(), **answer)
+    refused = review(client)
+    assert refused.status_code in (429, 502)
+    assert message in refused.json()["detail"] and "Paste the text" in refused.json()["detail"]
+    assert titles(client) == ["Data Analyst"]
+
+
+@pytest.mark.parametrize("guid", [
+    "12345", "http://himalayas.app/companies/a/jobs/b", "https://example.com/companies/a/jobs/b",
+    "https://himalayas.app@example.com/companies/a/jobs/b", "https://himalayas.app:8080/companies/a/jobs/b",
+    "https://himalayas.app/companies/../jobs/b", "https://himalayas.app/companies/a/jobs/b/../../c",
+    "https://himalayas.app/companies/a/jobs/%2e%2e", "https://himalayas.app/companies/a/jobs/b?c=d",
+    "https://himalayas.app/companies/a/jobs/b#c", "https://himalayas.app/companies/a/jobs/b\n",
+    "https://himalayas.app/companies/a/jobs/", "https://himalayas.app/jobs/api/search"])
+def test_only_the_address_of_a_posting_is_ever_asked_for(client, sites, guid):
+    add_search(sites, [himalayas_item(guid=guid)])
+    save(client)
+    sites.requests.clear()
+    answer = review(client)
+    assert answer.status_code == 502 and "Paste the text" in answer.json()["detail"]
+    assert sites.requests == []
+    assert titles(client) == ["Data Analyst"]
+
+
+def test_a_posting_that_no_search_finds_cannot_be_reviewed(client, sites):
+    assert client.post("/found-postings/s99/review").status_code == 404
+
+
+def counts(client):
+    return [(s["open_postings"], s["new_postings"]) for s in client.get("/searches").json()]
+
+
+@pytest.mark.parametrize("saved", [
+    himalayas_guid() + "?utm_source=api", himalayas_guid(), himalayas_guid() + "/?utm_source=me#top",
+    himalayas_guid().replace("himalayas", "www.Himalayas")])
+def test_a_saved_posting_is_left_out_until_its_job_is_deleted(client, sites, saved):
+    search_id = save(client)["id"]
+    [posting] = found(client)
+    client.post("/jobs", json=JOB)  # one without a link
+    job_id = client.post("/jobs", json={**JOB, "link": saved}).json()["id"]
+    assert found(client) == [] and counts(client) == [(0, 0)]
+    assert run(client, search_id)["open_postings"] == 0
+    # Reviewed again all the same, for example in another window.
+    sites.add(himalayas_address(), himalayas_job())
+    assert review(client, posting).json()["saved_job"] == {
+        "id": job_id, "title": JOB["title"], "company": JOB["company"]}
+    client.delete(f"/jobs/{job_id}")
+    assert titles(client) == ["Data Analyst"] and counts(client) == [(1, 0)]
+
+
+def test_a_link_of_another_form_is_compared_as_it_is(client, sites):
+    link = "https://himalayas.app/apply?job=1"
+    add_search(sites, [himalayas_item(applicationLink=link),
+                       himalayas_item(2, applicationLink=link + "2")])
+    save(client)
+    client.post("/jobs", json={**JOB, "link": link})
+    assert [p["link"] for p in found(client)] == [link + "2"]
+
+
+def test_a_job_saved_from_another_posting_leaves_the_list_alone(client, sites):
+    add_search(sites, [himalayas_item(), himalayas_item(2, applicationLink="http://example.com")])
+    save(client)
+    for link in (himalayas_guid(3), himalayas_guid().replace("harbour", "bay"),
+                 himalayas_guid().replace("himalayas.app", "example.com")):
+        client.post("/jobs", json={**JOB, "link": link})
+    assert len(found(client)) == 2
+
+
+# --- Doubles ----------------------------------------------------------------------------------
+
+def watch(client):
+    return client.post("/watchlist", json={"link": GREENHOUSE_BOARD}).json()["id"]
+
+
+def sources(client):
+    return [p.get("source", "board") for p in found(client)]
+
+
+def test_a_posting_that_is_also_on_a_watched_board_is_listed_once(client, sites):
+    add_search(sites, [himalayas_item(), himalayas_item(2, "Senior Data Analyst")])
+    search_id = save(client)["id"]
+    company_id = watch(client)
+    assert [(p["title"], p.get("source")) for p in found(client)] == [
+        ("Data Analyst", None), ("Senior Data Analyst", "Himalayas")]
+    assert counts(client) == [(1, 0)]
+    # Another company of the same title is not a double.
+    client.patch(f"/watchlist/{company_id}", json={"name": "Example Bay"})
+    assert len(found(client)) == 3 and counts(client) == [(2, 0)]
+    client.patch(f"/watchlist/{company_id}", json={"name": "Example Harbour"})
+
+    # A new one is counted once too.
+    sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(), greenhouse_item(2, "Data Analyst II")))
+    add_search(sites, [himalayas_item(), himalayas_item(3, "Data Analyst II")])
+    client.post(f"/watchlist/{company_id}/check")
+    assert run(client, search_id)["new_postings"] == 0
+    assert titles(client) == ["new Data Analyst II", "Data Analyst"]
+    assert sources(client) == ["board", "board"]
+
+
+@pytest.mark.parametrize("on_board, found_by_search, same", [
+    (("Example Harbour", "Data Analyst"), ("EXAMPLE  HARBOUR, Ltd.", "data analyst"), True),
+    (("Example Harbour B.V.", "Data Analyst"), ("Example Harbour GmbH & Co. KG", "Data Analyst"), True),
+    (("Example-Harbour A/S", "Sr. Data Analyst (Remote)"), ("Example Harbour", "Sr Data Analyst - Remote"), True),
+    (("Harbour's Inc", "Data Analyst"), ("Harbour’s, Inc.", "Data Analyst"), True),
+    (("Example Harbour", "Data Analyst"), ("Example Harbour Foods", "Data Analyst"), False),
+    (("Example Harbour", "Data Analyst"), ("Example Harbour", "Data Analyst II"), False),
+    (("Example Harbour", "Data Analyst, Ltd"), ("Example Harbour", "Data Analyst"), False),
+    (("Example Harbour", "Data Analyst, C++"), ("Example Harbour", "Data Analyst, C#"), False),
+    (("Example Harbour", "Data Analyst, C"), ("Example Harbour", "Data Analyst, C++"), False),
+    (("Inc", "Data Analyst"), ("Ltd", "Data Analyst"), False),
+    (("Example Harbour", "Data Analyst कि"), ("Example Harbour", "Data Analyst का"), False),
+    (("Example Harbour", "Data Analyst"), ("", "Data Analyst"), False)])
+def test_companies_and_titles_are_compared_by_their_words(client, sites, on_board, found_by_search, same):
+    sites.add(GREENHOUSE_LIST, greenhouse_board(
+        greenhouse_item(company_name=on_board[0], title=on_board[1])))
+    add_search(sites, [himalayas_item(companyName=found_by_search[0], title=found_by_search[1])])
+    watch(client)
+    save(client)
+    assert sorted(sources(client)) == (["board"] if same else ["Himalayas", "board"])
+
+
+def test_a_double_is_left_out_also_after_a_decision_on_the_one_of_the_board(client, sites):
+    save(client), watch(client)
+    [posting] = found(client)
+    mark(client, posting)
+    assert found(client) == [] and counts(client) == [(0, 0)]
+    undo(client, posting)
+    client.post("/jobs", json={**JOB, "link": posting["link"]})
+    assert found(client) == []
+
+
+@pytest.mark.parametrize("ends", ["closed", "removed"])
+def test_a_double_is_listed_again_without_the_one_of_the_board(client, sites, ends):
+    search_id = save(client)["id"]
+    company_id = watch(client)
+    assert sources(client) == ["board"]
+    if ends == "closed":
+        sites.add(GREENHOUSE_LIST, greenhouse_board())
+        client.post(f"/watchlist/{company_id}/check")
+    else:
+        client.delete(f"/watchlist/{company_id}")
+    assert sources(client) == ["Himalayas"] and counts(client) == [(1, 0)]
+    add_search(sites)  # but not once it has closed too
+    run(client, search_id)
+    assert found(client) == []
+
+
 # --- Storage ----------------------------------------------------------------------------------
 
 def test_an_existing_database_gets_searches_without_losing_anything(client, database, sites, job_id):
-    sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(), greenhouse_item(2, "Cook")))
+    sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(title="Pilot"), greenhouse_item(2, "Cook")))
     client.post("/watchlist", json={"link": GREENHOUSE_BOARD})
     mark(client, found(client)[0])
     before = found(client), not_interested(client)

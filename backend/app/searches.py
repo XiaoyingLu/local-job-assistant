@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
 from backend.app import himalayas
 from backend.app.db import NEXT_DECISION, connect
-from backend.app.job_sites import HIMALAYAS, SiteProblem
+from backend.app.doubles import know_doubles
+from backend.app.job_sites import HIMALAYAS, PASTE_INSTEAD, SiteProblem, find_saved
 from backend.app.posting_filters import comparable, finder
 from backend.app.schemas import SearchChange, SearchCreate
 
@@ -16,7 +17,9 @@ CRITERIA = ("words", "country", "worldwide", "all_titles")
 # Whether posting p has not reached its expiry date. The dates are stored in the same form.
 CURRENT = "(p.expires IS NULL OR p.expires > strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))"
 # Whether posting p, found by search s as f, is open and the user has not decided on it.
-TO_DECIDE = f"(f.open AND NOT s.paused AND p.not_interested IS NULL AND {CURRENT})"
+# A double of a posting on a watched board is left out. Needs know_jobs_and_boards.
+TO_DECIDE = f"""(f.open AND NOT s.paused AND p.not_interested IS NULL AND {CURRENT}
+    AND NOT is_saved(p.link, p.guid) AND NOT is_double(p.company, p.title))"""
 # Whether the app first saw posting p in the latest complete run of search s, and that was not
 # its first run. A posting that another search found before is not new.
 NEW = "(p.first_seen = s.last_read AND s.last_read <> s.first_read)"
@@ -28,6 +31,16 @@ SEARCHES = f"""
     ON f.search = s.id AND {TO_DECIDE}"""
 
 
+def know_jobs_and_boards(conn) -> None:
+    """Let queries on this connection ask is_saved(link, guid), whether a job has the link of
+    that posting, and is_double (see doubles.py)."""
+    saved = {himalayas.same_for_a_posting(row["link"])
+             for row in conn.execute("SELECT link FROM jobs WHERE link <> ''")}
+    conn.create_function("is_saved", 2, lambda *names: any(
+        himalayas.same_for_a_posting(name) in saved for name in names))
+    know_doubles(conn)
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
@@ -35,6 +48,7 @@ def now() -> str:
 @router.get("/searches")
 def list_searches():
     with connect() as conn:
+        know_jobs_and_boards(conn)
         rows = conn.execute(
             f"{SEARCHES} GROUP BY s.id ORDER BY s.words COLLATE NOCASE, s.id").fetchall()
     return [serialize_search(row) for row in rows]
@@ -171,6 +185,7 @@ def fetch_row(conn, search_id: int):
 
 
 def fetch_search(conn, search_id: int) -> dict:
+    know_jobs_and_boards(conn)
     return serialize_search(conn.execute(
         f"{SEARCHES} WHERE s.id=? GROUP BY s.id", (search_id,)).fetchone())
 
@@ -187,6 +202,7 @@ def serialize_search(row) -> dict:
 def to_decide(conn) -> list[dict]:
     """The open postings that the user has not decided on, once each, with the searches that
     found them. In the order in which they were first seen."""
+    know_jobs_and_boards(conn)
     postings = {}
     for row in conn.execute(f"""SELECT p.*, s.words, s.country, {NEW} AS new FROM {FINDS}
                                 WHERE {TO_DECIDE} ORDER BY p.id, s.id"""):
@@ -237,6 +253,27 @@ def undo_not_interested(posting: int):
         forget_unfound(conn)
 
 
-def require_posting(conn, posting: int) -> None:
-    if not conn.execute("SELECT 1 FROM search_postings WHERE id=?", (posting,)).fetchone():
+@router.post("/found-postings/s{posting:int}/review")
+def review_posting(posting: int):
+    """Read a posting again and propose the job's fields; saves no job. One that has closed
+    leaves the list, until a run finds it again."""
+    with connect() as conn:
+        guid = require_posting(conn, posting)["guid"]
+    try:
+        proposal = himalayas.read_posting(guid)
+    except SiteProblem as exc:
+        if exc.status != himalayas.CLOSED:
+            raise HTTPException(status_code=exc.status, detail=f"{exc} {PASTE_INSTEAD}")
+        with connect() as conn:
+            conn.execute("UPDATE search_finds SET open=0 WHERE posting=?", (posting,))
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    with connect() as conn:
+        jobs = conn.execute("SELECT id, title, company, link FROM jobs ORDER BY id DESC").fetchall()
+    return {**proposal, "saved_job": find_saved(guid, jobs, himalayas.same_for_a_posting)}
+
+
+def require_posting(conn, posting: int):
+    row = conn.execute("SELECT * FROM search_postings WHERE id=?", (posting,)).fetchone()
+    if not row:
         raise HTTPException(status_code=404, detail="No search finds this posting any more")
+    return row

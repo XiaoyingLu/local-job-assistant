@@ -17,7 +17,7 @@ from backend.app.posting_text import clean_line, plain_text
 from backend.app.schemas import DESCRIPTION_MIN, LOCATION_MAX, web_address
 
 GREENHOUSE, LEVER, ASHBY = "Greenhouse", "Lever", "Ashby"
-HIMALAYAS = "Himalayas"  # it is only searched, see himalayas.py
+HIMALAYAS = "Himalayas"  # see himalayas.py; its links cannot be imported
 # The site of each host a link may have. Greenhouse serves its EU boards from the same API.
 LINK_HOSTS = {
     "boards.greenhouse.io": GREENHOUSE, "job-boards.greenhouse.io": GREENHOUSE,
@@ -26,6 +26,7 @@ LINK_HOSTS = {
 }
 # The hosts of the links the app builds.
 PAGE_HOSTS = {host: site for host, site in LINK_HOSTS.items() if not host.startswith("boards.")}
+PASTE_INSTEAD = "Paste the text of the posting into the form instead."
 SECONDS = 30  # for the whole request
 MB = 1_000_000
 # Ashby gives its whole board at once; a real one of 878 jobs was 14.5 MB.
@@ -165,7 +166,16 @@ def read_posting(link: str) -> dict:
     site = posting.board.site
     answer = fetch(site, posting.address, {404: not_found(site)})
     try:
-        title, company, location, description = READERS[site](json.loads(answer), posting)
+        fields = READERS[site](json.loads(answer), posting)
+    except NONSENSE:
+        raise not_understood(site) from None
+    return job_fields(site, link, posting.board.name, *fields)
+
+
+def job_fields(site: str, link: str, name: str, title, company, location, description) -> dict:
+    """What a site gives for a posting, as the fields of a job. The company is guessed from its
+    name in the address if the site does not give it. Raises SiteProblem."""
+    try:
         title, company, location = (
             clean_line(text) if isinstance(text, str) else "" for text in (title, company, location))
         if len(description) > 2 * MB:
@@ -179,7 +189,7 @@ def read_posting(link: str) -> dict:
         raise SiteProblem(502, "The posting has too little text to save.")
     return {
         "title": title,
-        "company": company or company_guess(posting.board.name),
+        "company": company or company_guess(name),
         "location": location[:LOCATION_MAX].strip(),
         "description": description,
         "link": link,
@@ -282,8 +292,8 @@ def download(site: str, address: str, problems: dict[int, SiteProblem], deadline
             return bytes(body)
 
 
-def find_saved(link: str, jobs: list[dict]) -> dict | None:
-    """The first of the jobs whose link names the same posting."""
-    posting = parse_link(link)
+def find_saved(link: str, jobs: list[dict], parse=parse_link) -> dict | None:
+    """The first of the jobs whose link names the same posting, which parse tells apart."""
+    posting = parse(link)
     return next(({key: job[key] for key in ("id", "title", "company")}
-                 for job in jobs if parse_link(job["link"]) == posting), None)
+                 for job in jobs if parse(job["link"]) == posting), None)

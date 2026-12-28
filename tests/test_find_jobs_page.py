@@ -11,7 +11,7 @@ from backend.app import config
 from tests.job_sites import (
     ASHBY_API, ASHBY_BOARD, GREENHOUSE_API, GREENHOUSE_BOARD, GREENHOUSE_LINK, GREENHOUSE_LIST,
     LEVER_BOARD, FakeSites, add_search, ashby_board, ashby_item, greenhouse, greenhouse_board,
-    greenhouse_item, himalayas_guid, himalayas_item, lever, lever_item, lever_page, search_page,
+    greenhouse_item, himalayas_address, himalayas_guid, himalayas_item, himalayas_job, lever, lever_item, lever_page, search_page,
     uuid,
 )
 from tests.pages import tab
@@ -527,6 +527,7 @@ def test_a_search_that_is_refused_says_why_and_stays_in_the_form(backend, himala
 
 
 def test_one_button_checks_companies_and_searches_also_when_one_fails(backend, himalayas, monkeypatch):  # noqa: F811
+    himalayas.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(title="Deckhand")))
     watch(backend, GREENHOUSE_BOARD)
     add_search(himalayas, [himalayas_item(5, "Pilot")], words="pilot")
     save_search(backend), save_search(backend, "pilot")
@@ -541,7 +542,7 @@ def test_one_button_checks_companies_and_searches_also_when_one_fails(backend, h
             in shown(page, "success"))
     assert "The latest run of the search “data analyst” (Canada) failed: Himalayas has had too many requests" in shown(page, "warning")
     assert "Its postings are those of 20" in shown(page, "warning")
-    assert titles(page) == ["**Pilots** :blue-badge[New]", "**Data Analyst**", "**Data Analyst**", "**Pilot**"]
+    assert titles(page) == ["**Pilots** :blue-badge[New]", "**Deckhand**", "**Data Analyst**", "**Pilot**"]
     assert steps and all("of 3" in step for step in steps)
 
 
@@ -597,3 +598,50 @@ def test_text_from_himalayas_is_never_shown_as_markdown(backend, himalayas):  # 
     messages = [m.value for kind in ("markdown", "caption") for m in getattr(find_tab(page), kind)]
     assert sum("tracker" in m for m in messages) >= 2
     assert not any("![x](" in m or "<b>" in m or ":red[" in m for m in messages)
+
+
+def test_a_posting_of_a_search_to_review_fills_the_job_form(backend, himalayas):  # noqa: F811
+    save_search(backend)
+    himalayas.add(himalayas_address(), himalayas_job(
+        locationRestrictions=[f"Country {n}" for n in range(100, 150)]))
+    page = open_page()
+    widget(tab(page, "Job description"), "selectbox", "Kind of role").set_value("technical").run()
+    himalayas.requests.clear()
+    click(page, "Review and save")
+    assert [r.url for r in himalayas.requests] == [himalayas_address()]
+    assert "“Job description” tab" in shown(page, "success")
+    form = filled_in(page)
+    assert form.pop("location").startswith("Country 100, Country 101")
+    assert form == {
+        "title": "Data Analyst", "company": "Example Harbour Ltd",
+        "link": himalayas_guid() + "?utm_source=api",
+        "description": "Example Harbour runs ferries.\n\nThe role\nYou will build reports & "
+                       "dashboards.\n- SQL\n- Python"}
+    assert widget(tab(page, "Job description"), "selectbox", "Kind of role").value is None
+    [warning] = tab(page, "Job description").warning
+    assert "has been shortened" in warning.value
+    assert backend.get("/jobs").json() == []
+    assert titles(page) == ["**Data Analyst**"]
+
+    widget(page, "button", "Save job description").click().run()
+    assert [job["link"] for job in backend.get("/jobs").json()] == [himalayas_guid() + "?utm_source=api"]
+    assert titles(page) == []
+
+
+@pytest.mark.parametrize("status, message, left", [
+    (410, "Data Analyst: This posting has closed", []), (404, "Data Analyst: This posting has closed", []),
+    (429, "too many requests", ["**Data Analyst**"])])
+def test_only_a_closed_posting_of_a_search_leaves_the_list(backend, himalayas, status, message, left):  # noqa: F811
+    save_search(backend)
+    himalayas.add(himalayas_address(), himalayas_job())
+    page = open_page()
+    click(page, "Review and save")
+    before = filled_in(page)
+    himalayas.add(himalayas_address(), status=status)
+    click(page, "Review and save")
+    assert message in shown(page, "error")
+    assert not find_tab(page).success
+    assert titles(page) == left
+    assert f"{len(left)} open posting" in shown(page, "markdown")
+    assert [message in t.value for t in page.toast] == ([] if left else [True])
+    assert filled_in(page) == before and before["title"] == "Data Analyst"

@@ -167,3 +167,15 @@ def add_search(sites, *pages, **search):
         sites.add(search_page(number, **search), {
             "comments": "Search results come 20 to a page.", "updatedAt": 1772452800, "offset": 0,
             "limit": 20, "totalCount": 208, "jobs": list(items)})
+
+
+def himalayas_address(number=1):
+    """Where the API gives one job."""
+    return f"https://himalayas.app/jobs/api/companies/example-harbour/jobs/data-analyst-{number}"
+
+
+def himalayas_job(number=1, **changes):
+    """The answer for one job, with the fields of a search result."""
+    return {"job": himalayas_item(number, **{
+        "description": "<p>Example Harbour runs ferries.</p><h3>The role</h3><p>You will build "
+                       "reports &amp; dashboards.</p><ul><li>SQL</li><li>Python</li></ul>", **changes})}
