@@ -19,7 +19,8 @@ TIMEOUT = 45  # a little longer than the backend gives the site
 
 def as_text(value):
     """Text from outside, so that Markdown shows it as it is: no images, links or formatting."""
-    return re.sub(r"([^\w\s]|_)", r"\\\1", " ".join(value.split()))
+    # Only ASCII signs: a backslash before any other, such as "•", would be shown.
+    return re.sub(r"([!-/:-@\[-`{-~])", r"\\\1", " ".join(value.split()))
 
 
 def clear_form():

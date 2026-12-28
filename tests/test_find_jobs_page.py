@@ -189,6 +189,13 @@ def test_text_from_a_site_is_never_shown_as_markdown(backend, sites):  # noqa: F
     assert not any("![x](" in m or "<b>" in m or ":red[" in m for m in messages)
 
 
+def test_only_signs_that_markdown_knows_are_escaped(backend, sites):  # noqa: F811
+    sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(location={"name": "Oslo • Köln – [x]"})))
+    watch(backend, GREENHOUSE_BOARD)
+    # Markdown shows a backslash before any other sign.
+    assert any("Oslo • Köln – \\[x\\]" in c.value for c in tab(open_page()).caption)
+
+
 def test_a_posting_without_a_place_says_so(backend, sites):  # noqa: F811
     sites.add(GREENHOUSE_LIST, greenhouse_board(greenhouse_item(location=None, first_published=None)))
     watch(backend, GREENHOUSE_BOARD)

@@ -213,16 +213,13 @@ def show_more(key, shown):
 
 def show_posting(posting):
     with st.container(border=True):
-        text, buttons = st.columns([3, 1], vertical_alignment="center")
-        with text:
-            st.markdown(f"**{as_text(posting['title'])}**"
-                        + (" :blue-badge[New]" if posting["new"] else ""))
-            st.caption(details(posting))
-        with buttons:
-            st.link_button("Open posting", posting["link"], icon=":material/open_in_new:",
-                           width="stretch")
-            review = st.button("Review and save", key=f"review_{posting['id']}", width="stretch")
-            refuse = st.button("Not interested", key=f"refuse_{posting['id']}", width="stretch")
+        st.markdown(f"**{as_text(posting['title'])}**"
+                    + (" :blue-badge[New]" if posting["new"] else ""))
+        st.caption(details(posting))
+        with st.container(horizontal=True):
+            review = st.button("Review and save", key=f"review_{posting['id']}")
+            refuse = st.button("Not interested", key=f"refuse_{posting['id']}")
+            st.link_button("Open posting", posting["link"], icon=":material/open_in_new:")
         # Messages come here, next to the button: the top of a long list may be out of sight.
         if review and fill_in(posting["link"], posting["company"]):
             st.success("Filled in the form in the “5. Job description” tab. Review and save it "
