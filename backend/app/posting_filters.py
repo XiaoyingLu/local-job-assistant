@@ -1,4 +1,4 @@
-"""The filters on found postings: one set for the whole watchlist. They only hide postings, and
+"""The filters on found postings: one set for all companies and searches. They only hide postings, and
 are never sent to a site."""
 import json
 import re
@@ -66,7 +66,9 @@ def make_filter(conn):
         finder, (filters.title_includes, filters.title_excludes, filters.places))
 
     def hides(posting: dict) -> bool:
-        title, places = posting["title"], posting["places"]
+        title = posting["title"]
+        # A posting found by a search has countries instead: the search says where.
+        places = posting.get("places")
         if (included and not included(title)) or (excluded and excluded(title)):
             return True
         # Without a place, the site just did not say where it is.

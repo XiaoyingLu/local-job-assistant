@@ -5,9 +5,8 @@ import sqlite3
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
 from backend.app.boards import find_board, name_of, read_board
-from backend.app.db import connect
+from backend.app.db import NEXT_DECISION, connect
 from backend.app.job_sites import Board, PostingLink, SiteProblem, parse_link
-from backend.app.posting_filters import make_filter
 from backend.app.schemas import COMPANY_MAX, CompanyLink, CompanyName
 
 router = APIRouter()
@@ -155,37 +154,30 @@ def remove_company(company_id: int):
             raise not_watched()
 
 
-@router.get("/found-postings")
-def list_found_postings():
-    """The open postings of all watched companies that the user has not decided on: new ones
-    first, then by date. Those that the user's filters hide are marked, not left out."""
-    with connect() as conn:
-        know_saved(conn)
-        hides = make_filter(conn)
-        rows = conn.execute(f"""{POSTINGS} WHERE {TO_DECIDE}
-            ORDER BY new DESC, p.date DESC, p.id""").fetchall()
-    postings = [serialize_posting(row) for row in rows]
-    return [{**posting, "hidden": hides(posting)} for posting in postings]
+def to_decide(conn) -> list[dict]:
+    """The open postings of all watched companies that the user has not decided on."""
+    know_saved(conn)
+    rows = conn.execute(f"{POSTINGS} WHERE {TO_DECIDE} ORDER BY p.id").fetchall()
+    return [serialize_posting(row) for row in rows]
 
 
-@router.get("/not-interested")
-def list_not_interested():
-    """The postings marked "Not interested", also closed ones, the latest decision first."""
-    with connect() as conn:
-        rows = conn.execute(f"""{POSTINGS} JOIN not_interested n ON n.posting = p.id
-            ORDER BY n.id DESC""").fetchall()
-    return [{**serialize_posting(row), "open": bool(row["open"])} for row in rows]
+def decided(conn) -> list[tuple[int, dict]]:
+    """The postings marked "Not interested", also closed ones, with the number of the decision."""
+    rows = conn.execute(f"""SELECT p.*, n.id AS decision FROM ({POSTINGS}) p
+        JOIN not_interested n ON n.posting = p.id""").fetchall()
+    return [(row["decision"], {**serialize_posting(row), "open": bool(row["open"])}) for row in rows]
 
 
-@router.put("/found-postings/{posting}/not-interested", status_code=204)
+@router.put("/found-postings/{posting:int}/not-interested", status_code=204)
 def mark_not_interested(posting: int):
     """Hide a posting for good, also if it closes and reopens."""
     with connect() as conn:
         require_posting(conn, posting)
-        conn.execute("INSERT OR IGNORE INTO not_interested(posting) VALUES (?)", (posting,))
+        conn.execute(f"INSERT OR IGNORE INTO not_interested(id, posting) VALUES ({NEXT_DECISION}, ?)",
+                     (posting,))
 
 
-@router.delete("/found-postings/{posting}/not-interested", status_code=204)
+@router.delete("/found-postings/{posting:int}/not-interested", status_code=204)
 def undo_not_interested(posting: int):
     with connect() as conn:
         require_posting(conn, posting)

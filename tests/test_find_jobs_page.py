@@ -10,8 +10,9 @@ import streamlit as st
 from backend.app import config
 from tests.job_sites import (
     ASHBY_API, ASHBY_BOARD, GREENHOUSE_API, GREENHOUSE_BOARD, GREENHOUSE_LINK, GREENHOUSE_LIST,
-    LEVER_BOARD, FakeSites, ashby_board, ashby_item, greenhouse, greenhouse_board,
-    greenhouse_item, lever, lever_item, lever_page, uuid,
+    LEVER_BOARD, FakeSites, add_search, ashby_board, ashby_item, greenhouse, greenhouse_board,
+    greenhouse_item, himalayas_guid, himalayas_item, lever, lever_item, lever_page, search_page,
+    uuid,
 )
 from tests.pages import tab
 from tests.test_applications_page import (  # noqa: F401 (backend is a fixture)
@@ -471,3 +472,128 @@ def test_postings_that_the_filters_hide_can_be_decided_on_too(backend, sites):  
     assert titles(page) == ["**Cook**"] and not_interested(page) == ["Data Analyst"]
     assert "hidden by your filters" not in shown(page, "caption")
     assert "1 open posting to decide on" in shown(page, "markdown")
+
+
+# --- Saved searches ---------------------------------------------------------------------------
+
+SAVE = "Save search"
+
+
+@pytest.fixture
+def himalayas(sites):
+    add_search(sites, [himalayas_item(), himalayas_item(2, "Cook")])
+    return sites
+
+
+def fill_search(page, words, country=None):
+    widget(find_tab(page), "text_input", "Words of the job title").set_value(words)
+    if country is not None:
+        widget(find_tab(page), "text_input", "Country").set_value(country)
+    click(page, SAVE)
+
+
+def save_search(backend, words="data analyst", **changes):  # noqa: F811
+    return backend.post("/searches", json={"words": words, "country": "Canada", **changes}).json()["id"]
+
+
+def test_a_search_is_saved_and_its_postings_are_listed(backend, himalayas):  # noqa: F811
+    page = open_page()
+    said = shown(page, "caption")
+    assert "Only the words, the country and whether jobs open worldwide count are sent" in said
+    assert "never your resume" in said
+    fill_search(page, "data analyst", "Canada")
+    assert ("Saved and ran the search “data analyst” (Canada): 1 open posting to decide on, "
+            "1 result left out because of the title.") in shown(page, "success")
+    assert titles(page) == ["**Data Analyst**"]
+    assert ("Example Harbour Ltd · Canada · Remote · 2026-03-02 · Himalayas · found by "
+            "“data analyst” (Canada)") in shown(page, "caption")
+    assert "1 result left out because of the title · last run 20" in shown(page, "caption")
+    [link] = find_tab(page).link_button
+    assert (link.label, link.url) == ("Open on Himalayas", himalayas_guid() + "?utm_source=api")
+    # Ready for the next one, with the same country.
+    assert widget(find_tab(page), "text_input", "Words of the job title").value == ""
+    assert widget(find_tab(page), "text_input", "Country").value == "Canada"
+    assert widget(find_tab(open_page()), "text_input", "Country").value == "Canada"
+    page.run()  # the page asks no site by itself
+    assert len(himalayas.requests) == 2
+
+
+def test_a_search_that_is_refused_says_why_and_stays_in_the_form(backend, himalayas):  # noqa: F811
+    page = open_page()
+    fill_search(page, "data analyst", " ")
+    assert "Not saved. Enter at least one word" in shown(page, "error")
+    assert widget(find_tab(page), "text_input", "Words of the job title").value == "data analyst"
+    assert himalayas.requests == []
+
+
+def test_one_button_checks_companies_and_searches_also_when_one_fails(backend, himalayas, monkeypatch):  # noqa: F811
+    watch(backend, GREENHOUSE_BOARD)
+    add_search(himalayas, [himalayas_item(5, "Pilot")], words="pilot")
+    save_search(backend), save_search(backend, "pilot")
+    backend.patch(f"/searches/{save_search(backend, 'paused')}", json={"paused": True})
+    page = open_page()
+    himalayas.add(search_page(), status=429)
+    add_search(himalayas, [himalayas_item(5, "Pilot"), himalayas_item(6, "Pilots")], words="pilot")
+    steps, progress = [], st.progress
+    monkeypatch.setattr(st, "progress", lambda value, text=None: steps.append(text) or progress(value, text))
+    click(page, CHECK)
+    assert ("Checked 1 company and 2 searches: 1 new posting. 1 could not be checked."
+            in shown(page, "success"))
+    assert "The latest run of the search “data analyst” (Canada) failed: Himalayas has had too many requests" in shown(page, "warning")
+    assert "Its postings are those of 20" in shown(page, "warning")
+    assert titles(page) == ["**Pilots** :blue-badge[New]", "**Data Analyst**", "**Data Analyst**", "**Pilot**"]
+    assert steps and all("of 3" in step for step in steps)
+
+
+def test_a_search_is_changed_paused_and_removed(backend, himalayas):  # noqa: F811
+    search_id = save_search(backend)
+    add_search(himalayas, [himalayas_item(7, "Pilot", locationRestrictions=["Australia", "Norway", "Peru"])],
+               words="pilot", country="Norway")
+    page = open_page()
+    assert not widget(find_tab(page), "button", CHECK).disabled
+    changed = backend.get("/searches").json()[0]["changed_at"]
+    find_tab(page).text_input(key=f"search_{search_id}_words_{changed}").set_value("pilot")
+    find_tab(page).text_input(key=f"search_{search_id}_country_{changed}").set_value("Norway")
+    click(page, "Save and run")
+    assert "Changed and ran the search “pilot” (Norway)" in shown(page, "success")
+    assert titles(page) == ["**Pilot**"]
+    assert "Ltd · Norway and 2 more · Remote" in shown(page, "caption")
+    assert widget(find_tab(page), "text_input", "Country").value == "Norway"
+    click(page, "Not interested")
+    assert titles(page) == [] and not_interested(page) == ["Pilot"]
+
+    click(page, "Pause")
+    assert "Himalayas · paused" in shown(page, "caption")
+    assert widget(find_tab(page), "button", CHECK).disabled
+    click(page, "Resume")
+    assert not widget(find_tab(page), "button", CHECK).disabled
+
+    click(page, "Remove search")
+    assert "decisions and saved jobs stay" in shown(page, "warning")
+    click(page, "Keep search")
+    assert "saved jobs stay" not in shown(page, "warning")
+    click(page, "Remove search")
+    click(page, "Remove this search")
+    assert backend.get("/searches").json() == []
+    assert not_interested(page) == ["Pilot"]
+    assert "2026-03-02 · Himalayas · no longer in your searches" in shown(page, "caption")
+
+
+def test_postings_of_searches_are_open_worldwide_or_without_a_link(backend, himalayas):  # noqa: F811
+    add_search(himalayas, [himalayas_item(locationRestrictions=[], applicationLink="http://example.com")])
+    save_search(backend)
+    page = open_page()
+    assert "Ltd · Worldwide · Remote" in shown(page, "caption")
+    assert not find_tab(page).link_button
+    assert "does not apply to postings found by a search" in shown(page, "caption")
+
+
+def test_text_from_himalayas_is_never_shown_as_markdown(backend, himalayas):  # noqa: F811
+    trap = "analyst ![x](https://tracker.example/x.png) <b>:red[y]</b>"
+    add_search(himalayas, [himalayas_item(title=trap, companyName=trap, locationRestrictions=[trap])],
+               words="analyst")
+    save_search(backend, "analyst")
+    page = open_page()
+    messages = [m.value for kind in ("markdown", "caption") for m in getattr(find_tab(page), kind)]
+    assert sum("tracker" in m for m in messages) >= 2
+    assert not any("![x](" in m or "<b>" in m or ":red[" in m for m in messages)

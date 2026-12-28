@@ -2,6 +2,11 @@ import sqlite3
 from pathlib import Path
 from backend.app.config import settings
 
+# The number of the user's next "Not interested". The postings of boards and those of searches
+# share the numbers, since both are listed in the order of the decisions.
+NEXT_DECISION = """(1 + max(coalesce((SELECT max(id) FROM not_interested), 0),
+    coalesce((SELECT max(not_interested) FROM search_postings), 0)))"""
+
 def connect():
     path = Path(settings.database_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -168,8 +173,39 @@ def init_db():
             UNIQUE (company_id, posting_id)
         );
         CREATE TABLE IF NOT EXISTS not_interested (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,  -- in the order of the decisions
+            id INTEGER PRIMARY KEY AUTOINCREMENT,  -- NEXT_DECISION
             posting INTEGER NOT NULL UNIQUE REFERENCES board_postings(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS saved_searches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            words TEXT NOT NULL,
+            country TEXT NOT NULL,
+            worldwide INTEGER NOT NULL,  -- whether jobs open worldwide count too
+            all_titles INTEGER NOT NULL,  -- whether titles that lack some of the words do
+            paused INTEGER NOT NULL DEFAULT 0,
+            changed_at TEXT NOT NULL,  -- when it was saved or last asked for something else
+            first_read TEXT,  -- the first and the latest complete run since then, in UTC
+            last_read TEXT,
+            left_out INTEGER NOT NULL DEFAULT 0,  -- by the latest run, because of the title
+            problem TEXT NOT NULL DEFAULT ''  -- why the latest run failed, if it did
+        );
+        CREATE TABLE IF NOT EXISTS search_postings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guid TEXT NOT NULL UNIQUE,  -- the site's own id
+            title TEXT NOT NULL,
+            company TEXT NOT NULL,
+            countries TEXT NOT NULL,  -- a JSON list; empty for a job open worldwide
+            date TEXT,  -- the site's, in UTC; NULL if it gives none
+            expires TEXT,  -- likewise
+            link TEXT NOT NULL,
+            first_seen TEXT NOT NULL,  -- the last_read of the run that found it
+            not_interested INTEGER  -- NEXT_DECISION when the user marked it, or NULL
+        );
+        CREATE TABLE IF NOT EXISTS search_finds (
+            search INTEGER NOT NULL REFERENCES saved_searches(id) ON DELETE CASCADE,
+            posting INTEGER NOT NULL REFERENCES search_postings(id) ON DELETE CASCADE,
+            open INTEGER NOT NULL,  -- 0 once a run no longer had it
+            PRIMARY KEY (search, posting)
         );
         CREATE TABLE IF NOT EXISTS posting_filters (
             id INTEGER PRIMARY KEY CHECK (id = 1),

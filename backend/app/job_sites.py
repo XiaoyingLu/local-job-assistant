@@ -1,5 +1,5 @@
 """Reads one posting from Greenhouse, Lever or Ashby, given its link. boards.py reads whole
-boards with the same rules.
+boards and himalayas.py searches with the same rules.
 
 The link is never requested. The board and posting id are read from it, checked, and put into
 an address on one of the fixed hosts below. What a site answers is untrusted too.
@@ -17,6 +17,7 @@ from backend.app.posting_text import clean_line, plain_text
 from backend.app.schemas import DESCRIPTION_MIN, LOCATION_MAX, web_address
 
 GREENHOUSE, LEVER, ASHBY = "Greenhouse", "Lever", "Ashby"
+HIMALAYAS = "Himalayas"  # it is only searched, see himalayas.py
 # The site of each host a link may have. Greenhouse serves its EU boards from the same API.
 LINK_HOSTS = {
     "boards.greenhouse.io": GREENHOUSE, "job-boards.greenhouse.io": GREENHOUSE,
@@ -28,7 +29,8 @@ PAGE_HOSTS = {host: site for host, site in LINK_HOSTS.items() if not host.starts
 SECONDS = 30  # for the whole request
 MB = 1_000_000
 # Ashby gives its whole board at once; a real one of 878 jobs was 14.5 MB.
-MAX_BYTES = {GREENHOUSE: 2 * MB, LEVER: 2 * MB, ASHBY: 32 * MB}
+# A page of 20 results from Himalayas was 0.1 MB.
+MAX_BYTES = {GREENHOUSE: 2 * MB, LEVER: 2 * MB, ASHBY: 32 * MB, HIMALAYAS: 4 * MB}
 HEADERS = {"User-Agent": "job-posting-reader", "Accept": "application/json",
            "Accept-Encoding": "gzip"}
 UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -161,7 +163,7 @@ def read_posting(link: str) -> dict:
         raise SiteProblem(400, "Only links to one posting on Greenhouse, Lever or Ashby can be "
                                  "read, not a board or a company's own page.")
     site = posting.board.site
-    answer = fetch(site, posting.address, not_found(site))
+    answer = fetch(site, posting.address, {404: not_found(site)})
     try:
         title, company, location, description = READERS[site](json.loads(answer), posting)
         title, company, location = (
@@ -230,16 +232,18 @@ def not_understood(site):
     return SiteProblem(502, f"The answer from {site} could not be understood.")
 
 
-def fetch(site: str, address: str, missing: SiteProblem, deadline: float = float("inf")) -> bytes:
-    """What the site answers; missing is raised if it has nothing at the address. The limits of
-    requests are for each read, so the request runs in a thread of its own that is given up when
-    the time for all of it is over. A deadline can only shorten that time."""
+def fetch(site: str, address: str, problems: dict[int, SiteProblem],
+          deadline: float = float("inf")) -> bytes:
+    """What the site answers. Problems are what to raise for a status that has a meaning of its
+    own here, such as 404 if the site has nothing at the address. The limits of requests are for
+    each read, so the request runs in a thread of its own that is given up when the time for all
+    of it is over. A deadline can only shorten that time."""
     result = Future()
     deadline = min(deadline, time.monotonic() + SECONDS)
 
     def run():
         try:
-            result.set_result(download(site, address, missing, deadline))
+            result.set_result(download(site, address, problems, deadline))
         except Exception as exc:
             result.set_exception(exc)
 
@@ -256,7 +260,7 @@ def unreadable(site):
     return SiteProblem(502, f"{site} could not be read. Try again later.")
 
 
-def download(site: str, address: str, missing: SiteProblem, deadline: float) -> bytes:
+def download(site: str, address: str, problems: dict[int, SiteProblem], deadline: float) -> bytes:
     with requests.Session() as session:
         # Without this, requests may add a password from the user's .netrc file.
         session.trust_env = False
@@ -265,10 +269,8 @@ def download(site: str, address: str, missing: SiteProblem, deadline: float) -> 
         request = session.prepare_request(requests.Request("GET", address))
         with session.send(request, stream=True, allow_redirects=False,
                           timeout=SECONDS) as response:
-            if response.status_code == 404:
-                raise missing
             if response.status_code != 200:
-                raise unreadable(site)
+                raise problems.get(response.status_code) or unreadable(site)
             body = bytearray()
             # The chunks are decoded, so a small compressed answer cannot grow past the limit.
             for chunk in response.iter_content(16_384):

@@ -1,6 +1,7 @@
 from datetime import date
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
+from backend.app.posting_text import clean_line
 from pydantic import (
     AfterValidator, BaseModel, Field, ConfigDict, StringConstraints, model_validator
 )
@@ -35,6 +36,29 @@ class CompanyLink(JobLink):
 class CompanyName(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=COMPANY_MAX)
+
+def with_a_word(text: str) -> str:
+    text = clean_line(text)
+    if not any(c.isalnum() for c in text):
+        raise ValueError("Enter at least one word")
+    return text
+
+SearchWords = Annotated[str, StringConstraints(max_length=200), AfterValidator(with_a_word)]
+Country = Annotated[str, StringConstraints(max_length=100), AfterValidator(with_a_word)]
+
+class SearchCreate(BaseModel):
+    """What to look up on Himalayas."""
+    model_config = ConfigDict(extra="forbid")
+    words: SearchWords
+    country: Country
+    worldwide: bool = True  # whether jobs open worldwide count too
+    all_titles: bool = False  # whether postings are listed whose title lacks some of the words
+
+class SearchChange(SearchCreate):
+    """Only what is given is changed."""
+    words: SearchWords = ""
+    country: Country = ""
+    paused: bool = False
 
 FilterTerms = Annotated[list[Annotated[str, StringConstraints(max_length=2000)]],
                         Field(max_length=1000)]

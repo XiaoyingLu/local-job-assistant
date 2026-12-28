@@ -32,8 +32,12 @@ _Avoid_: Attachment, exported file, final version
 The companies whose job boards the user asked the app to read.
 _Avoid_: Feed, subscriptions
 
+**Saved search**:
+Words and a country that the user asked the app to look up on a job site.
+_Avoid_: Alert, query, subscription
+
 **Found posting**:
-An open posting on a watched company's board that the user has neither saved nor marked "Not interested". It is not a job until it is saved.
+An open posting from a watched company's board or a saved search that the user has neither saved nor marked "Not interested". It is not a job until it is saved.
 _Avoid_: Match, recommendation, lead
 
 **Requirement**:
