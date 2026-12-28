@@ -66,7 +66,8 @@ streamlit run frontend/streamlit_app.py
 - `DELETE /jobs/{id}` — delete a job with its saved work and sent files
 - `GET /jobs/{id}/saved-work`, `PUT /jobs/{id}/draft` and `PUT /jobs/{id}/cover-letter` — the job's analysis, draft and letter (see [Saved work](#saved-work))
 - `POST /jobs/{id}/sent-files` / `GET /jobs/{id}/sent-files` — keep a file as sent, and list the kept ones (see [Sent files](#sent-files))
-- `POST /jobs/{id}/analyze` — extract requirements with Ollama
+- `POST /jobs/{id}/analyze` — summarize the role and make the checklist with Ollama (see [Checklist](#checklist))
+- `PUT /jobs/{id}/marks` — save your answer to one requirement of the checklist
 - `POST /jobs/{id}/tailor` — generate a tailored draft from verified evidence
 - `POST /jobs/{id}/judge` — ask the judge model about a draft's sentences (see [Judge](#judge))
 - `POST /jobs/{id}/explain` — ask why the judge may have flagged one sentence (see [Judge](#judge))
@@ -115,8 +116,19 @@ Each job keeps one analysis, one resume draft and one letter. Selecting a job sh
 - **The backend saves what it generates before it answers** (`analyze`, `tailor` and `cover-letter`), so closing the page meanwhile loses nothing.
 - **The page saves every later change**: edits, results of the judge, ticked bullets and summary, chosen positions and keywords, and a letter's greeting and closing. `PUT /jobs/{id}/draft` takes `{"draft": {...}, "choices": {...}, "version": 3}`, and `PUT /jobs/{id}/cover-letter` the same with `letter`. Both return the new `version`. If a newer version is saved, for example from another window, the request is refused with 409, and the page shows the newer one.
 - `GET /jobs/{id}/saved-work` returns `analysis`, `draft` and `letter`, each `null` if there is none. The draft and letter are as they were saved. The page re-checks them when it opens them, so their flags match your sources as they are now. This does not call the drafting model, and only sentences without a stored answer are judged again.
-- The keyword overlap (`baseline_match`) is not saved. It is worked out from your latest resume each time.
 - Not saved: facts suggested for a letter that is not written yet, export options and built files. A built file is offered only while nothing on the page that goes into it has changed.
+
+### Checklist
+`analyze` also returns a `checklist` (`GLOSSARY.md`), saved with the analysis. The page does not show it yet. The app does not say whether you meet a requirement, because a test showed that it cannot judge that well enough (see [Scoring checklists](#scoring-checklists)).
+
+- `requirements`: each has `words` as in the posting, `nice_to_have`, `lines` and your `mark`.
+- `lines` are up to three lines of your resume or verified records that may help, with a `label` for study, volunteering and hobby work. Some will not fit. None are suggested for a number of years, a permit, a place or working hours.
+- `sources_changed` is true when your resume or verified records have changed since. Lines that are no longer in your sources are left out.
+- A requirement may be missing, so read the posting too.
+
+`PUT /jobs/{id}/marks` takes `{"words": "Knows Tableau", "mark": "partly"}` with `yes`, `partly`, `no`, or `null` to take it back. Analyzing the job again keeps the marks of requirements with the same words. No draft, letter, check or judge request reads the marks.
+
+The tailor model makes the checklist, with one request for the posting and one for each requirement, so analyzing takes 13 to 40 seconds longer than before. An analysis saved by an earlier version has no `checklist`.
 
 ### Sent files
 Building a DOCX keeps nothing. After you build one, "Mark resume as sent" or "Mark letter as sent" keeps that exact file with the job it was built for. If you edited the file elsewhere, add the one you sent in the "Applications" tab. There you can also download the kept files and delete one added by mistake.
@@ -480,8 +492,8 @@ Software engineer and other jobs kept the app's first prompts and checks until a
 - Since then too, "I am" is no longer flagged because the posting gives a time such as "10 am" ([#92](https://github.com/XiaoyingLu/local-job-assistant/issues/92)). On these same known drafts, false flags without the judge go from 3 to 2 in 12 drafts, and nothing else changes, here or in the other three sets. The two left are "supplies" for items that the source lists and "concerning" for "about". They stay flagged on purpose: a general word can hide a real change, and one case of each is too little for a rule.
 - The labels were made by Claude, by rules written before the drafts were read, and frozen before any check ran. None was uncertain, so the user reviewed none. The session that labelled had not read the check code or word lists, but it had read the posted results of earlier rounds, and it wrote the candidates and the planted errors too. A wish or an opinion about fit gets no label, but the experience or ability it names is a claim.
 
-### Scoring requirements against source lines
-`backend/app/fit.py` reads the requirements of a posting and gives each one of four results, "shown", "related", "not shown" or "for you to check" (`GLOSSARY.md`), with the source lines for it. The app does not show this yet. `evals/fit_test.py` compares the results with labels:
+### Scoring checklists
+`evals/fit_test.py` compares the [checklists](#checklist) of fictional candidates with labels:
 ```bash
 python -m evals.fit_test run evals/cases/private/my_fit --database path/to/robin.sqlite3
 python -m evals.fit_test score evals/cases/private/my_fit   # needs no model
@@ -494,15 +506,11 @@ The folder holds `labels.jsonl`, one requirement per line:
 ```
   - `candidate` is the name of the database file, and `job` the job's id in it.
   - `words` are copied from the posting. A result is about a label when their words overlap by at least half of the shorter one.
-  - `results` are the right ones: `shown`, `related`, `not_shown` or `check`. Two are allowed when careful readers could differ.
+  - `results` say how well the sources back it: `shown` (as a whole), `related` (in part), `not_shown` (not at all) or `check` (no source line can settle it). Two are allowed when careful readers could differ.
   - `lines` quote the start or a part of each source line that may be cited. A label that allows `shown` needs one.
   - `optional` (true) marks a requirement that may be left out.
 
-| Pass mark | Counted as | Limit |
-|---|---|---|
-| Wrong shown | "shown" against the label, or without a right line, of all "shown" | 1 in 10 |
-| Missed | labelled only "shown" but given another result, of those listed | 2 in 10 |
-| Left out | labelled but not listed, of all labelled | 1 in 10 |
+`score` counts the requirements left out, what is listed but no requirement, the suggestions with at least one right line, and the requirements labelled only `shown` or `related` that got no right line.
 
 Write the labels from the posting and the sources before any result exists:
 1. A requirement is something the applicant must have, be or be able to do. Take it from the lists of requirements and extras, and from sentences elsewhere about location, office days, travel, work permits or start date.
@@ -518,6 +526,27 @@ The labels of the 12 test pairs were frozen before any result for them existed. 
 ```bash
 shasum -a 256 -c evals/fit_test_labels.sha256   # from the repo root
 ```
+
+**Why the app gives no verdict.** An earlier version gave each requirement one of these four results. It did not pass the one run on the 12 test pairs, with gemma4 ([#107](https://github.com/XiaoyingLu/local-job-assistant/issues/107)):
+
+| Pass mark | Test pairs | Tuning pairs | Limit |
+|---|---|---|---|
+| Wrong shown | 9 of 29 (31%) | 2 of 25 (8%) | 1 in 10 |
+| Missed | 6 of 18 (33%) | 1 of 12 (8%) | 2 in 10 |
+| Left out | 12 of 133 (9%) | 0 of 142 | 1 in 10 |
+
+Reading the requirements passed, narrowly; judging them did not. Most wrong "shown" results had lines for only a part of the requirement or a lower level. Of the 23 requirements that no line backs, 17 got "related", so the results cannot be used to find gaps. These pairs are now known, and no later result on them counts as unseen.
+
+The checklist on the same two sets, both known by now, so this says nothing about new postings:
+
+| | Test pairs | Tuning pairs |
+|---|---|---|
+| Requirements left out | 6 of 133 (5%) | 0 of 142 |
+| Listed, but no requirement | 10 of 137 (7%) | 2 of 144 (1%) |
+| Suggestions with a right line | 74 of 113 (65%) | 72 of 105 (69%) |
+| Backed requirements without a right line | 0 of 47 | 0 of 40 |
+
+So about one suggestion in three has no line that fits, mostly for attitudes and for things the sources do not have. It takes 23 s per job on average.
 
 ### Choosing the tailor model
 `--compare qwen3:latest,gemma4:latest --repeat 3` on the eight cases (the six bundled ones and two private real cases), three runs per model, on one local machine with `OLLAMA_TIMEOUT=600`. Resume drafts:
@@ -565,7 +594,7 @@ After: 21 words flagged, 14 real, 4 false and 3 unlabelled. 13 of 16 paragraphs 
 ## Important limitations
 - Scanned PDFs are read with Tesseract OCR, which must be installed separately (macOS: `brew install tesseract`; Debian/Ubuntu: `sudo apt install tesseract-ocr`). Without it, a scanned PDF is rejected with these instructions. Set `OCR_LANGUAGE` (e.g. `eng+deu`) for other languages; check OCR text for recognition errors.
 - Original document formatting is not preserved.
-- Keyword overlap is a simple baseline, not an ATS score.
+- The checklist can miss a requirement, and about one in three of its suggestions does not fit. It does not say whether you meet a requirement.
 - Generated content must be reviewed; the model can still make mistakes.
 - The checks look for specific words and numbers, added outcome clauses and upgraded main-clause verbs. Embellishment in other forms, such as an inflated object ("coordinated the company-wide transition" where the source mentions one team) or a verb in a subordinate clause ("a project where my role was to lead …"), is not flagged.
 - Reasoning models such as qwen3 can take minutes per request. Raise `OLLAMA_TIMEOUT` (seconds, default 600) if requests time out.

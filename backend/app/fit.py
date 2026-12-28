@@ -1,28 +1,22 @@
-"""What a posting asks of the applicant, and which source lines back it.
+"""The checklist of a job: what the posting asks of the applicant, and source lines that may help.
 
-The model reads the requirements from the posting and chooses among numbered source lines. The
-app checks that the words are the posting's own and the lines exist, and applies the rules that
-do not depend on the model (settle). There is no score.
+The model finds the requirements in the posting and picks among numbered source lines. The app
+takes the words from the posting and the lines from the sources, never the model's wording.
+Whether the user meets a requirement is for the user to say: a labelled test showed that the
+model does not judge it well enough (issue #107).
 """
+import hashlib
 import json
-import math
 import re
 from dataclasses import dataclass
 from backend.app import ollama_client
 from backend.app.config import settings
-from backend.app.matching import canonical, key_set
 from backend.app.sentence_checks import split_sentences
-from backend.app.services import BULLET_START_RE, terms
-from backend.app.short_letters import EDUCATION_SECTION_RE
+from backend.app.services import BULLET_START_RE
 from backend.app.source_facts import SourceFact, source_facts
 
-SHOWN = "shown"
-RELATED = "related"
-NOT_SHOWN = "not_shown"
-CHECK = "check"  # for the user to check: a source line rarely settles it
-RESULTS = (SHOWN, RELATED, NOT_SHOWN, CHECK)
 LONG_LINE = 300  # characters
-MAX_LINES = 3  # cited for one requirement
+MAX_LINES = 3  # suggested for one requirement
 MAX_PICKED = 40  # lines of a posting; a model may otherwise repeat numbers without end
 MAX_ANSWER = 3000  # tokens
 CONTEXT = 8192  # tokens; Ollama's own default would cut off a long posting
@@ -32,8 +26,6 @@ CONTEXT = 8192  # tokens; Ollama's own default would cut off a long posting
 class Requirement:
     words: str  # exactly as in the posting
     nice_to_have: bool = False
-    attitude: bool = False  # asks only for a trait or wish, which no source line settles
-    tools: tuple[str, ...] = ()  # those the model named, all of them in words
 
 
 @dataclass(frozen=True)
@@ -43,18 +35,9 @@ class Line:
     skills: tuple[str, ...] = ()  # those listed with a record
 
     @property
-    def study(self) -> bool:
-        return bool(self.fact.qualifiers)
-
-    @property
     def is_list(self) -> bool:
         """A list of skills, which names tools without saying what was done with them."""
         return self.fact.record_id is None and bool(SKILLS_SECTION_RE.search(self.fact.section))
-
-    @property
-    def is_education(self) -> bool:
-        return self.fact.record_id is None and bool(
-            EDUCATION_SECTION_RE.search(self.fact.section))
 
     @property
     def shown_text(self) -> str:
@@ -69,7 +52,8 @@ def source_lines(resume_text: str, evidence: list[dict]) -> list[Line]:
     bare section headings are left out."""
     skills = {item["id"]: tuple(item["skills"]) for item in evidence}
     return [Line(fact, skills.get(fact.record_id, ())) for fact in source_facts(resume_text, evidence)
-            if fact.record_id is not None or fact.section and fact.text != fact.section]
+            if fact.record_id is not None
+            or (fact.section or fact.employer) and fact.text != fact.section]
 
 
 # --- Asking the model ------------------------------------------------------------------
@@ -81,18 +65,6 @@ class Model:
         """JSON as the schema asks."""
         return self.chat(prompt, format=schema, options={"num_predict": MAX_ANSWER})[
             "message"]["content"]
-
-    def yes(self, prompt: str) -> float:
-        """How likely the model is to answer yes to a yes-or-no question."""
-        reply = self.chat(prompt, logprobs=True, top_logprobs=20, options={"num_predict": 1})
-        likely = {"yes": 0.0, "no": 0.0}
-        for token in (reply.get("logprobs") or [{}])[0].get("top_logprobs") or []:
-            word = token["token"].strip().lower()
-            if word in likely:
-                likely[word] += math.exp(token["logprob"])
-        if not any(likely.values()):
-            raise RuntimeError("The model gave no yes or no; its probabilities need Ollama 0.12.11")
-        return likely["yes"] / sum(likely.values())
 
     def chat(self, prompt: str, options: dict, **request) -> dict:
         return ollama_client.chat({
@@ -142,70 +114,29 @@ JOB POSTING:
 {posting}
 """
 
-KIND_SCHEMA = {
-    "type": "object", "required": ["items"], "properties": {"items": {
-        "type": "array", "maxItems": 2 * MAX_PICKED, "items": {
-            "type": "object", "required": ["line", "kind", "tools"], "properties": {
-                "line": {"type": "integer"},
-                "kind": {"type": "string", "enum": ["ability", "attitude", "condition"]},
-                "tools": {"type": "array", "maxItems": 20, "items": {"type": "string"}}}}}}}
-
-KIND_PROMPT = """These numbered lines are the requirements of a job posting. For every line give:
-- line: its number
-- kind:
-  - "attitude": it asks only for a wish, interest or character trait, such as curiosity, passion,
-    humility or comfort with change
-  - "condition": a place, office days, travel, work permit, working hours or start date
-  - "ability": everything else, such as a skill, knowledge, experience, a degree or communication,
-    also when the line adds a trait to it
-- tools: the software products and programming languages it names, such as "Figma" or "PHP". Never
-  a field, an industry or a kind of work. [] if it names none.
-
-LINES:
-{lines}
-"""
-
 MATCH_SCHEMA = {
-    "type": "object", "required": ["lines", "result"], "properties": {
-        "lines": {"type": "array", "maxItems": MAX_LINES, "items": {"type": "integer"}},
-        "result": {"type": "string", "enum": [SHOWN, RELATED, NOT_SHOWN]}}}
+    "type": "object", "required": ["lines"], "properties": {
+        "lines": {"type": "array", "maxItems": MAX_LINES, "items": {"type": "integer"}}}}
 
-MATCH_PROMPT = """You compare one requirement of a job posting with the numbered lines of an applicant's resume and
-records.
+MATCH_PROMPT = """An applicant goes through the requirements of a job posting. Find the lines of their resume and
+records that they could mention for one requirement.
 
 SOURCE LINES:
 {lines}
 
-Answer with:
-- lines: the numbers of at most 3 lines that a fair reader would point to for this requirement, the
-  best first. [] if there are none.
-- result:
-  - "shown": a fair reader would agree that the applicant has done or has this. The line need not use
-    the same words: "a degree in a technical field" is shown by "BSc Physics", "good written
-    communication" by "Wrote the user manual", "experience in retail" by work for a shop.
-  - "related": the lines come close, but the requirement asks for a higher level, a larger scale, a
-    special method or another tool than they show: "expert in Excel" with "Kept a list in Excel",
-    "experience with Looker" with "Built charts in Metabase".
-  - "not_shown": no line is about this. A shared general word such as "team" or "customer" is not
-    enough: "experience in sales" is not shown by "Answered customer emails".
+Answer with lines: the numbers of at most 3 lines, the best first.
+- A line need not use the same words: "BSc Physics" helps with "a degree in a technical field",
+  "Wrote the user manual" with "good written communication", work for a shop with "experience in
+  retail".
+- A line that shows a part of the requirement, a lower level or a similar tool helps too.
+- A shared general word such as "team" or "customer" is not enough: "Answered customer emails"
+  does not help with "experience in sales".
+- Give fewer than 3 lines, or [], rather than one that is not about the requirement. For a pure
+  wish or trait, such as curiosity or passion, give [].
 
 REQUIREMENT:
 {requirement}
 """
-
-# The model calls too much shown. Asked again about its own lines alone, how sure it is tells
-# most of the wrong ones from the right ones.
-PROOF_PROMPT = """A hiring manager compares one requirement of a job posting with lines from an applicant's resume.
-
-LINES:
-{lines}
-
-REQUIREMENT: {requirement}
-
-Do these lines by themselves prove that the applicant meets the whole requirement, at the level, in the
-field and with the audience it names? Answer with one word, yes or no."""
-# Chosen on the tuning pairs of issue #105. Low, since the model seldom calls anything proven.
-SHOWN_FROM = 0.06
 
 
 def flat(text: str) -> str:
@@ -216,48 +147,52 @@ def flat(text: str) -> str:
 class PostingLine:
     text: str
     list_number: int | None = None  # the list of the posting it is an item of
+    heading: str = ""  # of that list, when it says that the items are requirements
 
 
 def posting_lines(description: str) -> list[PostingLine]:
     """The lines of a posting; a long paragraph gives one for each sentence, and a line such as
     "one or more of these areas:" keeps the lists below it."""
     lines: list[PostingLine] = []
-    posting, lists, in_list = flat(description), 0, False
+    posting, lists, in_list, heading = flat(description), 0, False, ""
     for raw in description.splitlines():
         text = flat(raw).strip(" -•*·")
         if not text:
             continue
         item = bool(BULLET_START_RE.match(raw))
-        lists += item and not in_list
         last = lines[-1].text if lines else ""
+        if item and not in_list:
+            lists += 1
+            heading = last if LIST_HEADING_RE.fullmatch(last) else ""
         if (last and not is_posting_heading(last) and SUBLIST_RE.match(text)
                 and (last.endswith(":") or SUBLIST_RE.search(last)) and f"{last} {text}" in posting):
             lines[-1].text += f" {text}"
             continue
         in_list = item
         parts = split_sentences(text) if len(text) > LONG_LINE and not item else [text]
-        lines += [PostingLine(part, lists if item else None) for part in parts]
+        lines += [PostingLine(part, lists, heading) if item else PostingLine(part) for part in parts]
     return lines
 
 
 def picked_lines(lines: dict[int, PostingLine], picked: list[int]) -> list[int]:
-    """The lines the model picked, with what it overlooked: the rest of a list it picked most
-    of, and the place of work."""
+    """The lines the model picked, with what it overlooked: a list with a heading such as
+    "Requirements", the rest of a list it picked most of, and the place of work."""
     chosen = set(picked)
     for number in {lines[n].list_number for n in picked} - {None}:
         items = [n for n, line in lines.items() if line.list_number == number]
         if 2 * len(chosen.intersection(items)) > len(items):
             chosen.update(items)
-    chosen.update(n for n, line in lines.items() if PLACE_RE.search(line.text))
+    chosen.update(n for n, line in lines.items() if line.heading or PLACE_RE.search(line.text))
     return [n for n in sorted(chosen) if not is_posting_heading(lines[n].text)]
 
 
 SUBLIST_RE = re.compile(r"(?:^|(?<=: ))[A-Z][\w/& -]{1,25}: (?=\w)")
 
 
+NICE = r"nice[- ]to[- ]haves?(?: \w+)?|extra credit|bonus(?: points)?"
 LIST_HEADING_RE = re.compile(
-    r"(?:(?:role|job|key|basic|minimum|preferred) )?(?:requirements|qualifications|skills|experience)|"
-    r"nice[- ]to[- ]haves?(?: \w+)?|extra credit|bonus(?: points)?", re.IGNORECASE)
+    r"(?:(?:(?:role|job|key|basic|minimum|preferred) )?(?:requirements|qualifications|skills|experience)|"
+    rf"{NICE}):?", re.IGNORECASE)
 
 
 def is_posting_heading(line: str) -> bool:
@@ -280,17 +215,14 @@ def read_requirements(description: str, model: Model = MODEL) -> list[Requiremen
     if not chosen:
         return []
     nice_lists = {lines[n].list_number for n in nice} - {None}
-    parts = dict(enumerate(((number, part) for number, text in chosen.items()
-                            for part in split_requirement(text)), 1))
-    data = answered(model.answer(KIND_PROMPT.format(lines=numbered(
-        {n: words for n, (_, words) in parts.items()})), KIND_SCHEMA), "items")
-    # A line the model says nothing about is an ability, which is compared with the sources.
-    said = {item["line"]: item for item in data["items"]}
-    return [Requirement(
-        words, number in nice or lines[number].list_number in nice_lists,
-        said.get(n, {}).get("kind") == "attitude",
-        tuple(tool for tool in said.get(n, {}).get("tools", ()) if tool[:1].isupper() and tool in words))
-        for n, (number, words) in parts.items()]
+    found: dict[str, Requirement] = {}
+    for number, text in chosen.items():
+        line = lines[number]
+        is_nice = (number in nice or line.list_number in nice_lists
+                   or bool(re.match(NICE, line.heading, re.IGNORECASE)))
+        for words in split_requirement(text):
+            found.setdefault(words, Requirement(words, is_nice))
+    return list(found.values())
 
 
 # Where a line goes on to something that is checked by itself.
@@ -309,50 +241,13 @@ def whole_numbers(value, allowed) -> list[int]:
     return [n for n in dict.fromkeys(value if isinstance(value, list) else []) if n in allowed]
 
 
-def match(requirement: Requirement, lines: list[Line], model: Model = MODEL) -> dict:
-    """The result of one requirement, with the source lines for it."""
-    if requirement.attitude:
-        return as_dict(requirement, CHECK, [])
+def lines_for(requirement: Requirement, lines: list[Line], model: Model = MODEL) -> list[Line]:
+    """The source lines the user could mention, at most MAX_LINES, the best first."""
+    if not lines or no_line_settles(requirement.words):
+        return []
     data = answered(model.answer(MATCH_PROMPT.format(
-        lines=listed(lines), requirement=requirement.words), MATCH_SCHEMA), "result")
-    cited = [lines[n - 1] for n in whole_numbers(data.get("lines"), range(1, len(lines) + 1))
-             ][:MAX_LINES]
-    result = settle(requirement, data["result"], cited)
-    if result == SHOWN and needs_proof(requirement.words, cited):
-        proof = PROOF_PROMPT.format(
-            lines=listed(cited), requirement=without_praise(requirement.words))
-        if model.yes(proof) < SHOWN_FROM:
-            result = RELATED
-    return as_dict(requirement, result, [] if result == NOT_SHOWN else cited)
-
-
-def as_dict(requirement: Requirement, result: str, cited: list[Line]) -> dict:
-    return {"words": requirement.words, "nice_to_have": requirement.nice_to_have, "result": result,
-            "lines": [{**line.fact.as_dict(), "label": line.fact.label} for line in cited]}
-
-
-PRAISE_RE = re.compile(
-    r"\b(?:great|excellent|strong|superior|outstanding|exceptional|good|solid) (?=\w)|"
-    r",? (?:along |together )?with an? (?:passion|enthusiasm|love|desire) for\b.*", re.IGNORECASE)
-
-
-def without_praise(words: str) -> str:
-    """A requirement without what no line proves: praise for a skill, and a trait added to it."""
-    return PRAISE_RE.sub("", words)
-
-
-COMMUNICATION_RE = re.compile(
-    r"(?:(?:oral|verbal|spoken|written|interpersonal|and|or|both|/|&|,) ?)*communication"
-    r"(?:,? (?:and|&) (?:interpersonal|presentation))? skills?"
-    r"(?: \(?(?:oral|verbal|spoken|written|and|or|both|&|,| )+\)?)?\.?",
-    re.IGNORECASE)
-
-
-def needs_proof(words: str, cited: list[Line]) -> bool:
-    """Whether the model is asked again before a requirement is shown. Not for a degree, which
-    the app compares itself, nor for communication alone, which names no level, field or
-    audience to prove: a line that describes doing it is enough."""
-    return not (has_degree(words, cited) or COMMUNICATION_RE.fullmatch(without_praise(words)))
+        lines=listed(lines), requirement=requirement.words), MATCH_SCHEMA), "lines")
+    return [lines[n - 1] for n in whole_numbers(data["lines"], range(1, len(lines) + 1))][:MAX_LINES]
 
 
 def listed(lines: list[Line]) -> str:
@@ -366,13 +261,35 @@ def described(line: Line) -> str:
     return f"{flat(line.shown_text)} ({where})"
 
 
-def fit(description: str, resume_text: str, evidence: list[dict], model: Model = MODEL) -> list[dict]:
+def make_checklist(description: str, resume_text: str, evidence: list[dict],
+                   model: Model = MODEL) -> dict:
     lines = source_lines(resume_text, evidence)
-    return [match(requirement, lines, model)
-            for requirement in read_requirements(description, model)]
+    return {"sources": fingerprint(lines), "requirements": [
+        {"words": requirement.words, "nice_to_have": requirement.nice_to_have,
+         "lines": [as_dict(line) for line in lines_for(requirement, lines, model)]}
+        for requirement in read_requirements(description, model)]}
 
 
-# --- What the app checks itself --------------------------------------------------------
+def as_dict(line: Line) -> dict:
+    return {**line.fact.as_dict(), "label": line.fact.label}
+
+
+def fingerprint(lines: list[Line]) -> str:
+    return hashlib.sha256(json.dumps([[as_dict(line), line.skills] for line in lines]).encode()
+                          ).hexdigest()
+
+
+def checklist_now(saved: dict, marks: dict[str, str], resume_text: str, evidence: list[dict]) -> dict:
+    """A saved checklist with the user's marks. Lines that are no longer in the sources as they
+    were are left out."""
+    lines = source_lines(resume_text, evidence)
+    current = [as_dict(line) for line in lines]
+    return {"sources_changed": saved["sources"] != fingerprint(lines), "requirements": [
+        {**item, "lines": [line for line in item["lines"] if line in current],
+         "mark": marks.get(item["words"])} for item in saved["requirements"]]}
+
+
+# --- What no source line settles --------------------------------------------------------
 
 NUMBER = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
 YEARS_RE = re.compile(
@@ -388,8 +305,8 @@ CONDITION_RE = re.compile(
     r"\b(?:evenings?|weekends?|shifts?|overtime)\b|\bstart date\b|\bnotice period\b", re.IGNORECASE)
 
 
-def asks_for_check(words: str) -> bool:
-    """Whether the requirement is one that no source line can settle, whatever the model says."""
+def no_line_settles(words: str) -> bool:
+    """Whether it asks for years, a permit, a place or hours, which a source line rarely settles."""
     return bool(YEARS_RE.search(words) or CONDITION_RE.search(words))
 
 
@@ -399,70 +316,3 @@ PLACE_RE = re.compile(
     r"^[\w ]{0,20}\blocations?:|"
     r"\bdays (?:a|per|each|in the|in) (?:week|office|person)\b.*|\b(?:days?)\b.{0,60}\bin the office\b|"
     r"\bin the office\b.{0,60}\bdays?\b|\b(?:eligib\w+|authori[sz]\w+|right) to work\b", re.IGNORECASE)
-
-
-EXPERIENCE_RE = re.compile(
-    r"\b(?:experienced?|background|track record|worked|proficien\w+|expert\w*)\b", re.IGNORECASE)
-ALTERNATIVES_RE = re.compile(
-    r"\bor\b|\be\.?g\b|\bsuch as\b|\blike\b|\betc\b|\bsimilar\b|\balike\b|/|\bany of\b",
-    re.IGNORECASE)
-# Capitals that name no tool.
-NO_TOOLS = frozenset(
-    "saas b2b b2c poc pocs rfp rfps rfi se sa pm kpi kpis cto ceo cfo cio smb smbs gtm fp&a r&d "
-    "bs ms ba ma bsc msc phd mba us usa uk eu it hr qa ux ui cx ai ml i a ii iii api apis "
-    "etl bi crm emea apac tv pr".split())
-TOOL_SHAPE_RE = re.compile(
-    r"(?<![\w.&])(?:[A-Za-z]*[a-z][A-Z]\w*|[A-Z][A-Z0-9&]+s?|[A-Za-z]+(?:\+\+|#)|R|C)(?![\w&+#]|\.\w)")
-# Makers whose name is often left out.
-VENDORS = frozenset("apache google microsoft amazon aws azure adobe ms".split())
-
-
-DEGREE_RE = re.compile(
-    r"\bdegree\b|\b(?:bachelor|master)(?:'s|s)?\b|\b(?:B\.? ?(?:S|A|Sc|Eng)|M\.? ?(?:S|A|Sc|Eng))\b(?!\w)|"
-    r"\bPh\.? ?D\b")
-
-
-def has_degree(words: str, cited: list[Line]) -> bool:
-    """Whether a requirement for a degree is met by an education line that names one. A
-    diploma or certificate is not one."""
-    return bool(DEGREE_RE.search(words)) and any(
-        line.is_education and DEGREE_RE.search(line.fact.text) for line in cited)
-
-
-def tools_named(requirement: Requirement) -> list[str]:
-    """The tools a requirement names: those the model saw, and those their spelling shows."""
-    shaped = TOOL_SHAPE_RE.findall(requirement.words)
-    return [tool for tool in dict.fromkeys((*requirement.tools, *shaped))
-            if tool.lower() not in NO_TOOLS]
-
-
-def names_tool(line: Line, tool: str) -> bool:
-    text = line.shown_text
-    if len(tool) == 1:  # terms() leaves out single letters
-        return bool(re.search(rf"(?<![\w.]){re.escape(tool)}(?![\w+#]|\.\w)", text))
-    keys = key_set(text, terms(text))
-    if canonical(tool) in keys:
-        return True
-    wanted = {canonical(word) for word in terms(tool) if word not in VENDORS}
-    return bool(wanted) and wanted <= keys
-
-
-def settle(requirement: Requirement, proposed: str, cited: list[Line]) -> str:
-    """The result after the rules that hold whatever the model answered."""
-    words = requirement.words
-    if requirement.attitude or asks_for_check(words):
-        return CHECK
-    if not cited or proposed == NOT_SHOWN:
-        return NOT_SHOWN
-    if proposed == RELATED:
-        return RELATED
-    if tools := tools_named(requirement):
-        named = [any(names_tool(line, tool) for line in cited) for tool in tools]
-        if not (any if ALTERNATIVES_RE.search(words) else all)(named):
-            return RELATED
-    if DEGREE_RE.search(words):
-        return SHOWN if has_degree(words, cited) else RELATED
-    if EXPERIENCE_RE.search(words) and all(
-            line.study or line.is_list or line.is_education for line in cited):
-        return RELATED
-    return SHOWN

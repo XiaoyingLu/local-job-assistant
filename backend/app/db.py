@@ -114,6 +114,12 @@ def init_db():
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (job_id, name)
         );
+        CREATE TABLE IF NOT EXISTS requirement_marks (
+            job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            words TEXT NOT NULL,  -- the requirement, as in the posting
+            mark TEXT NOT NULL,  -- yes, partly or no: the user's own answer
+            PRIMARY KEY (job_id, words)
+        );
         CREATE TABLE IF NOT EXISTS sent_files (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,

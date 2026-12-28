@@ -6,10 +6,10 @@ from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
     ChangeReasonInput, DraftRecheck, DraftSave, EvalCaseCapture, HeadlineInput, JobCreate, JobLink, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
-    ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, LetterSave, PositionInput, WordConfirmationInput
+    ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, LetterSave, MarkInput, PositionInput, WordConfirmationInput
 )
 from datetime import date
-from backend.app import revisions, saved_work, sent_files, sentence_checks, short_letters
+from backend.app import fit, revisions, saved_work, sent_files, sentence_checks, short_letters
 from backend.app.change_reason import with_reason, without_reason
 from backend.app.config import settings
 from backend.app.confirmations import (
@@ -24,7 +24,7 @@ from backend.app.job_sites import ImportProblem, find_saved, read_posting
 from backend.app.left_out import add_line, left_out_lines
 from backend.app.judge import CONFIRMED, FLAGGED, add_statuses, explain
 from backend.app.matching import canonical
-from backend.app.services import analyze_job, baseline_match, suggest_positions
+from backend.app.services import analyze_job, suggest_positions
 from backend.app.short_letters import (
     MAX_FACTS, MIN_FACTS, LetterFact, count_work, find_fact, usable_facts,
 )
@@ -486,18 +486,36 @@ def job_analysis(job_id: int):
     job = fetch_job(job_id)
     try:
         result = analyze_job(job["description"])
+        result["checklist"] = fit.make_checklist(job["description"], *checklist_sources())
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     save_new(job_id, saved_work.ANALYSIS, result)
-    return with_overlap(job, result)
+    return analysis_now(job_id, result)
 
-def with_overlap(job: dict, analysis: dict) -> dict:
-    """An analysis with the keyword overlap with the resume as it is now."""
+def checklist_sources() -> tuple[str, list[dict]]:
+    """The latest resume, "" for none, and every verified record."""
     with connect() as conn:
         resume = conn.execute("SELECT raw_text FROM resumes ORDER BY id DESC LIMIT 1").fetchone()
-    if not resume:
+        records = conn.execute(
+            "SELECT * FROM experience_items WHERE verified=1 ORDER BY id").fetchall()
+    return resume["raw_text"] if resume else "", [serialize_experience(row) for row in records]
+
+def analysis_now(job_id: int, analysis: dict) -> dict:
+    """A saved analysis with its checklist as it is now; those of earlier versions have none."""
+    if "checklist" not in analysis:
         return analysis
-    return {**analysis, "baseline_match": baseline_match(job["description"], resume["raw_text"])}
+    return {**analysis, "checklist": fit.checklist_now(
+        analysis["checklist"], saved_work.load_marks(job_id), *checklist_sources())}
+
+@app.put("/jobs/{job_id}/marks", status_code=204)
+def save_mark(job_id: int, request: MarkInput):
+    """Save whether the user meets one requirement of the checklist, in their own judgement."""
+    fetch_job(job_id)
+    analysis = saved_work.load(job_id)["analysis"] or {}
+    if not any(item["words"] == request.words
+               for item in analysis.get("checklist", {}).get("requirements", [])):
+        raise HTTPException(status_code=404, detail="The checklist has no such requirement")
+    saved_work.keep_mark(job_id, request.words, request.mark)
 
 def save_new(job_id: int, name: str, output: dict) -> dict:
     """Save what was generated for a job, before answering: the page may be gone by then."""
@@ -511,10 +529,10 @@ def save_new(job_id: int, name: str, output: dict) -> dict:
 def get_saved_work(job_id: int):
     """The job's analysis, draft and letter. The draft and letter are as they were saved, so
     re-check them before showing them."""
-    job = fetch_job(job_id)
+    fetch_job(job_id)
     work = saved_work.load(job_id)
     if work["analysis"]:
-        work["analysis"] = with_overlap(job, work["analysis"])
+        work["analysis"] = analysis_now(job_id, work["analysis"])
     return work
 
 @app.put("/jobs/{job_id}/draft")
