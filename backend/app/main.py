@@ -2,16 +2,17 @@ import json
 import re
 from typing import get_args
 from fastapi import FastAPI, HTTPException, UploadFile, File, Response
+from fastapi.responses import JSONResponse
 from backend.app.db import init_db, connect
 from backend.app.resume_parser import extract_document
 from backend.app.schemas import (
     ChangeReasonInput, DraftRecheck, DraftSave, EvalCaseCapture, HeadlineInput, JobCreate, JobLink, JobUpdate, JudgeInput, ExperienceItemInput, ExportRequest, KindOfRole, ProfileImport, ProfileInput,
-    ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, LetterSave, MarkInput, PositionInput, WordConfirmationInput
+    PostingText, ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, LetterSave, MarkInput, PositionInput, WordConfirmationInput
 )
 from datetime import date
 from backend.app import (
-    fit, found_postings, posting_filters, revisions, saved_work, searches, sent_files,
-    sentence_checks, short_letters, teamtailor, watchlist,
+    fit, found_postings, pasted_posting, posting_filters, revisions, saved_work, searches,
+    sent_files, sentence_checks, short_letters, teamtailor, watchlist,
 )
 from backend.app.change_reason import with_reason, without_reason
 from backend.app.config import settings
@@ -307,7 +308,13 @@ def create_job(job: JobCreate):
 
 @app.post("/jobs/import")
 def import_job(posting: JobLink):
-    """Read a posting from its link and propose the job's fields; saves nothing."""
+    """Read a posting from its link and propose the job's fields; saves nothing. A LinkedIn link
+    is refused with the link to keep and the job already saved with it, if any."""
+    if pasted_posting.is_linkedin(posting.link):
+        number = pasted_posting.linkedin_number
+        return JSONResponse(status_code=400, content={
+            "detail": pasted_posting.LINKEDIN_REFUSED, "link": posting.link,
+            "saved_job": number(posting.link) and find_saved(posting.link, list_jobs(), number)})
     try:
         if page := teamtailor.parse_link(posting.link):
             parse, proposal = teamtailor.parse_link, teamtailor.read_posting(posting.link, page)
@@ -316,6 +323,14 @@ def import_job(posting: JobLink):
     except SiteProblem as exc:
         raise HTTPException(status_code=exc.status, detail=f"{exc} {PASTE_INSTEAD}")
     return {**proposal, "saved_job": find_saved(posting.link, list_jobs(), parse)}
+
+@app.post("/jobs/read-text")
+def read_pasted_posting(posting: PostingText):
+    """Propose a job's title, company and location from the posting's text; saves nothing."""
+    try:
+        return pasted_posting.read_text(posting.text)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 @app.get("/jobs")
 def list_jobs():

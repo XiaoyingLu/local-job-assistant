@@ -28,6 +28,10 @@ class JobLink(BaseModel):
     """The link of a posting to import. What it may be is checked where it is read."""
     link: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
 
+class PostingText(BaseModel):
+    """The text of a posting, copied from its page."""
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=DESCRIPTION_MIN)]
+
 COMPANY_MAX = 160
 
 class CompanyLink(JobLink):

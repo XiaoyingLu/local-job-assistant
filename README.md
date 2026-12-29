@@ -141,7 +141,7 @@ If a search fails, for example because Himalayas has had too many requests, the 
 The safety rules of an import apply here too (`backend/app/himalayas.py`): one fixed host, no redirects, and limits on time (90 seconds for all pages) and size. Links are only used if they are https addresses on himalayas.app, and a posting is only read again if its id is exactly the address of a posting there. Descriptions are not stored.
 
 ### Importing a posting
-In the "Job description" tab, paste the link of one posting on Greenhouse, Lever, Ashby or Teamtailor and press "Import posting". The title, company, location, link and description are filled into the form. Review them, choose the kind of role, which is never guessed, and save. For every other site, including a company page that embeds one of these boards, paste the text. Teamtailor links must be on `teamtailor.com`; many companies show the same page under an address of their own, which is not recognised. From Teamtailor, the salary is added as the last line of the description, and the location says whether the job is remote.
+In the "Job description" tab, paste the link of one posting on Greenhouse, Lever, Ashby or Teamtailor and press "Import posting". The title, company, location, link and description are filled into the form. Review them, choose the kind of role, which is never guessed, and save. For every other site, including a company page that embeds one of these boards, paste the text (see [Pasting a posting](#pasting-a-posting)). Teamtailor links must be on `teamtailor.com`; many companies show the same page under an address of their own, which is not recognised. From Teamtailor, the salary is added as the last line of the description, and the location says whether the job is remote.
 
 **When the app contacts these sites.** For an import, only when you press that button or "Review and save" for a posting of a board in the "Find jobs" tab, and only the site the link belongs to: `boards-api.greenhouse.io`, `api.lever.co`, `api.eu.lever.co`, `api.ashbyhq.com` or the company's page on `teamtailor.com`. These imports, the boards of your watchlist (see [Finding postings](#finding-postings)) and your [saved searches](#searching-for-remote-jobs) are the app's only requests to the internet, apart from those to Ollama if you run it on another machine. The request names the board and, except for Ashby, the posting. It sends nothing about you: no resume, profile, saved job, cookie or password, and not the tracking codes in the link you pasted. As with any website, the site sees your internet address.
 
@@ -159,6 +159,18 @@ A failed import returns the reason in `detail`: 400 for an unsupported link, 404
 - A request may take 30 seconds. An answer may be 2 MB after decompression, or 32 MB from Ashby, which only gives its whole board at once.
 - Proxy settings in environment variables are not used.
 - The description becomes plain text with each heading and list item on its own line (`backend/app/posting_text.py`).
+
+### Pasting a posting
+For a posting that cannot be imported, copy its text, from the job title to the end of the description, into the form in the "Job description" tab and press "Fill in from the text". Your local model (`OLLAMA_EXTRACT_MODEL`) looks for the job title, company and location. A value is only used if the text has it, word for word; the page names those it did not find. What you entered yourself stays, the kind of role is not guessed, and nothing is saved. Do not copy other parts of the page, such as similar jobs: they would end up in the checklist.
+
+**LinkedIn links are never opened**, since LinkedIn does not allow programs to read its pages. Importing one only puts it into the form and tells you if you already saved a job with the same LinkedIn posting.
+
+`POST /jobs/read-text` with `{"text": "..."}` returns `title`, `company` and `location`, each `""` if the text does not have it, and their names in `not_found`. Without a usable answer of the model it returns 502. `POST /jobs/import` refuses a LinkedIn link with 400 and, next to `detail`, the `link` to keep and the `saved_job` or `null`.
+
+### Saving, analyzing and drafting in one go
+"Save, analyze and draft", next to "Save job description", saves the job, makes its [checklist](#checklist) and writes its resume draft. It needs a kind of role and an imported resume, and otherwise saves nothing. It takes some minutes, and the page names the step that is running.
+
+Each result is saved when it is finished. If the checklist fails, the draft is still written; the page says what is missing, why, and which button makes it. If you close the page meanwhile, the step that is running is finished and the next one is not started. The letter is not part of it, because you choose its facts first.
 
 ### Applications
 The "Applications" tab lists your jobs, which you can filter by status. Below the list you select a job and keep its status, dates, notes, location and link; each change is saved at once. The selected job is the same in all tabs.
@@ -413,7 +425,7 @@ When you have more than `EVIDENCE_TOP_K` verified records, only the most relevan
 ```bash
 OLLAMA_ANALYZE_MODEL=               # job analysis; empty means OLLAMA_MODEL
 OLLAMA_TAILOR_MODEL=gemma4:latest   # resume drafts and cover letters
-OLLAMA_EXTRACT_MODEL=               # profile pre-fill; empty means OLLAMA_MODEL
+OLLAMA_EXTRACT_MODEL=               # profile pre-fill, pasted postings; empty means OLLAMA_MODEL
 OLLAMA_JUDGE_MODEL=granite4.1-guardian:8b-q4_K_M   # judge; empty turns it off
 ```
 `.env.example` sets the tailor model to gemma4, chosen from the comparison under Evaluation. `GET /health` lists the model each step uses, except the judge. Compare candidates for the tailor step with `--compare` (below) before switching.
