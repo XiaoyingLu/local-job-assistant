@@ -1,4 +1,4 @@
-"""Made-up answers of the three job sites, in each site's real structure. No network: they
+"""Made-up answers of the job sites, in each site's real structure. No network: they
 replace the part of requests that opens connections, so everything above it is the real code."""
 import gzip
 import html
@@ -51,6 +51,28 @@ def ashby(**changes):
         **changes}]}
 
 
+TEAMTAILOR_LINK = "https://exampleharbour.teamtailor.com/jobs/7654321-data-analyst"
+
+
+def teamtailor(**changes):
+    """The page of one posting, as text: the posting is in it as schema.org data."""
+    posting = {
+        "@context": "http://schema.org/", "@type": "JobPosting", "title": "Data Analyst",
+        "description": "<p><strong>The role</strong></p><p>You will build reports &amp; "
+                       "dashboards.</p><ul><li><p>SQL</p></li><li><p>Python</p></li></ul>",
+        "identifier": {"@type": "PropertyValue", "name": "Example Harbour", "value": "7654321"},
+        "datePosted": "2026-03-02T07:00:00-05:00", "employmentType": "FULL_TIME",
+        "hiringOrganization": {"@type": "Organization", "name": "Example Harbour Ltd"},
+        "jobLocation": [{"@type": "Place", "address": {
+            "@type": "PostalAddress", "streetAddress": "1 Example Quay",
+            "addressLocality": "Rotterdam", "addressRegion": "Zuid-Holland",
+            "addressCountry": "NL"}}], **changes}
+    return ('<!DOCTYPE html><html><head><title>Data Analyst</title><script>var a = "{";</script>'
+            '<script type="application/ld+json">{"@type": "WebSite", "name": "Example"}</script>'
+            f'<script type="application/ld+json">\n{json.dumps(posting)}\n</script></head>'
+            "<body><h1>Data Analyst</h1></body></html>")
+
+
 class FakeSites:
     """The answers by address. An address without one is not found, as on the real sites."""
 
@@ -62,6 +84,10 @@ class FakeSites:
     def add(self, url, answer=None, status=200, headers=None, body=None):
         """An answer, an exception to raise, or a function to call first."""
         self.answers[url] = (answer, status, headers or {}, body)
+
+    def add_page(self, url, page):
+        """An answer that is not JSON."""
+        self.add(url, body=io.BytesIO(page.encode()))
 
     def send(self, request):
         self.requests.append(request)

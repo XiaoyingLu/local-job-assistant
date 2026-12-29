@@ -44,8 +44,8 @@ def show(jobs):
     with st.form("import_form", enter_to_submit=False):
         link = st.text_input("Link to import", key="import_link", max_chars=2000,
                              placeholder="https://",
-                             help="A link to one posting on Greenhouse, Lever or Ashby. For any "
-                                  "other site, paste the text below.")
+                             help="A link to one posting on Greenhouse, Lever, Ashby or "
+                                  "Teamtailor. For any other site, paste the text below.")
         pressed = st.form_submit_button("Import posting")
         st.caption("Asks the job site for this posting when you press the button. Nothing about "
                    "you is sent.")
