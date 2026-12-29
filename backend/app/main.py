@@ -10,8 +10,8 @@ from backend.app.schemas import (
 )
 from datetime import date
 from backend.app import (
-    fit, found_postings, posting_filters, revisions, saved_work, searches, sent_files, sentence_checks,
-    short_letters, watchlist,
+    fit, found_postings, posting_filters, revisions, saved_work, searches, sent_files,
+    sentence_checks, short_letters, teamtailor, watchlist,
 )
 from backend.app.change_reason import with_reason, without_reason
 from backend.app.config import settings
@@ -23,7 +23,7 @@ from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
 from backend.app.eval_capture import build_eval_case, write_case
 from backend.app.headline import MAX_APPROVED, FocusTerms, headline, held_title
-from backend.app.job_sites import PASTE_INSTEAD, SiteProblem, find_saved, read_posting
+from backend.app.job_sites import PASTE_INSTEAD, SiteProblem, find_saved, parse_link, read_posting
 from backend.app.left_out import add_line, left_out_lines
 from backend.app.judge import CONFIRMED, FLAGGED, add_statuses, explain
 from backend.app.matching import canonical
@@ -309,10 +309,13 @@ def create_job(job: JobCreate):
 def import_job(posting: JobLink):
     """Read a posting from its link and propose the job's fields; saves nothing."""
     try:
-        proposal = read_posting(posting.link)
+        if page := teamtailor.parse_link(posting.link):
+            parse, proposal = teamtailor.parse_link, teamtailor.read_posting(posting.link, page)
+        else:
+            parse, proposal = parse_link, read_posting(posting.link)
     except SiteProblem as exc:
         raise HTTPException(status_code=exc.status, detail=f"{exc} {PASTE_INSTEAD}")
-    return {**proposal, "saved_job": find_saved(posting.link, list_jobs())}
+    return {**proposal, "saved_job": find_saved(posting.link, list_jobs(), parse)}
 
 @app.get("/jobs")
 def list_jobs():

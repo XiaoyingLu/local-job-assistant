@@ -41,7 +41,7 @@ streamlit run frontend/streamlit_app.py
 - Maintain a structured experience knowledge base with project, role, dates, skills, evidence notes and verification status
 - Watch the job boards of companies on Greenhouse, Lever and Ashby, and list their open postings (see [Finding postings](#finding-postings))
 - Save searches for remote jobs on [Himalayas](https://himalayas.app), by words and country, and list what they find with the postings above (see [Searching for remote jobs](#searching-for-remote-jobs))
-- Fill in a job from the link of its posting on Greenhouse, Lever or Ashby (see [Importing a posting](#importing-a-posting))
+- Fill in a job from the link of its posting on Greenhouse, Lever, Ashby or Teamtailor (see [Importing a posting](#importing-a-posting))
 - Create, edit and delete experience records from Streamlit
 - Analyze job requirements with Ollama
 - Generate resume suggestions using the master resume and experience evidence
@@ -141,9 +141,9 @@ If a search fails, for example because Himalayas has had too many requests, the 
 The safety rules of an import apply here too (`backend/app/himalayas.py`): one fixed host, no redirects, and limits on time (90 seconds for all pages) and size. Links are only used if they are https addresses on himalayas.app, and a posting is only read again if its id is exactly the address of a posting there. Descriptions are not stored.
 
 ### Importing a posting
-In the "Job description" tab, paste the link of one posting on Greenhouse, Lever or Ashby and press "Import posting". The title, company, location, link and description are filled into the form. Review them, choose the kind of role, which is never guessed, and save. For every other site, including a company page that embeds one of these boards, paste the text.
+In the "Job description" tab, paste the link of one posting on Greenhouse, Lever, Ashby or Teamtailor and press "Import posting". The title, company, location, link and description are filled into the form. Review them, choose the kind of role, which is never guessed, and save. For every other site, including a company page that embeds one of these boards, paste the text. Teamtailor links must be on `teamtailor.com`; many companies show the same page under an address of their own, which is not recognised. From Teamtailor, the salary is added as the last line of the description, and the location says whether the job is remote.
 
-**When the app contacts these sites.** For an import, only when you press that button or "Review and save" for a posting of a board in the "Find jobs" tab, and only the site the link belongs to: `boards-api.greenhouse.io`, `api.lever.co`, `api.eu.lever.co` or `api.ashbyhq.com`. These imports, the boards of your watchlist (see [Finding postings](#finding-postings)) and your [saved searches](#searching-for-remote-jobs) are the app's only requests to the internet, apart from those to Ollama if you run it on another machine. The request names the board and, except for Ashby, the posting. It sends nothing about you: no resume, profile, saved job, cookie or password, and not the tracking codes in the link you pasted. As with any website, the site sees your internet address.
+**When the app contacts these sites.** For an import, only when you press that button or "Review and save" for a posting of a board in the "Find jobs" tab, and only the site the link belongs to: `boards-api.greenhouse.io`, `api.lever.co`, `api.eu.lever.co`, `api.ashbyhq.com` or the company's page on `teamtailor.com`. These imports, the boards of your watchlist (see [Finding postings](#finding-postings)) and your [saved searches](#searching-for-remote-jobs) are the app's only requests to the internet, apart from those to Ollama if you run it on another machine. The request names the board and, except for Ashby, the posting. It sends nothing about you: no resume, profile, saved job, cookie or password, and not the tracking codes in the link you pasted. As with any website, the site sees your internet address.
 
 `POST /jobs/import` with `{"link": "..."}` returns the fields of `POST /jobs` other than the kind of role, and:
 
@@ -155,7 +155,7 @@ In the "Job description" tab, paste the link of one posting on Greenhouse, Lever
 
 A failed import returns the reason in `detail`: 400 for an unsupported link, 404 for a posting that was not found, 502 for a site that could not be reached or understood.
 
-- The pasted address itself is never requested: the board and posting id are checked and put into an address on one of the four hosts (`backend/app/job_sites.py`). Redirects are not followed.
+- The pasted address itself is never requested: the board and posting id are checked and put into an address on one of these hosts (`backend/app/job_sites.py`, `backend/app/teamtailor.py`). Redirects are not followed.
 - A request may take 30 seconds. An answer may be 2 MB after decompression, or 32 MB from Ashby, which only gives its whole board at once.
 - Proxy settings in environment variables are not used.
 - The description becomes plain text with each heading and list item on its own line (`backend/app/posting_text.py`).

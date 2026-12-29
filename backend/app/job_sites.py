@@ -18,6 +18,7 @@ from backend.app.schemas import DESCRIPTION_MIN, LOCATION_MAX, web_address
 
 GREENHOUSE, LEVER, ASHBY = "Greenhouse", "Lever", "Ashby"
 HIMALAYAS = "Himalayas"  # see himalayas.py; its links cannot be imported
+TEAMTAILOR = "Teamtailor"  # see teamtailor.py; its boards cannot be watched
 # The site of each host a link may have. Greenhouse serves its EU boards from the same API.
 LINK_HOSTS = {
     "boards.greenhouse.io": GREENHOUSE, "job-boards.greenhouse.io": GREENHOUSE,
@@ -31,7 +32,8 @@ SECONDS = 30  # for the whole request
 MB = 1_000_000
 # Ashby gives its whole board at once; a real one of 878 jobs was 14.5 MB.
 # A page of 20 results from Himalayas was 0.1 MB.
-MAX_BYTES = {GREENHOUSE: 2 * MB, LEVER: 2 * MB, ASHBY: 32 * MB, HIMALAYAS: 4 * MB}
+MAX_BYTES = {GREENHOUSE: 2 * MB, LEVER: 2 * MB, ASHBY: 32 * MB, HIMALAYAS: 4 * MB,
+             TEAMTAILOR: 2 * MB}
 HEADERS = {"User-Agent": "job-posting-reader", "Accept": "application/json",
            "Accept-Encoding": "gzip"}
 UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -161,8 +163,8 @@ def read_posting(link: str) -> dict:
     posting = parse_link(link)
     if not posting:
         require_web_address(link)
-        raise SiteProblem(400, "Only links to one posting on Greenhouse, Lever or Ashby can be "
-                                 "read, not a board or a company's own page.")
+        raise SiteProblem(400, "Only links to one posting on Greenhouse, Lever, Ashby or "
+                               "Teamtailor can be read, not a board or a company's own page.")
     site = posting.board.site
     answer = fetch(site, posting.address, {404: not_found(site)})
     try:
