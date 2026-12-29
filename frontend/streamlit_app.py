@@ -7,6 +7,7 @@ import built_files
 import checklist
 import find_jobs
 import job_import
+import one_go
 import saved_work
 import side_panel
 from api_client import API, show_error
@@ -765,7 +766,8 @@ opened = saved_work.documents(st.session_state.get("job_id"))
 with job_tab:
     st.subheader("Add a target opportunity")
     job_import.show(jobs)
-    with st.form("job_form"):
+    # Enter saves nothing: the form has several buttons.
+    with st.form("job_form", enter_to_submit=False):
         title = st.text_input("Job title", key="new_job_title")
         company = st.text_input("Company (optional)", key="new_job_company")
         location = st.text_input("Location (optional)", key="new_job_location", max_chars=160)
@@ -775,9 +777,29 @@ with job_tab:
                             format_func=KIND_LABELS.get, placeholder="Choose the kind of role",
                             help="You are asked for this before drafting if you leave it empty.")
         description = st.text_area("Paste the full job description", key="new_job_description",
-                                   height=280)
-        save = st.form_submit_button("Save job description")
-    if save:
+                                   height=280,
+                                   help="From a job page, copy the text from the job title to the "
+                                        "end of the description. Other parts, such as similar "
+                                        "jobs, would end up in the checklist.")
+        read_text = st.form_submit_button(
+            "Fill in from the text", help="Your local Ollama model looks for the job title, "
+            "company and location in the text above. What you entered yourself stays.")
+        with st.container(horizontal=True):
+            save = st.form_submit_button("Save job description")
+            save_and_draft = st.form_submit_button(
+                "Save, analyze and draft", type="primary",
+                help="Saves the job, makes its checklist and writes a resume draft. This takes "
+                     "some minutes.")
+    if read_text:
+        job_import.read_text_on_next_run()
+        st.rerun()
+    # One place, so that the next run replaces it at once, also while that run makes the draft.
+    about_form = st.empty()
+    with about_form.container():
+        job_import.show_text_notice()
+    if save_and_draft and (problem := one_go.missing(kind)):
+        about_form.error(f"Nothing was saved. {problem}")
+    elif save or save_and_draft:
         try:
             response = requests.post(
                 f"{API}/jobs",
@@ -787,7 +809,10 @@ with job_tab:
             )
             if response.ok:
                 st.session_state["job_id"] = response.json()["id"]
-                st.session_state["job_just_saved"] = response.json()["id"]
+                if save_and_draft:
+                    one_go.start(response.json()["id"])
+                else:
+                    st.session_state["job_just_saved"] = response.json()["id"]
                 job_import.clear_form_on_next_run()
                 st.rerun()  # the job lists above were drawn without it
             else:
@@ -796,6 +821,8 @@ with job_tab:
             st.error(str(exc))
     if just_saved := st.session_state.pop("job_just_saved", None):
         st.success(f"Saved job #{just_saved}")
+    one_go_outcome = st.empty()  # likewise; filled in after the buttons that can change it
+    one_go.run()
     if jobs is None:
         st.info("Start the backend to load saved jobs.")
     try:
@@ -912,6 +939,10 @@ with draft_tab:
 
         eval_case_form(draft.job_id, f"eval_case_{draft.opening_id}",
                        draft=side_panel.draft_with_choices(draft))
+
+with one_go_outcome.container():
+    one_go.show(st.session_state.get("job_id"),
+                work and {**work, "draft": opened.get("draft")})
 
 with letter_tab:
     st.subheader("Draft a cover letter")

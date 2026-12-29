@@ -1,8 +1,10 @@
-"""Import of a posting from its link, above the form for a new job, which it fills in."""
+"""Filling in the form for a new job: from the link of a posting, above the form, or from the
+text pasted into it."""
+import os
 import re
 import requests
 import streamlit as st
-from api_client import API, reason
+from api_client import API, ask, reason
 
 # What the form for a new job holds at first, by the key of its widget.
 EMPTY_FORM = {
@@ -15,6 +17,11 @@ EMPTY_FORM = {
 }
 FILLED_IN = ("title", "company", "location", "link", "description")
 TIMEOUT = 45  # a little longer than the backend gives the site
+MODEL_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "600")) + 30  # likewise for Ollama
+READ_FROM_TEXT = {"title": "job title", "company": "company", "location": "location"}
+# In the session: what the app itself put into fields that the user may have changed since, by
+# field. Such a field may be filled in again; one that the user changed may not.
+PROPOSED = "proposed_fields"
 
 
 def as_text(value):
@@ -28,7 +35,8 @@ def clear_form():
     already on the page cannot be changed."""
     st.session_state.update(EMPTY_FORM)
     st.session_state["import_link"] = ""
-    st.session_state.pop("import_notice", None)
+    for name in ("import_notice", "text_notice", PROPOSED):
+        st.session_state.pop(name, None)
 
 
 def clear_form_on_next_run():
@@ -51,8 +59,59 @@ def show(jobs):
                    "you is sent.")
     if pressed:
         fill_in(link)
+    if st.session_state.pop("read_pasted_text", False):
+        fill_from_text()
     if notice := st.session_state.get("import_notice"):
         show_notice(notice, jobs)
+
+
+def read_text_on_next_run():
+    """Fill in the form from the text in it. The fields already on the page cannot be changed."""
+    st.session_state["read_pasted_text"] = True
+
+
+def fill_from_text():
+    """Fill in what the pasted text gives. Call before the form is drawn."""
+    st.session_state.pop("text_notice", None)
+    with st.spinner("Reading the text with your local Ollama model..."):
+        answer, problem = ask("POST", "/jobs/read-text", timeout=MODEL_TIMEOUT,
+                              json={"text": st.session_state["new_job_description"]})
+    if problem:
+        st.session_state["text_notice"] = {"problem": problem}
+        return
+    found = answer.json()
+    outcome = {name: propose(name, found[name]) for name in READ_FROM_TEXT}
+    st.session_state["text_notice"] = {
+        "kept": [name for name, filled in outcome.items() if not filled],
+        "missing": [name for name, filled in outcome.items() if filled and not found[name]]}
+
+
+def propose(name, value):
+    """Put the value into a field, unless the user has entered something there. Returns whether
+    it did."""
+    key, proposed = f"new_job_{name}", st.session_state.setdefault(PROPOSED, {})
+    if st.session_state[key].strip() not in ("", EMPTY_FORM[key], proposed.get(name)):
+        return False
+    st.session_state[key] = proposed[name] = value
+    return True
+
+
+def show_text_notice():
+    """What was filled in from the text. For below the form, where its button is."""
+    notice = st.session_state.get("text_notice")
+    if not notice:
+        return
+    if "problem" in notice:
+        st.error(f"The text was not read. {notice['problem']}")
+        return
+    kept, missing = (" and ".join(READ_FROM_TEXT[name] for name in notice[kind])
+                     for kind in ("kept", "missing"))
+    if len(notice["missing"]) < len(READ_FROM_TEXT):
+        st.info("The fields above are filled in from the text but not saved yet. Check them, "
+                "then save." + (f" Kept what you entered: {kept}." if kept else ""))
+    if missing:
+        st.warning(f"Not found in the text: {missing}. Fill in what you know. Your letter uses "
+                   "the job title and company.")
 
 
 def show_refusal(response):
@@ -86,7 +145,8 @@ def fill_from(path, known_company="", **options):
     if response.status_code == 410:
         raise PostingClosed(reason(response))
     if not response.ok:
-        st.error(reason(response))
+        if not keep_link(response):
+            st.error(reason(response))
         return False
     posting = response.json()
     known_company = known_company if posting["check_company"] else ""
@@ -95,13 +155,40 @@ def fill_from(path, known_company="", **options):
     for name in FILLED_IN:
         st.session_state[f"new_job_{name}"] = posting[name]
     st.session_state["new_job_kind"] = None  # one chosen for an earlier posting
+    for name in ("text_notice", PROPOSED):
+        st.session_state.pop(name, None)
     st.session_state["import_notice"] = {
         "known_company": bool(known_company),
         **{name: posting[name] for name in ("check_company", "location_shortened", "saved_job")}}
     return True
 
 
+def keep_link(response):
+    """Whether the site may not be read but the app knows it: then the link goes into the form,
+    and the user pastes the text."""
+    refusal = response.json() if response.status_code == 400 else {}
+    if "link" not in refusal:
+        return False
+    propose("link", refusal["link"])
+    st.session_state["import_notice"] = {"refused": refusal["detail"],
+                                         "saved_job": refusal["saved_job"]}
+    return True
+
+
 def show_notice(notice, jobs):
+    if "refused" in notice:
+        st.warning(notice["refused"])
+    else:
+        show_filled_in(notice)
+    saved = notice["saved_job"]
+    if saved and saved["id"] in [job["id"] for job in jobs or []]:
+        name = " at ".join(as_text(saved[key]) for key in ("title", "company") if saved[key])
+        st.warning(f"You already saved this posting as job #{saved['id']} ({name}). Open that job, "
+                   "or save this one anyway with the button below the form.")
+        st.button(f"Open job #{saved['id']}", on_click=open_job, args=(saved["id"],))
+
+
+def show_filled_in(notice):
     st.info("The posting is filled in below but not saved yet. Review it, then save.")
     if notice["check_company"]:
         source = ("the one on your watchlist is used" if notice["known_company"]
@@ -110,12 +197,6 @@ def show_notice(notice, jobs):
                    "letter's opening uses it.")
     if notice["location_shortened"]:
         st.warning("The location was too long and has been shortened.")
-    saved = notice["saved_job"]
-    if saved and saved["id"] in [job["id"] for job in jobs or []]:
-        name = " at ".join(as_text(saved[key]) for key in ("title", "company") if saved[key])
-        st.warning(f"You already saved this posting as job #{saved['id']} ({name}). Open that job, "
-                   "or save this one anyway with the button below the form.")
-        st.button(f"Open job #{saved['id']}", on_click=open_job, args=(saved["id"],))
 
 
 def open_job(job_id):
