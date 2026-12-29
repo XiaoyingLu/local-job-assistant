@@ -9,7 +9,10 @@ from backend.app.schemas import (
     ResumeLineInput, ReviseInput, SentenceInput, SourceFactInput, LetterExport, LetterInput, LetterRecheck, LetterSave, MarkInput, PositionInput, WordConfirmationInput
 )
 from datetime import date
-from backend.app import fit, posting_filters, revisions, saved_work, sent_files, sentence_checks, short_letters, watchlist
+from backend.app import (
+    fit, found_postings, posting_filters, revisions, saved_work, searches, sent_files, sentence_checks,
+    short_letters, watchlist,
+)
 from backend.app.change_reason import with_reason, without_reason
 from backend.app.config import settings
 from backend.app.confirmations import (
@@ -20,7 +23,7 @@ from backend.app.profile_extract import extract_profile
 from backend.app.retrieval import select_evidence
 from backend.app.eval_capture import build_eval_case, write_case
 from backend.app.headline import MAX_APPROVED, FocusTerms, headline, held_title
-from backend.app.job_sites import SiteProblem, find_saved, read_posting
+from backend.app.job_sites import PASTE_INSTEAD, SiteProblem, find_saved, read_posting
 from backend.app.left_out import add_line, left_out_lines
 from backend.app.judge import CONFIRMED, FLAGGED, add_statuses, explain
 from backend.app.matching import canonical
@@ -34,6 +37,8 @@ from backend.app.ollama_client import generate
 app = FastAPI(title="Local AI Job Assistant", version="0.2.0")
 app.include_router(sent_files.router)
 app.include_router(watchlist.router)
+app.include_router(searches.router)
+app.include_router(found_postings.router)
 app.include_router(posting_filters.router)
 
 @app.on_event("startup")
@@ -306,8 +311,7 @@ def import_job(posting: JobLink):
     try:
         proposal = read_posting(posting.link)
     except SiteProblem as exc:
-        raise HTTPException(status_code=exc.status, detail=(
-            f"{exc} Paste the text of the posting into the form instead."))
+        raise HTTPException(status_code=exc.status, detail=f"{exc} {PASTE_INSTEAD}")
     return {**proposal, "saved_job": find_saved(posting.link, list_jobs())}
 
 @app.get("/jobs")

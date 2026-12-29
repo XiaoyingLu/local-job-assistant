@@ -64,15 +64,27 @@ def show_refusal(response):
     st.error(f"Not saved. {name}{reason(response)}")
 
 
+class PostingClosed(Exception):
+    """The posting to review is no longer open, in words for the user."""
+
+
 def fill_in(link, known_company=""):
-    """Read a posting into the form; call before the form is drawn. Returns whether it worked.
-    The company name the user knows is used if the site gives none."""
+    """Read the posting of a link into the form; see fill_from. The company name the user knows
+    is used if the site gives none."""
+    return fill_from("/jobs/import", known_company, json={"link": link})
+
+
+def fill_from(path, known_company="", **options):
+    """Fill in the form with what the backend reads at this path; call before the form is drawn.
+    Returns whether it worked. Raises PostingClosed."""
     try:
         with st.spinner("Reading the posting..."):
-            response = requests.post(f"{API}/jobs/import", json={"link": link}, timeout=TIMEOUT)
+            response = requests.post(f"{API}{path}", timeout=TIMEOUT, **options)
     except requests.RequestException as exc:
         st.error(str(exc))
         return False
+    if response.status_code == 410:
+        raise PostingClosed(reason(response))
     if not response.ok:
         st.error(reason(response))
         return False

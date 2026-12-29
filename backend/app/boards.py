@@ -58,7 +58,7 @@ def read_board(board: Board) -> tuple[str, list[BoardPosting]]:
 def ask(board: Board, address: str, deadline: float):
     missing = SiteProblem(404, f"The board was not found on {board.site}. The link may be wrong, "
                                "or the board was removed.")
-    return json.loads(fetch(board.site, address, missing, deadline))
+    return json.loads(fetch(board.site, address, {404: missing}, deadline))
 
 
 def as_list(value) -> list:

@@ -4,6 +4,7 @@ import gzip
 import html
 import io
 import json
+from urllib.parse import urlencode
 
 import requests
 from urllib3 import HTTPResponse
@@ -132,3 +133,52 @@ def ashby_item(number=1, title="Data Analyst", **changes):
 
 def ashby_board(*items):
     return {"apiVersion": "1", "jobs": list(items)}
+
+
+# --- Himalayas, which is searched -------------------------------------------------------------
+
+def search_page(page=1, words="data analyst", country="Canada", worldwide=True):
+    """The address of one page of a search's results."""
+    return ("https://himalayas.app/jobs/api/search?"
+            + urlencode({"q": words, "country": country, "sort": "relevant", "ai_training": "hide",
+                         **({} if worldwide else {"exclude_worldwide": "true"}), "page": page}))
+
+
+def himalayas_guid(number=1):
+    return f"https://himalayas.app/companies/example-harbour/jobs/data-analyst-{number}"
+
+
+def himalayas_item(number=1, title="Data Analyst", **changes):
+    guid = himalayas_guid(number)
+    return {"title": title, "excerpt": "Secret of the excerpt", "companyName": "Example Harbour Ltd",
+            "companySlug": "example-harbour", "companyLogo": "https://cdn.example.com/logo",
+            "employmentType": "Full Time", "minSalary": None, "maxSalary": None,
+            "salaryPeriod": "annual", "seniority": ["Mid-level"], "currency": None,
+            "locationRestrictions": ["Canada"], "timezoneRestrictions": [-8, -5],
+            "categories": ["Data-Analyst"], "parentCategories": ["Data Science"],
+            "description": "<p>Secret of the description</p>", "pubDate": 1772452800,  # 2026-03-02, 12:00 UTC
+            "expiryDate": 4102444800, "applicationLink": f"{guid}?utm_source=api", "guid": guid,
+            **changes}
+
+
+def add_search(sites, *pages, total=None, **search):
+    """Serve a search's results in these pages, and an empty one after them. The total is what
+    the site says it has, by default as many as the pages have."""
+    if total is None:
+        total = len({item["guid"] for items in pages for item in items})
+    for number, items in enumerate([*pages, []], start=1):
+        sites.add(search_page(number, **search), {
+            "comments": "Search results come 20 to a page.", "updatedAt": 1772452800, "offset": 0,
+            "limit": 20, "totalCount": total, "jobs": list(items)})
+
+
+def himalayas_address(number=1):
+    """Where the API gives one job."""
+    return f"https://himalayas.app/jobs/api/companies/example-harbour/jobs/data-analyst-{number}"
+
+
+def himalayas_job(number=1, **changes):
+    """The answer for one job, with the fields of a search result."""
+    return {"job": himalayas_item(number, **{
+        "description": "<p>Example Harbour runs ferries.</p><h3>The role</h3><p>You will build "
+                       "reports &amp; dashboards.</p><ul><li>SQL</li><li>Python</li></ul>", **changes})}
