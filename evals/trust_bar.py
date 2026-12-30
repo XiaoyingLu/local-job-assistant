@@ -6,7 +6,7 @@ stop it at any time and run it again to go on):
 Count and compare, with and without the saved judge answers (no model needed):
     python -m evals.trust_bar score evals/cases/private/my_set
 
-The folder holds eval cases (*.json) and labels.jsonl; the README describes both. The checks
+The folder holds eval cases (*.json) and labels.jsonl; docs/evaluation.md describes both. The checks
 are those the app uses for every job. A folder of drafts for `other` jobs is compared with the
 pass marks of issue #88 instead of the trust bar; these need clean and planted drafts only.
 """

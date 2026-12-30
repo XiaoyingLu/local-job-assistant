@@ -1,8 +1,8 @@
 """Granite Guardian as a judge of the sentences the word checks have already checked.
 
 It gives every sentence a status of its own, "judge", and never touches the flags. It was
-kept after both unseen tests, for the claims that only it caught (README, Results on unseen
-drafts).
+kept after both unseen tests, for the claims that only it caught (docs/evaluation.md,
+Results on unseen drafts).
 """
 import hashlib
 import math
