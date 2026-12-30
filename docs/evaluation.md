@@ -84,6 +84,24 @@ How it counts:
 - Missed borderline rewordings are reported, but do not fail the bar.
 - In the planted part only planted errors count as claims, since the clean part already has the others. The number left out is printed, to show a forgotten `planted`.
 
+### Labels by a second person
+`evals/second_labeller.py` draws 40 sentences from a labelled set, shows them in the browser next to their sources without the labels, and compares the answers:
+```bash
+python -m evals.second_labeller draw evals/cases/private/unseen_2 evals/cases/private/second_labels
+python -m evals.second_labeller label evals/cases/private/second_labels
+python -m evals.second_labeller score evals/cases/private/second_labels
+```
+The sample has 16 sentences that Claude labelled as unsupported, 8 as borderline and 16 without a label. Planted errors, and sentences whose uncertain label a person had decided before, are left out. `evals/second_labels.sha256` holds the checksums of the sample, Claude's labels and the answers, which stay local.
+
+**In the one trial, on 2026-12-30, the two hardly agreed.**
+
+| | Same label | Cohen's kappa |
+|---|---|---|
+| Unsupported, borderline or supported | 15 of 40 | 0.01 |
+| Unsupported, or not | 24 of 40 | 0.11 |
+
+A kappa of 0 is what chance would give, and 1 is full agreement. The largest group of the 25 differences is 14 with a borderline label on one side; the two never chose it for the same sentence. In 5 others, the draft leaves out that the work was study or volunteering. The trial does not show which labels are right. The person decided not to use their own, so every result on this page rests on Claude's labels.
+
 ### Results on unseen drafts
 **The trust bar is not met.** Two rounds of tests failed, and no third is planned. The checks are used anyway, with the judge, as an aid: expect them to miss some unsupported claims and to raise false flags, and read every draft against your sources before you send it.
 
