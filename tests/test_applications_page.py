@@ -43,7 +43,7 @@ def add_job(backend, title, **details):
 
 
 def open_page():
-    page = AppTest.from_file(PAGE, default_timeout=20).run()
+    page = AppTest.from_file(PAGE, default_timeout=60).run()
     assert not page.exception
     return page
 

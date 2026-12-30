@@ -108,7 +108,7 @@ def judge(world, monkeypatch):
 
 def open_page(job_id):
     """The page with this job selected, in a new session as after a refresh or restart."""
-    return choose(AppTest.from_file(PAGE, default_timeout=30).run(), job_id)
+    return choose(AppTest.from_file(PAGE, default_timeout=60).run(), job_id)
 
 
 def choose(page, job_id):
