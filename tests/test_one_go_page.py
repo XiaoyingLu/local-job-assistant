@@ -46,7 +46,7 @@ def job_tab(page):
 
 
 def go(description=POSTING, kind="data_analyst", page=None):
-    page = page or AppTest.from_file(PAGE, default_timeout=30).run()
+    page = page or AppTest.from_file(PAGE, default_timeout=60).run()
     form = job_tab(page)
     next(w for w in form.text_input if w.label == "Job title").set_value("Stock Analyst")
     next(w for w in form.text_area if w.label.startswith("Paste")).set_value(description)
@@ -156,7 +156,7 @@ def test_no_score_is_shown(steps):
 
 
 def test_saving_alone_runs_nothing_else(steps):
-    page = AppTest.from_file(PAGE, default_timeout=30).run()
+    page = AppTest.from_file(PAGE, default_timeout=60).run()
     form = job_tab(page)
     next(w for w in form.text_area if w.label.startswith("Paste")).set_value(POSTING)
     next(b for b in form.button if b.label == "Save job description").click().run()

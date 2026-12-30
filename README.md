@@ -1,5 +1,7 @@
 # Local AI Job Assistant
 
+[![Tests](https://github.com/XiaoyingLu/local-job-assistant/actions/workflows/tests.yml/badge.svg)](https://github.com/XiaoyingLu/local-job-assistant/actions/workflows/tests.yml)
+
 Tailors a resume and cover letter to a job posting, and checks every sentence against your own sources. It runs on your machine with open models (Ollama, FastAPI, Streamlit, SQLite).
 
 **The problem.** Asked to tailor a resume, a language model exaggerates. "Contributed to a migration" becomes "led a migration", and tools from the posting turn up as experience. In a resume, one such sentence is a false claim made in your name.
@@ -115,3 +117,7 @@ tests/         pytest suite
 docs/          user guide, checks, evaluation
 GLOSSARY.md    the terms used in code and docs
 ```
+
+## License
+
+[MIT](LICENSE)
