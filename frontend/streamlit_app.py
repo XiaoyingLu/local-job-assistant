@@ -75,22 +75,26 @@ def judge_in_background(document):
     drops the waiting answer, see saved_work.Document.text_changed."""
     waiting = saved_work.count_judge(all_sentences(document.output), "checking")
     if waiting:
-        if not document.judging:
-            document.judging = judge_threads().submit(
+        judging = document.judging
+        if not judging:
+            judging = document.judging = judge_threads().submit(
                 request_judging, document.job_id, {document.name: document.output})
-        if not document.judging.done():
-            wait_for_judge(document.judging, waiting)
+        if not judging.done():
+            wait_for_judge(judging, waiting)
             return
-        judged = document.judging.result()
-        if judged is None:
-            # Not saved: when the document is opened again, the judge is asked again.
-            for sentence in all_sentences(document.output):
-                if sentence.get("judge") == "checking":
-                    sentence["judge"] = "not_checked"
-            document.show(document.output)
-        else:
-            document.show(judged)
-            document.save()
+        judged = judging.result()
+        with document.lock:
+            if document.judging is not judging:
+                st.rerun()  # an edit was saved meanwhile, so the answer is about older text
+            if judged is None:
+                # Not saved: when the document is opened again, the judge is asked again.
+                for sentence in all_sentences(document.output):
+                    if sentence.get("judge") == "checking":
+                        sentence["judge"] = "not_checked"
+                document.show(document.output)
+            else:
+                document.show(judged)
+                document.save()
     unchecked = saved_work.count_judge(all_sentences(document.output), "not_checked")
     if unchecked:
         st.warning(f"Not fully checked: {unchecked} sentence(s) have no answer from the judge "

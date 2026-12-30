@@ -8,8 +8,12 @@ itself, so what the user does for one job cannot end up in another.
 When the user has already clicked something else, Streamlit stops a page run or callback at the
 next use of st.session_state. So a Document never uses it: once the backend has answered, the
 change is kept and saved.
+
+The callback of that other click may start before the stopped one has its answer. So whatever
+changes or saves a Document holds its lock: the later one waits, and then sees the change.
 """
 import itertools
+import threading
 import requests
 import streamlit as st
 import sent_files
@@ -46,6 +50,7 @@ class Document:
     def __init__(self, name, job_id, saved):
         self.name = name
         self.job_id = job_id
+        self.lock = threading.RLock()
         self.output = saved[name]
         self.backend_version = saved["version"]
         self.choices = saved["choices"] or self.first_choices()
@@ -94,8 +99,14 @@ class Document:
         self.save()
 
     def choose(self, **choices):
-        self.choices.update(choices)
-        self.save()
+        with self.lock:
+            self.choices.update(choices)
+            self.save()
+
+    def choose_for_bullet(self, index, **choices):
+        with self.lock:
+            self.choices["bullets"][index].update(choices)
+            self.save()
 
     def call(self, method, path, **options):
         """The answer of the backend, or None after keeping its error for the next page run:
@@ -116,8 +127,9 @@ class Document:
                          json={self.name: self.output})
 
     def recheck(self):
-        if output := self.checked():
-            self.change(output)
+        with self.lock:
+            if output := self.checked():
+                self.change(output)
 
     def save(self):
         """Save the output and choices. If the backend cannot, open_job tries again later. If it
@@ -158,9 +170,10 @@ def open_job(job_id):
     by name. None, with an error on the page, when that is not possible. Meant for every page
     run and after something is generated: what is open and still the newest stays as it is."""
     for document in documents().values():
-        if document.unsaved:
-            document.error = None  # that it was not saved, which may be over now
-            document.save()
+        with document.lock:
+            if document.unsaved:
+                document.error = None  # that it was not saved, which may be over now
+                document.save()
         if document.unsaved and document.job_id != job_id:
             st.error(f"Job #{document.job_id}: {document.error} "
                      "No other job can be opened until it is.")
