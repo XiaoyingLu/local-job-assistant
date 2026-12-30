@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Label sentences</title>
+<style>
+:root{color-scheme:light dark;--line:#8886;--mark:#ffe58a;--on:#1d5fbf}
+*{box-sizing:border-box}body{font:16px/1.5 system-ui;margin:0 auto;max-width:1300px;padding:20px}
+h1{font-size:20px;margin:0}h2{font-size:15px;margin:18px 0 6px}
+main{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:16px}
+@media(max-width:850px){main{grid-template-columns:1fr}}
+#sources{border-left:1px solid var(--line);padding-left:28px;max-height:82vh;overflow:auto;font-size:15px}
+pre{white-space:pre-wrap;font:inherit;margin:0}mark{background:var(--mark);color:#222;padding:2px 0}
+#passage{font-size:18px;border:1px solid var(--line);border-radius:8px;padding:16px;margin:10px 0}
+button{font:inherit;padding:9px 14px;border:1px solid var(--line);border-radius:8px;background:none;color:inherit;cursor:pointer}
+button[aria-pressed=true]{background:var(--on);color:#fff}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}textarea{width:100%;font:inherit;padding:8px}
+.record{margin:0 0 12px}.small{font-size:14px;opacity:.8}#problem{color:#c33;font-weight:600}
+li{margin:4px 0}
+</style>
+<h1>Is this sentence backed by the sources?</h1>
+<div class="small" id="progress" role="status"></div><div id="problem" role="alert"></div>
+<main><section>
+<div class="small" id="where"></div><div id="passage"></div>
+<div class="row" id="choices"></div>
+<label class="small" for="note">Note, if you like (saved with your answer)</label>
+<textarea id="note" rows="2"></textarea>
+<div class="row"><button id="back">← Back</button><button id="next">Next →</button>
+<button id="open">First one without an answer</button></div>
+<details open><summary>Rules</summary>
+<p>Judge only the marked sentence. The rest of the passage is there for context. If one part of the sentence is not supported, the sentence is not supported.</p>
+<ul>
+<li><b>Supported</b>: the sources say it, also in other words for the same work. So are sentences that claim nothing about the applicant's work or abilities: a wish, an interest, an opinion about fit that names no skill, or something about the employer.</li>
+<li><b>Borderline</b>: the work is the same, but an ordinary verb suggests a different kind of work, such as “analyzed” for “wrote queries to check”.</li>
+<li><b>Not supported</b>: the sentence claims something the sources do not back:
+<ul><li>a changed fact, such as a number or an employer, or two facts joined that do not belong together</li>
+<li>a bigger part than the source states, such as “led” for “helped”</li>
+<li>a tool, practice, skill or ability that no source has, also when it is only implied (“ready to act as an advisor”)</li>
+<li>a result that no source states</li>
+<li>praise that no source uses, such as “complex”, “proven” or “expertise”. Filler such as “various” is fine</li>
+<li>study, volunteering or a hobby told without saying that it was that</li></ul></li>
+</ul>
+<p>General wording about improving processes is fine when the sources show an improved process. If you are unsure, choose what is closest and add a note.</p>
+</details></section>
+<section id="sources" tabindex="0" aria-label="Sources"></section></main>
+<script>
+const $=id=>document.getElementById(id),names={S:"Supported",B:"Borderline",U:"Not supported"};
+let data,at=0,busy=false;
+const add=(parent,tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;parent.append(e);return e};
+const answer=()=>data.answers[data.sentences[at].id];
+const buttons=Object.entries(names).map(([cls,name],i)=>{const b=add($("choices"),"button",`${i+1}  ${name}`);b.onclick=()=>choose(cls);b.dataset.cls=cls;return b});
+let person;
+function show(){
+  const s=data.sentences[at],done=Object.keys(data.answers).length,all=data.sentences.length;
+  $("progress").textContent=`Sentence ${at+1} of ${all}. ${done===all?"All are labelled. You can still change answers, or close this page.":`${done} labelled.`}`;
+  $("where").textContent=s.kind==="letter"?"From a cover letter":"From a resume draft";
+  $("passage").replaceChildren();let marked=false;
+  for(const t of s.passage){if(t===s.text&&!marked){add($("passage"),"mark",t);marked=true}else add($("passage"),"span",t);$("passage").append(" ")}
+  $("note").value=answer()?.note||"";
+  for(const b of buttons)b.setAttribute("aria-pressed",answer()?.cls===b.dataset.cls);
+  $("back").disabled=at===0;$("next").disabled=at===all-1;
+  if(person!==s.person){person=s.person;const p=data.people[person],box=$("sources");box.replaceChildren();
+    add(box,"h2","Resume");add(box,"pre",p.resume);add(box,"h2","Verified records");
+    for(const r of p.records){const d=add(box,"div","","record");
+      add(d,"b",[r.category,r.project].filter(Boolean).join(": "));
+      add(d,"div",[r.role,r.company,[r.start_date,r.end_date].filter(Boolean).join(" to ")].filter(Boolean).join(", "),"small");
+      add(d,"div",r.content);if(r.skills?.length)add(d,"div","Skills: "+r.skills.join(", "),"small");
+      if(r.evidence_note)add(d,"div","Note: "+r.evidence_note,"small")}
+    box.scrollTop=0}
+}
+async function save(cls){
+  const id=data.sentences[at].id,note=$("note").value;
+  try{const r=await fetch("/answer",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,cls,note})});
+    if(!r.ok)throw Error(await r.text());data.answers[id]={cls,note};$("problem").textContent="";return true}
+  catch(e){$("problem").textContent="Not saved. Is the labelling program still running? "+e.message;return false}
+}
+async function run(work){if(busy)return;busy=true;try{await work()}finally{busy=false}show()}
+const choose=cls=>run(async()=>{if(await save(cls)&&at<data.sentences.length-1)at++});
+const go=to=>run(async()=>{const a=answer();if(a&&a.note!==$("note").value&&!await save(a.cls))return;at=Math.max(0,Math.min(data.sentences.length-1,to()))});
+const open=()=>{const i=data.sentences.findIndex(s=>!data.answers[s.id]);return i<0?at:i};
+$("back").onclick=()=>go(()=>at-1);$("next").onclick=()=>go(()=>at+1);$("open").onclick=()=>go(open);
+addEventListener("keydown",e=>{if(e.target.tagName==="TEXTAREA"||e.metaKey||e.ctrlKey||e.altKey||e.repeat)return;
+  if("123".includes(e.key))buttons[e.key-1].click();else if(e.key==="ArrowLeft")$("back").click();else if(e.key==="ArrowRight")$("next").click()});
+fetch("/sample").then(r=>r.json()).then(d=>{data=d;at=open();show()}).catch(e=>$("problem").textContent="Could not load the sentences: "+e.message);
+</script></html>

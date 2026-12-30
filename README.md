@@ -53,7 +53,7 @@ These are the rules and the judge together, on 12 pairs of a resume draft and a 
 
 **How far to trust these numbers**
 - The sets are small, and the drafts from the current prompts had only 3 unsupported claims to find.
-- Claude wrote the labels, by rules set beforehand. No person has labelled a sample independently yet. In the comparison of prompts, the labeller could see which version wrote each sentence.
+- Claude wrote the labels, by rules set beforehand. They have not been confirmed independently: in one trial, a person labelled 40 of the sentences without seeing Claude's labels, and agreed on 15, about what chance would give. The results here use Claude's labels only. In the comparison of prompts, the labeller could see which version wrote each sentence.
 - Only solutions engineer, data analyst and software engineer jobs were compared with these prompts and checks. For other jobs there were too many false flags.
 
 All tables, failed rounds and the way to repeat the tests: [Evaluation](docs/evaluation.md).
