@@ -6,7 +6,7 @@ run it again to go on):
 Count (no model needed):
     python -m evals.fit_test score evals/cases/private/my_fit [--details]
 
-The README describes labels.jsonl. --details quotes postings and sources: keep it local.
+docs/evaluation.md describes labels.jsonl. --details quotes postings and sources: keep it local.
 """
 import argparse
 import hashlib

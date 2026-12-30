@@ -95,7 +95,7 @@ def judge_in_background(document):
     if unchecked:
         st.warning(f"Not fully checked: {unchecked} sentence(s) have no answer from the judge "
                    "model. It is turned off, not installed, or Ollama is not running. See "
-                   "“Judge” in the README, then re-check.")
+                   "“Judge” in docs/checks.md, then re-check.")
 
 
 def split_words(value):
