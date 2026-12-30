@@ -73,22 +73,28 @@ def open_sentence(document, place):
 
 def revise(document, action, place, **fields):
     part, index, sentence = place
-    result = document.call("POST", f"/jobs/{document.job_id}/revise", json={
-        document.name: document.output, "action": action, "part": part, "index": index,
-        "sentence": sentence, **fields})
-    if not result:
-        return
-    selected = result["selected"]
-    select(document, selected and (selected["part"], selected["index"], selected["sentence"]))
-    document.change(result[document.name])
+    with document.lock:
+        result = document.call("POST", f"/jobs/{document.job_id}/revise", json={
+            document.name: document.output, "action": action, "part": part, "index": index,
+            "sentence": sentence, **fields})
+        if not result:
+            return
+        selected = result["selected"]
+        select(document,
+               selected and (selected["part"], selected["index"], selected["sentence"]))
+        document.change(result[document.name])
 
 
 def save_edit(document, place, key, shown_id):
     if document.text_id != shown_id:
         return  # leaving the box has saved it, before the click on the button
-    if place[0] == "paragraph" and is_reason(document.output["paragraphs"][place[1]]):
-        place = (*place[:2], None)
-    revise(document, "replace", place, text=st.session_state[key])
+    text = st.session_state[key]
+    with document.lock:
+        if document.text_id != shown_id:
+            return  # the same, but its answer came only now
+        if place[0] == "paragraph" and is_reason(document.output["paragraphs"][place[1]]):
+            place = (*place[:2], None)
+        revise(document, "replace", place, text=text)
 
 
 def add_text(document, place, key):
@@ -186,17 +192,12 @@ def choose_from(document, choice, key):
     document.choose(**{choice: st.session_state[key]})
 
 
-def choose_for_bullet(draft, index, **choices):
-    draft.choices["bullets"][index].update(choices)
-    draft.save()
-
-
 def set_keep(draft, index, key):
-    choose_for_bullet(draft, index, keep=st.session_state[key], unticked_here=False)
+    draft.choose_for_bullet(index, keep=st.session_state[key], unticked_here=False)
 
 
 def set_position(draft, index, key):
-    choose_for_bullet(draft, index, position_id=st.session_state[key] or None)
+    draft.choose_for_bullet(index, position_id=st.session_state[key] or None)
 
 
 # --- Text -------------------------------------------------------------------------------------
