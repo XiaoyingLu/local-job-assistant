@@ -130,3 +130,22 @@ def test_drafts_are_made_once_and_without_what_the_checks_found(tmp_path, monkey
         assert made["mock_response"]["suggested_bullets"][0]["proposed_bullet"] == "Led SQL."
         assert "validation" not in json.dumps(made) and "flags" not in json.dumps(made)
     assert (folder / "local" / "robin-1-clean.json").exists()
+
+
+def test_citing_adds_the_matching_record_and_changes_no_text_or_label(folder):
+    made = case("robin-1-clean", "Compared plant waste by supplier in a pivot table.")
+    made["evidence"] = [{
+        "id": 7, "category": "Reporting", "company": "Company A", "project": "Waste",
+        "role": "Analyst", "start_date": "2024", "end_date": "2024", "skills": [],
+        "content": "Compared plant waste by supplier in a pivot table.", "evidence_note": "",
+        "verified": True}]
+    (folder / "plain" / "robin-1-clean.json").write_text(json.dumps(made))
+    (folder / "plain" / "labels.jsonl").write_text("")
+    (folder / "plain" / "judge_answers.sqlite3").write_bytes(b"")
+    frontier.cite(folder)
+    cited = json.loads((folder / frontier.CITED / "robin-1-clean.json").read_text())
+    bullet, = cited["mock_response"]["suggested_bullets"]
+    assert bullet["evidence_ids"] == [7]
+    bullet["evidence_ids"] = []
+    cited["mock_letter_response"]["paragraphs"][0]["evidence_ids"] = []
+    assert cited == made

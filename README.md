@@ -58,6 +58,8 @@ These are the rules and the judge together, on 12 pairs of a resume draft and a 
 - Claude wrote the labels, by rules set beforehand. They have not been confirmed independently: in one trial, a person labelled 40 of the sentences without seeing Claude's labels, and agreed on 15, about what chance would give. The results here use Claude's labels only. In the comparison of prompts, the labeller could see which version wrote each sentence.
 - Only solutions engineer, data analyst and software engineer jobs were compared with these prompts and checks. For other jobs there were too many false flags.
 
+**With a frontier model:** asked in a few ordinary words, Claude Opus 5.6 made unsupported claims in 27 of 369 sentences, across 12 applications. With this app's prompts it made none in 255. The checks caught 25 of the 27, but flagged 84% of the supported sentences too, so they are not usable on such drafts. Claude also wrote these labels. [Details](docs/evaluation.md#drafts-by-a-frontier-model).
+
 All tables, failed rounds and the way to repeat the tests: [Evaluation](docs/evaluation.md).
 
 ## Install and run

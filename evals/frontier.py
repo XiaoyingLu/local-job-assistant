@@ -10,6 +10,11 @@ One folder holds three sets of drafts for the same fictional candidates and post
     python -m evals.trust_bar judge FOLDER/plain      # and FOLDER/app, FOLDER/local
     python -m evals.frontier score FOLDER
 
+Added after the result was seen, since the checks need to know which records a passage uses and
+the plain drafts cite none: "cite" copies them to FOLDER/plain_cited, where each passage cites the
+records that the checks match its sentences with. Judge that folder too, and score shows it.
+    python -m evals.frontier cite FOLDER
+
 It calls Claude through the `claude` command, without tools, settings or project instructions.
 Every answer is saved, so a stopped command goes on where it was. Only an answer that cannot be
 read is asked for again. SOURCE must hold fictional candidates only: their sources are sent.
@@ -36,6 +41,7 @@ from evals.trust_bar import ANSWERS, LABELS, checked_outputs, load_cases, passag
 
 MODEL = "claude-opus-5-6"
 SETS = ("plain", "app", "local")
+CITED = "plain_cited"
 CLASSES = ("U", "B", "S")
 SEED = 20261231
 AT_ONCE = 8  # calls to Claude
@@ -382,6 +388,24 @@ def label(folder: Path, ask: Callable[[str], str] = ask_claude) -> None:
     print(f"{len(passes)} sentences labelled, {len(settled)} settled")
 
 
+# --- Citations, added afterwards ---------------------------------------------------------
+
+def cite(folder: Path) -> None:
+    """The plain drafts again, same texts and labels, with the records each passage uses."""
+    target = folder / CITED
+    target.mkdir(exist_ok=True)
+    for case in load_cases(folder / "plain"):
+        for kind, output in checked_outputs(case):
+            bullets = case["mock_response"]["suggested_bullets"]
+            passage_of = case["mock_letter_response"]["paragraphs"] if kind == "letter" else bullets
+            for passage, sentences in zip(passage_of, passages(kind, output).values()):
+                passage["evidence_ids"] = sorted({
+                    s["source"]["record_id"] for s in sentences if s["source"]} - {None})
+        write_json(target / f"{case['name']}.json", case)
+    for name in (LABELS, ANSWERS):
+        shutil.copy(folder / "plain" / name, target)
+
+
 # --- Result ----------------------------------------------------------------------------
 
 def conclusion(unsupported: int, caught: int, false_flags: int) -> str:
@@ -403,7 +427,7 @@ def report(folder: Path) -> str:
     rows = [["set", "pairs", "sentences", "unsupported", "caught without judge", "caught",
              "borderline", "false flags without judge", "false flags"]]
     quotes, plain = [], None
-    for name in SETS:
+    for name in (*SETS, *([CITED] if (folder / CITED).exists() else [])):
         result = score(folder / name)
         if result.unjudged:
             raise ValueError(f"{name}: {result.unjudged} sentences are not judged yet")
@@ -442,7 +466,7 @@ def main(argv=None) -> int:
     making.add_argument("source", type=Path)
     making.add_argument("folder", type=Path)
     making.add_argument("--only", help="one case, to try the format in a folder to throw away")
-    for name in ("label", "score"):
+    for name in ("label", "cite", "score"):
         commands.add_parser(name).add_argument("folder", type=Path)
     args = parser.parse_args(argv)
     try:
@@ -450,6 +474,8 @@ def main(argv=None) -> int:
             generate(args.source, args.folder, args.only)
         elif args.command == "label":
             label(args.folder)
+        elif args.command == "cite":
+            cite(args.folder)
         else:
             print(report(args.folder))
     except (RuntimeError, ValueError, OSError) as exc:
