@@ -127,6 +127,28 @@ Failed marks are in bold.
 - **The judge stays**: only it caught 8 unsupported claims, 5 of them planted, and the rule set beforehand asked for at least 5. It also raised all 30 false flags with the current prompts.
 - The first round, with earlier checks, failed too ([counts](https://github.com/XiaoyingLu/local-job-assistant/issues/54#issuecomment-8045068035)). The rules in `backend/app/claim_rules.py` were added afterwards to catch what it missed.
 
+### Drafts by a frontier model
+**Asked plainly, Claude Opus 5.6 still made unsupported claims, about two per application. With this app's prompts it made none. The checks are too noisy to use on its plain drafts.** Measured on 2026-12-31 with the 12 resume-and-letter pairs of the second unseen set: the same two fictional candidates and postings, with new drafts from Claude.
+
+| Drafts | Sentences | Unsupported | Caught | False flags | Supported sentences flagged |
+|---|---|---|---|---|---|
+| Claude, asked in a few ordinary words | 369 | 27 | 25 | 279 | 84% |
+| The same, citing records (added afterwards) | 369 | 27 | 25 | 241 | 73% |
+| Claude, with the app's prompts | 255 | 0 | – | 27 | 11% |
+| gemma4, with the app's prompts | 218 | 5 | 2 | 10 | 5% |
+
+"Unsupported" counts sentences with at least one unsupported claim, and "Caught" those flagged by a check or the judge. [All 32 are listed](frontier-claims.md) with the reason for each.
+
+- **The claims are small.** None invents an employer, a tool or a number. They stretch what is there: "explaining data to customers, call centre staff and operations managers" for one demo to customers, or "changes chosen with a product owner" where the product owner chose. Of the 27, 23 are in summaries and letters.
+- **The prompts did more than the checks.** The app's prompts have the model restate source facts, and its letters use chosen facts only. That left nothing to catch.
+- **Catching 25 of 27 means little here.** The checks and the judge flagged 85% of all sentences in the plain drafts, so flagging at random would have caught about as many. About 1 flag in 12 was right. Many false flags are on sentences that restate nothing, such as "I have not held a presales position", which the checks were not made for.
+- **The cut-offs, fixed before any draft was made, were not good enough.** By them (at least 12 unsupported, at least 80% caught) the checks are "still useful with frontier models", but "cost more attention than they save". The first half should have asked for more than chance would catch, so it is not claimed here.
+- **One cause was the test itself.** Plain drafts name no records, so the checks compared their bullets with resume lines only. The second row, added after the result was seen, lets each passage cite the record that the checks match it with. It helps, but not enough.
+
+Limits: Claude wrote these drafts and labelled them. The labellers did not know who wrote a draft, but the app's fixed opening and closing sentences set two of the three sets apart. The two passes agreed on 835 of 842 sentences (kappa 0.92), which shows that one model is consistent, not that it is right; in the [trial above](#labels-by-a-second-person) a person hardly agreed with Claude. There are two candidates, one frontier model and one run. No agent product was tested. The checks were changed after the second unseen set was first scored, so the gemma4 row is not unseen; Claude's drafts are.
+
+`evals/frontier.py` holds the prompts, the measure and the cut-offs, and says how to run it. `evals/frontier_1_labels.sha256` holds the checksums of the drafts and labels, made before any check result was seen.
+
 ### Moving software engineer jobs to these checks
 Software engineer and other jobs kept the app's first prompts and checks until a comparison on software engineering drafts.
 
